@@ -13,7 +13,7 @@
 
 **[Install](#-install)** · [Native code](#-nova-to-native-code-through-mlir-and-llvm) · [Quantum](#%EF%B8%8F-quantum-circuits-for-neutral-atom-hardware) ·
 [Try it](#%EF%B8%8F-try-it) · [The Nova language](#-the-nova-language) · [Design: quantum](docs/QUANTUM.md) ·
-[Technical report](docs/paper/novaquantum.tex) · [Roadmap](docs/ROADMAP.md)
+[Technical report](docs/paper/NovaQuantum_Research_Paper.pdf) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -36,8 +36,8 @@ sandbox and shows the results with the circuit's gate counts and hardware timing
 It grows out of [Nova](https://github.com/parhitmtech/Nova), whose full history it carries: the language, its
 interpreter, the CUDA and Triton matmul kernels, and the NovaComp cloud IDE are all here too.
 
-> 📄 **Technical report:** [docs/paper/novaquantum.tex](docs/paper/novaquantum.tex): the design, the methodology,
-> how each result is checked, and the measured results, in one paper (LaTeX; compiles as is on Overleaf).
+> 📄 **Technical report:** [docs/paper/NovaQuantum_Research_Paper.pdf](docs/paper/NovaQuantum_Research_Paper.pdf): the design, the methodology,
+> how each result is checked, and the measured results, in one paper ([LaTeX source](docs/paper/novaquantum.tex); compiles as is on Overleaf).
 
 ## 📦 Install
 
@@ -585,7 +585,7 @@ The full plan is in [docs/ROADMAP.md](docs/ROADMAP.md).
 | [compiler/kernels/triton/IR_WALKTHROUGH.md](compiler/kernels/triton/IR_WALKTHROUGH.md) | Triton's compilation of the matmul, stage by stage |
 | [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | Performance numbers, method, and the issues they found |
 | [docs/COMPARISON.md](docs/COMPARISON.md) | Nova next to Python/PyTorch, JAX, Mojo, Julia and others |
-| [docs/paper/novaquantum.tex](docs/paper/novaquantum.tex) | The technical report: design, methodology, procedure and results |
+| [docs/paper/NovaQuantum_Research_Paper.pdf](docs/paper/NovaQuantum_Research_Paper.pdf) | The technical report: design, methodology, procedure and results |
 | [docs/GRAMMAR.md](docs/GRAMMAR.md) | The complete grammar of Nova, in EBNF: tokens, layout, statements, expressions |
 | [docs/ERRORS.md](docs/ERRORS.md) | Every error and warning, by code, with how to fix it |
 | [docs/RELEASING.md](docs/RELEASING.md) | Publishing the VS Code extension to the Marketplace and Open VSX |
