@@ -1,4 +1,5 @@
 add_subdirectory(Nova)
+add_subdirectory(Analysis)
 add_subdirectory(QNova)
 add_subdirectory(Atom)
 add_subdirectory(QASM)

@@ -18,6 +18,13 @@ void buildNovaToLLVMPipeline(mlir::OpPassManager& pm);
 
 // Registers the passes above and the --nova-to-llvm pipeline with nova-opt's command line
 void registerPasses();
+
+// --nova-memory-report: for each function, the tensors it allocates (and, as M1 grows, their sizes, lifetimes and
+// the function's peak memory), to stderr (docs/MEMORY_BUDGETS.md, M1)
+std::unique_ptr<mlir::Pass> createMemoryReportPass();
+
+// Registers Nova;s analyses (lib/Analysis) with nova-opt's command line
+void registerAnalysisPasses();
 }  // namespace nova
 
 #endif  // NOVA_PASSES_H
