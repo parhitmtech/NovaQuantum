@@ -1,13 +1,15 @@
 // RUN: nova-opt %s --nova-memory-report -o /dev/null 2>&1 | FileCheck %s
 
-// --nova-memory-report lists each function's tensor allocations in order, with their lines. Reads, writes and prints
-// allocate nothing; a function that allocates nothing prints nothing.
+// --nova-memory-report lists each function's tensor allocations in order, with their lines and their sizes as
+// formulas in the values only known at run time (printed as the IR names them: %arg0 is the first argument). Every
+// element takes 8 bytes, as the runtime stores it. Reads, writes and prints allocate nothing; a function that
+// allocates nothing prints nothing.
 
 // CHECK-LABEL: nova-memory @product: 2 tensors allocated
 func.func @product(%n: index) {
-    // CHECK-NEXT: line [[@LINE+1]]: nova.zeros
+    // CHECK-NEXT: line [[@LINE+1]]: nova.zeros: 8*%arg0^2 bytes
     %a = nova.zeros %n, %n : !nova.tensor<f64>
-    // CHECK-NEXT: line [[@LINE+1]]: nova.matmul
+    // CHECK-NEXT: line [[@LINE+1]]: nova.matmul: 8*%arg0^2 bytes
     %c = nova.matmul %a, %a : !nova.tensor<f64>
     nova.print %c : !nova.tensor<f64>
     return
@@ -20,17 +22,66 @@ func.func @reads(%t: !nova.tensor<f64>, %i: index, %x: f64) -> f64 {
     return %r : f64
 }
 
-// A zeros in a loop is a new tensor every iteration
+// A tensor made in a loop is a new tensor every iteration
 // CHECK-LABEL: nova-memory @fresh: 2 tensors allocated
 func.func @fresh(%n: index) {
-    %c0 = arith.constant 0 : index 
-    %c1 = arith.constant 1 : index 
-    // CHECK-NEXT: line [[@LINE+1]]: nova.ones
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    // CHECK-NEXT: line [[@LINE+1]]: nova.ones: 8*%arg0^2 bytes
     %w = nova.ones %n, %n : !nova.tensor<f64>
     scf.for %i = %c0 to %n step %c1 {
-        // CHECK-NEXT: line [[@LINE+1]]: nova.add (in a loop)
+        // CHECK-NEXT: line [[@LINE+1]]: nova.add (in a loop): 8*%arg0^2 bytes
         %t = nova.add %w, %w : !nova.tensor<f64>
         nova.print %t : !nova.tensor<f64>
     }
+    return
+}
+
+// A batched product: (b, m, k) @ (k, n) is (b, m, n)
+// CHECK-LABEL: nova-memory @batched: 3 tensors allocated
+func.func @batched(%b: index, %m: index, %k: index, %n: index) {
+    // CHECK-NEXT: nova.zeros: 8*%arg0*%arg1*%arg2 bytes
+    %x = nova.zeros %b, %m, %k : !nova.tensor<f64>
+    // CHECK-NEXT: nova.zeros: 8*%arg2*%arg3 bytes
+    %w = nova.zeros %k, %n : !nova.tensor<f64>
+    // CHECK-NEXT: nova.matmul: 8*%arg0*%arg1*%arg3 bytes
+    %y = nova.matmul %x, %w : !nova.tensor<f64>
+    nova.print %y : !nova.tensor<f64>
+    return
+}
+
+// Constants fold and arithmetic on sizes is followed. An f32 tensor still takes 8 bytes an element.
+// CHECK-LABEL: nova-memory @folded: 4 tensors allocated
+func.func @folded(%n: index) {
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c3 = arith.constant 3 : index
+    // CHECK-NEXT: nova.zeros: 48 bytes
+    %a = nova.zeros %c2, %c3 : !nova.tensor<f32>
+    %twice = arith.muli %n, %c2 : index
+    %rows = arith.addi %twice, %c1 : index
+    // CHECK-NEXT: nova.zeros: 16*%arg0^2 + 8*%arg0 bytes
+    %b = nova.zeros %rows, %n : !nova.tensor<f64>
+    // CHECK-NEXT: nova.ones: 8*%arg0 bytes
+    %row = nova.ones %c1, %n : !nova.tensor<f64>
+    // A 1 x n row added to a (2n + 1) x n matrix broadcasts to the matrix's shape
+    // CHECK-NEXT: nova.add: 16*%arg0^2 + 8*%arg0 bytes
+    %sum = nova.add %b, %row : !nova.tensor<f64>
+    nova.print %a : !nova.tensor<f32>
+    nova.print %sum : !nova.tensor<f64>
+    return
+}
+
+// A tensor that comes in as an argument has no shape the analysis can see, so neither has a product of it
+// CHECK-LABEL: nova-memory @unknown: 3 tensors allocated
+func.func @unknown(%t: !nova.tensor<f64>, %m: index, %n: index) {
+    // CHECK-NEXT: nova.matmul: size unknown
+    %p = nova.matmul %t, %t : !nova.tensor<f64>
+    // CHECK-NEXT: nova.zeros: 8*%arg1*%arg2 bytes
+    %z = nova.zeros %m, %n : !nova.tensor<f64>
+    // CHECK-NEXT: nova.add: 8*%arg1*%arg2 bytes
+    %s = nova.add %z, %z : !nova.tensor<f64>
+    nova.print %p : !nova.tensor<f64>
+    nova.print %s : !nova.tensor<f64>
     return
 }
