@@ -12,8 +12,11 @@ add_mlir_library(NovaAnalysis
     MLIRNova 
     MLIRFuncDialect
     MLIRArithDialect
-    MLIRCallInterfaces
+    MLIRSCFDialect
+    MLIRUBDialect
+    NovaConversion
     MLIRLoopLikeInterface
     MLIRSideEffectInterfaces
     MLIRPass
+    MLIRTransforms
 )

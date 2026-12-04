@@ -10,6 +10,8 @@
 //   nova-compile prog.nova --emit=llvm-dialect  after --nova-to-llvm
 //   nova-compile prog.nova --emit=llvm-ir       the LLVM IR clang compiles
 //   --qnova-stats                               print each circuit's gates, moves and depth as compiled
+//   --memory-report                             print each function's tensors, their sizes and its peak memory, as
+//                                               predicted before running
 //   --hardware                                  compile a circuit down to the machine's timed instructions (the atom
 //                                               dialect), which the simulator runs by site; with --qnova-stats, it
 //                                               prints their run time too
@@ -74,6 +76,7 @@ static cl::opt<bool> stats("qnova-stats", cl::desc("Print each circuit's gates, 
 static cl::opt<bool> hardware("hardware", cl::desc("Compile a circuit down to the machine's timed instructions"));
 static cl::opt<bool> run("run", cl::desc("Compile in memory (JIT) and run, writing nothing"));
 static cl::opt<bool> gpu("gpu", cl::desc("Link with the GPU runtime (runtime/gpu): circuits run on the GPU"));
+static cl::opt<bool> memoryReport("memory-report", cl::desc("Print each function's tensors and its peak memory"));
 
 #if defined(__MINGW32__)
 // The __main the JIT's code calls on MinGW (see --run below): there is nothing left for it to do
@@ -145,6 +148,14 @@ int main(int argc, char** argv)
     {
         module->print(llvm::outs());
         return 0;
+    }
+
+    if (memoryReport)   // on a copy: the report's passes change the module
+    {
+        mlir::OwningOpRef<mlir::ModuleOp> copy = module->clone();
+        mlir::PassManager report(&context, mlir::ModuleOp::getOperationName());
+        nova::buildMemoryReportPipeline(report);
+        if (mlir::failed(report.run(*copy))) return 1;
     }
 
     // nova, arith, scf and func to the llvm dialect: the --nova-to-llvm pipeline, as nova-opt runs it. The pass

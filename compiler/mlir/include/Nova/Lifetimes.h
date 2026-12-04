@@ -23,24 +23,6 @@ namespace nova
         }
         return out;
     }
-
-    // The op after which nothing uses v, in the block v is made in (an op with regions holds the uses inside it). Null if 
-    // v is handed to an op that could keep it: a call, or a loop or an if that carries it on.
-    inline mlir::Operation* lastUse(mlir::Value v)
-    {
-        mlir::Operation* last = v.getDefiningOp();
-        for (mlir::Operation* user : v.getUsers())
-        {
-            if (!llvm::isa_and_nonnull<NovaDialect>(user->getDialect()) && !llvm::isa<mlir::func::ReturnOp>(user))
-            {
-                return nullptr;
-            }
-            mlir::Operation* in = last->getBlock()->findAncestorOpInBlock(*user);
-            if (!in) return nullptr;  // used in another block
-            if (last->isBeforeInBlock(in)) last = in;
-        }
-        return last;
-    }
 }
 
 #endif  // NOVA_LIFETIMES_H

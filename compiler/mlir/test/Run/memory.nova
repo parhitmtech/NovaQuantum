@@ -1,11 +1,10 @@
-# RUN: nova-lower %s | nova-opt --canonicalize --nova-memory-report -o /dev/null 2>&1 | FileCheck %s --check-prefix=PREDICTED
-# RUN: nova-compile %s -o %t.exe
+# RUN: nova-compile %s --memory-report -o %t.exe 2>&1 | FileCheck %s --check-prefix=PREDICTED
 # RUN: env NOVA_MEMORY=1 %t.exe 2>&1 | FileCheck %s --check-prefix=MEASURED
 #
 # The peak the compiler predicts is the peak the compiled program reaches: w and one t at a time, 100 x 100 doubles
 # each, though the loop makes 50 of them.
 
-# PREDICTED: peak: 160000 bytes
+# PREDICTED: peak: 160000 bytes, at line 13 (alive: line 11, line 13)
 # MEASURED: nova-memory: peak 160000 bytes
 
 ignite:

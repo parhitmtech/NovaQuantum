@@ -94,10 +94,10 @@ func.func @kept(%n: index) -> !nova.tensor<f64> {
     return %a : !nova.tensor<f64>
 }
 
-// What this part does not follow makes the peak unknown, never a guess: a tensor carried to the next iteration, a
-// call (the callee's memory is not counted yet), a size the shape analysis cannot tell
+// A loop that carries a tensor: the old one and the new one at once, however many times it runs. (What a loop carries is
+// listed by the loop's line.)
 // CHECK-LABEL: nova-memory @carried
-// CHECK: peak: unknown, line [[@LINE+4]]: a tensor used by a call, a loop or an if, not followed yet
+// CHECK: peak: 16*%arg0^2 bytes
 func.func @carried(%n: index) {
     %c0 = arith.constant 0 : index
     %c1 = arith.constant 1 : index
@@ -110,15 +110,61 @@ func.func @carried(%n: index) {
     return
 }
 
-func.func @callee() {
+// A loop whose tensor grows: no one size describes it
+// CHECK-LABEL: nova-memory @grows
+// CHECK: peak: unknown, {{.*}}: a tensor whose size is unknown
+func.func @grows(%n: index) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %init = nova.zeros %c1, %c1 : !nova.tensor<f64>
+    %r = scf.for %i = %c0 to %n step %c1 iter_args(%t = %init) -> (!nova.tensor<f64>) {
+        nova.print %t : !nova.tensor<f64>
+        %next = nova.zeros %i, %i : !nova.tensor<f64>
+        scf.yield %next : !nova.tensor<f64>
+    }
+    nova.print %r : !nova.tensor<f64>
     return
 }
 
+// A call: the callee's two tensors on top of the caller's one, in the caller's sizes
+func.func @callee(%t: !nova.tensor<f64>, %m: index) -> !nova.tensor<f64> {
+    %a = nova.zeros %m, %m : !nova.tensor<f64>
+    %b = nova.add %a, %t : !nova.tensor<f64>
+    return %b : !nova.tensor<f64>
+}
 // CHECK-LABEL: nova-memory @caller
-// CHECK: peak: unknown, line [[@LINE+3]]: a call, whose memory is not counted yet
+// CHECK: peak: 24*%arg0^2 bytes
 func.func @caller(%n: index) {
     %a = nova.zeros %n, %n : !nova.tensor<f64>
-    func.call @callee() : () -> ()
+    %b = func.call @callee(%a, %n) : (!nova.tensor<f64>, index) -> !nova.tensor<f64>
+    nova.print %b : !nova.tensor<f64>
+    return
+}
+
+// The larger branch of an if
+// CHECK-LABEL: nova-memory @branches
+// CHECK: peak: 240 bytes
+func.func @branches(%c: i1) {
+    %c1 = arith.constant 1 : index
+    %c10 = arith.constant 10 : index
+    scf.if %c {
+        %a = nova.ones %c10, %c1 : !nova.tensor<f64>
+        %b = nova.add %a, %a : !nova.tensor<f64>
+        %d = nova.add %a, %b : !nova.tensor<f64>
+        nova.print %d : !nova.tensor<f64>
+        nova.print %b : !nova.tensor<f64>
+    } else {
+        %a = nova.ones %c10, %c1 : !nova.tensor<f64>
+        nova.print %a : !nova.tensor<f64>
+    }
+    return
+}
+
+// CHECK-LABEL: nova-memory @recursive
+// CHECK: peak: unknown, {{.*}}: a call that cannot be followed
+func.func @recursive(%n: index) {
+    %a = nova.zeros %n, %n : !nova.tensor<f64>
+    func.call @recursive(%n) : (index) -> ()
     nova.print %a : !nova.tensor<f64>
     return
 }
@@ -128,15 +174,5 @@ func.func @caller(%n: index) {
 func.func @unknown(%t: !nova.tensor<f64>) {
     %p = nova.matmul %t, %t : !nova.tensor<f64>
     nova.print %p : !nova.tensor<f64>
-    return
-}
-
-// CHECK-LABEL: nova-memory @blocks
-// CHECK: peak: unknown, line [[@LINE+1]]: a function with more than one block
-func.func @blocks(%n: index) {
-    %a = nova.zeros %n, %n : !nova.tensor<f64>
-    nova.print %a : !nova.tensor<f64>
-    return
-^other:
     return
 }

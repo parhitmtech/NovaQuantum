@@ -5,6 +5,7 @@ llvm_update_compile_flags(nova-compile)
 target_link_libraries(nova-compile PRIVATE
     NovaLower
     NovaConversion
+    NovaAnalysis
     MLIRQNova
     MLIRAtom
     NovaQASM

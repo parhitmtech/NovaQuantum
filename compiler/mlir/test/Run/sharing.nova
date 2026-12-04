@@ -1,10 +1,16 @@
-# RUN: nova-compile %s -o %t.exe
+# RUN: nova-compile %s --memory-report -o %t.exe 2>&1 | FileCheck %s --check-prefix=PREDICTED
 # RUN: env NOVA_MEMORY=1 %t.exe 2>&1 | FileCheck %s
 #
 # Tensors shared by variables, picked by an if, carried by a loop and returned by a function are all freed, and only once
 # nothing holds them. The training loop makes 100 tensors but never has more than 4 alive: g, g * 0.1, the old w and the
 # new one.
 
+# The compiler predicts that peak: in train, and in the program that calls it.
+
+# PREDICTED: nova-memory @train
+# PREDICTED: peak: 320000 bytes
+# PREDICTED: nova-memory @main
+# PREDICTED: peak: at most 320000 bytes
 # CHECK-DAG: [0.9000, 0.9000]
 # CHECK-DAG: 0.500000
 # CHECK-DAG: nova-memory: peak 320000 bytes, 0 never freed

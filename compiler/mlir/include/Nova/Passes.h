@@ -22,11 +22,14 @@ void buildNovaToLLVMPipeline(mlir::OpPassManager& pm);
 // Registers the passes above and the --nova-to-llvm pipeline with nova-opt's command line
 void registerPasses();
 
-// --nova-memory-report: for each function, the tensors it allocates (and, as M1 grows, their sizes, lifetimes and
-// the function's peak memory), to stderr (docs/MEMORY_BUDGETS.md, M1)
+// Prints, for each function, the tensors it allocates, their sizes and its peak memory, to stderr (docs/MEMORY_BUDGETS.md,
+// M1). It reads the reference counting, so it runs after --nova-free-tensors.
 std::unique_ptr<mlir::Pass> createMemoryReportPass();
 
-// Registers Nova;s analyses (lib/Analysis) with nova-opt's command line
+// --nova-memory-report: that pass, on the program as --nova-to-llvm prepares it
+void buildMemoryReportPipeline(mlir::OpPassManager& pm);
+
+// Registers Nova's analyses (lib/Analysis) with nova-opt's command line
 void registerAnalysisPasses();
 }  // namespace nova
 
