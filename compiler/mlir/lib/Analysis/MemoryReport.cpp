@@ -9,8 +9,14 @@
 // 
 // Each allocation's size is a formula in the values the analysis cannot evaluate (SizeExpr.h), from its shape: the
 // sizes given to zeros and ones, and the rules each op follows for its result's shape (Shapes, below). A size the 
-// analysis cannot tell is reported as unknown, never guessed. This is M1 of docs/MEMORY_BUDGETS.md, parts 1 and 2;
-// lifetimes and the peak come next.
+// analysis cannot tell is reported as unknown, never guessed. 
+//
+// Then the function's peak: the most bytes alive at once, from each tensor's lifetime (PeakFinder, below):
+//
+//      peak if freed at last use: 16*%arg0^2 bytes, at line 15 (alive: line 12, line 15)
+//
+// "If": the interpreter frees a tensor at its last use, but a natively compiled program does not free tensors yet
+// (docs/DESIGN.md, C4), so it needs more. This is M1 of docs/MEMORY_BUDGETS.md, parts 1 to 3.
 #include "Nova/Passes.h"
 
 #include <string>
@@ -20,6 +26,7 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Interfaces/LoopLikeInterface.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "mlir/Interfaces/CallInterfaces.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassRegistry.h"
 #include "llvm/Support/raw_ostream.h"
@@ -70,7 +77,7 @@ namespace
 
     // NumPy broadcasting, as Nova's matmul batch dimensions and + / - with a row do it: dimensions lined up from the
     // right, equal ones stay, a 1 stretches to the other side's. Two different formulas (n and m) could be equal at run
-    // time, or one could be 1, so the result is unknown rather than a guess/
+    // time, or one could be 1, so the result is unknown rather than a guess.
     Shape broadcast(ArrayRef<SizeExpr> a, ArrayRef<SizeExpr> b)
     {
         size_t n = std::max(a.size(), b.size());
@@ -179,6 +186,168 @@ namespace
             llvm::DenseMap<Value, Shape> cache;
     };
 
+    // One program point: the bytes alive there, the op there, and the ops that made the tensors alive
+    struct Point
+    {
+        SizeExpr bytes;
+        Operation* at;
+        SmallVector<Operation*> live;
+    };
+
+    // A function's peak: the points it may be at, none of them below another for every size (which is largest depends on
+    // the sizes given), or why it cannot be told
+    struct Peak 
+    {
+        std::vector<Point> points;
+        std::string unknown;  // empty when the peak is known
+    };
+
+    // Lifetimes and the peak (docs/MEMORY_BUDGETS.md, 5.2 and 5.3), taking each tensor to be alive from the op that makes
+    // it to its last use. The analysis goes through each block in order, keeping the tensors alive; an op with regions (a
+    // loop, an if) is the same walk inside, on top of what is alive outside. A loop's body is walked once: what one
+    // iteration frees, the next reuses, so the peak of one iteration is the loop's.
+    //
+    // It follows a tensor through nova ops and func.return only. A tensor handed to anything else (an scf.yield that
+    // carries it to the next iteration, a call) could live on where the analysis does not look, and a call allocates
+    // memory of its own, so either makes the peak unknown for now. The function's tensor arguments are the caller's
+    // memory and are not counted.
+    class PeakFinder
+    {
+        public:
+            explicit PeakFinder(Shapes& shapes) : shapes(shapes) {}
+
+            Peak run(func::FuncOp f)
+            {
+                Peak peak;
+                if (!f.getBody().hasOneBlock())
+                {
+                    peak.unknown = where(f.getLoc()) + ": a function with more than one block";
+                    return peak;
+                }
+                walk(f.getBody().front(), {}, SizeExpr::constant(0), peak);
+                return peak;
+            }
+
+        private:
+            struct Buffer 
+            {
+                SizeExpr bytes;
+                Operation* made;        // the op that made it
+                Operation* lastUse;     // in the block it was made in: it is freed after this op
+            };
+
+            // The op in block that holds v's last use (an op with regions holds the uses inside it), or null if v is handed
+            // to an op this part does not follow
+            static Operation* lastUse(Value v, Block& block)
+            {
+                Operation* last = v.getDefiningOp();
+                for (Operation* user : v.getUsers())
+                {
+                    if (!isa_and_nonnull<nova::NovaDialect>(user->getDialect()) && !isa<func::ReturnOp>(user)) return nullptr;
+                    Operation* in = block.findAncestorOpInBlock(*user);
+                    if (last->isBeforeInBlock(in)) last = in;
+                }
+                return last;
+            }
+
+            // The points of block's ops, with outerBytes alive outside it (made by outerLive)
+            void walk(Block& block, ArrayRef<Operation*> outerLive, const SizeExpr& outerBytes, Peak& peak)
+            {
+                SmallVector<Buffer> live;
+                for (Operation& op : block)
+                {
+                    if (!peak.unknown.empty()) return;
+                    if (isa<CallOpInterface>(op))
+                    {
+                        peak.unknown = where(op.getLoc()) + ": a call, whose memory is not counted yet";
+                        return;
+                    }
+                    // What is alive before op: outside the block, then in it
+                    SizeExpr bytes = outerBytes;
+                    SmallVector<Operation*> ops(outerLive);
+                    for (const Buffer& b : live)
+                    {
+                        bytes = bytes + b.bytes;
+                        ops.push_back(b.made);
+                    }
+                    // Inside op's regions, everything alive here stays alive
+                    for (Region& region : op.getRegions())
+                    {
+                        for (Block& inner : region) walk(inner, ops, bytes, peak);
+                    }
+                    // While op runs, its operands are alive and its results are made: both count
+                    for (Value v : allocated(&op))
+                    {
+                        std::optional<SizeExpr> size = shapes.bytes(v);
+                        if (!size)
+                        {
+                            peak.unknown = where(op.getLoc()) + ": a tensor whose size is unknown";
+                            return;
+                        }
+                        Operation* last = lastUse(v, block);
+                        if (!last)
+                        {
+                            peak.unknown = where(op.getLoc()) + ": a tensor used by a call, a loop or an if, not followed yet";
+                            return;
+                        }
+                        bytes = bytes + *size;
+                        ops.push_back(&op);
+                        live.push_back({*size, &op, last});
+                    }
+                    add(peak, {bytes, &op, ops});
+                    // A tensor whose last use was op is freed now
+                    llvm::erase_if(live, [&](const Buffer& b) { return b.lastUse == &op; });
+                }
+            }
+
+            // The sizes of the tensors alive at p
+            SmallVector<SizeExpr> sizes(const Point& p)
+            {
+                SmallVector<SizeExpr> out;
+                for (Operation* op : p.live) out.push_back(*shapes.bytes(allocated(op).front()));
+                return out;
+            }
+
+            // Whether a is at least b whatever the sizes turn out to be: their difference is a known number, or a has
+            // tensors of all of b's sizes (any others it has only add to it). The formulas alone cannot say more: n is not
+            // negative where a tensor has n rows, but it can be where one has 10 - n.
+            bool covers(const Point& a, const Point& b)
+            {
+                if (std::optional<int64_t> more = (a.bytes - b.bytes).value()) return *more >= 0;
+                SmallVector<SizeExpr> left = sizes(a);
+                for (const SizeExpr& size : sizes(b))
+                {
+                    auto same = llvm::find(left, size);
+                    if (same == left.end()) return false;
+                    left.erase(same);
+                }
+                return true;
+            }
+
+            // Keeps p unless a point already kept covers it, and drops the points p covers. Of equal points, the first
+            // stays.
+            void add(Peak& peak, Point p)
+            {
+                for (const Point& q : peak.points)
+                {
+                    if (covers(q, p)) return;
+                }
+                llvm::erase_if(peak.points, [&](const Point& q) { return covers(p, q); });
+                peak.points.push_back(std::move(p));
+            }
+
+            Shapes& shapes;
+    };
+
+    // "8*%arg0^2 bytes, at line 13 (alive: line 11, line 13)"
+    void printPoint(llvm::raw_ostream& os, const Point& p, const nova::Symbols& symbols)
+    {
+        p.bytes.print(os, symbols);
+        os << " bytes, at " << where(p.at->getLoc()) << " (alive: ";
+        for (size_t i = 0; i < p.live.size(); i++) os << (i ? ", " : "") << where(p.live[i]->getLoc());
+        os << ")";
+    }
+
     struct MemoryReport : PassWrapper<MemoryReport, OperationPass<ModuleOp>>
     {
         MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(MemoryReport)
@@ -218,6 +387,28 @@ namespace
                 llvm::errs() << "nova-memory @" << f.getSymName() << ": " << lines.size() << " tensor"
                              << (lines.size() == 1 ? "" : "s") << " allocated\n";
                 for (const std::string& line : lines) llvm::errs() << line << "\n";
+
+                Peak peak = PeakFinder(shapes).run(f);
+                llvm::errs() << "  peak if freed at last use: ";
+                if (!peak.unknown.empty())
+                {
+                    llvm::errs() << "unknown, " << peak.unknown << "\n";
+                }
+                else if (peak.points.size() == 1)
+                {
+                    printPoint(llvm::errs(), peak.points[0], symbols);
+                    llvm::errs() << "\n";
+                }
+                else
+                {
+                    llvm::errs() << "the largest of\n";
+                    for (const Point& p : peak.points)
+                    {
+                        llvm::errs() << "    ";
+                        printPoint(llvm::errs(), p, symbols);
+                        llvm::errs() << "\n";
+                    }
+                }
             }
         }
     };
