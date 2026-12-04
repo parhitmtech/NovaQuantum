@@ -8,8 +8,7 @@
 // A tensor is a NovaTensor*, which MLIR sees as an opaque !llvm.ptr. Its rank and sizes are known only at run time,
 // so subscripts and sizes come as a count and up to NOVA_MAX_RANK i64 values (unused ones 0): one entry point per
 // op, with no arrays to build in the caller. A function that can fail takes the Nova line number first, for the
-// error message. Tensors are not freed yet: the interpreter frees each after its last use, and a pass to do that
-// here is still to come.
+// error message. --nova-free-tensors adds a nova_free after a tensor's last use, where it can tell.
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -80,6 +79,24 @@ void nova_check_divisor(int32_t line, int32_t divisor)
 
 // ─── Making tensors ─────────────────────────────────────────────────────────
 
+// The bytes of elements alive now, and the most there have been. With NOVA_MEMORY set, the program prints the peak as it
+// ends: the number --nova-memory-report predicts.
+static int64_t live_bytes, peak_bytes;
+
+static void print_peak(void) { fprintf(stderr, "nova-memory: peak %lld bytes\n", (long long)peak_bytes); }
+
+static void count_bytes(int64_t change)
+{
+    static int started;
+    if (!started)
+    {
+        started = 1;
+        if (getenv("NOVA_MEMORY")) atexit(print_peak);
+    }
+    live_bytes += change;
+    if (live_bytes > peak_bytes) peak_bytes = live_bytes;
+}
+
 static NovaTensor* allocate(int32_t rank, const int64_t* shape)
 {
     NovaTensor* t = (NovaTensor*)malloc(sizeof(NovaTensor));
@@ -100,7 +117,15 @@ static NovaTensor* allocate(int32_t rank, const int64_t* shape)
     t->rows = 1;
     for (int32_t k = 0; k + 1 < rank; k++) t->rows *= shape[k];
     t->data = (double*)calloc(t->size ? (size_t)t->size : 1, sizeof(double));  // zeros
+    count_bytes(t->size * (int64_t)sizeof(double));
     return t;
+}
+
+void nova_free(NovaTensor* t)
+{
+    count_bytes(-t->size * (int64_t)sizeof(double));
+    free(t->data);
+    free(t);
 }
 
 static NovaTensor* allocate_like(const NovaTensor* t) { return allocate(t->rank, t->shape); }

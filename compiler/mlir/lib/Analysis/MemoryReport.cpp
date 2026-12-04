@@ -13,10 +13,10 @@
 //
 // Then the function's peak: the most bytes alive at once, from each tensor's lifetime (PeakFinder, below):
 //
-//      peak if freed at last use: 16*%arg0^2 bytes, at line 15 (alive: line 12, line 15)
+//      peak: 16*%arg0^2 bytes, at line 15 (alive: line 12, line 15)
 //
-// "If": the interpreter frees a tensor at its last use, but a natively compiled program does not free tensors yet
-// (docs/DESIGN.md, C4), so it needs more. This is M1 of docs/MEMORY_BUDGETS.md, parts 1 to 3.
+// A compiled program reaches this peak: --nova-free-tensors frees each tensor at the same last use. This is M1 of
+// docs/MEMORY_BUDGETS.md, parts 1 to 4.
 #include "Nova/Passes.h"
 
 #include <string>
@@ -32,30 +32,14 @@
 #include "llvm/Support/raw_ostream.h"
 #include "SizeExpr.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "Nova/Lifetimes.h"
 
 using namespace mlir;
 using nova::SizeExpr;
+using nova::allocated;
 
 namespace
 {
-    // The values op allocates: its own results that it declares a MemAlloc effect on
-    SmallVector<Value> allocated(Operation* op)
-    {
-        SmallVector<Value> out;
-        auto effects = dyn_cast<MemoryEffectOpInterface>(op);
-        if (!effects) return out;
-        SmallVector<MemoryEffects::EffectInstance> list;
-        effects.getEffects(list);
-        for (MemoryEffects::EffectInstance& e : list)
-        {
-            if (isa<MemoryEffects::Allocate>(e.getEffect()))
-            {
-                if (Value v = e.getValue(); v && v.getDefiningOp() == op) out.push_back(v);
-            }
-        }
-        return out;
-    }
-
     // "line 12" for the first file-and-line inside loc (a location can be wrapped in a name, a call site or a fusion)
     std::string where(Location loc)
     {
@@ -236,20 +220,6 @@ namespace
                 Operation* lastUse;     // in the block it was made in: it is freed after this op
             };
 
-            // The op in block that holds v's last use (an op with regions holds the uses inside it), or null if v is handed
-            // to an op this part does not follow
-            static Operation* lastUse(Value v, Block& block)
-            {
-                Operation* last = v.getDefiningOp();
-                for (Operation* user : v.getUsers())
-                {
-                    if (!isa_and_nonnull<nova::NovaDialect>(user->getDialect()) && !isa<func::ReturnOp>(user)) return nullptr;
-                    Operation* in = block.findAncestorOpInBlock(*user);
-                    if (last->isBeforeInBlock(in)) last = in;
-                }
-                return last;
-            }
-
             // The points of block's ops, with outerBytes alive outside it (made by outerLive)
             void walk(Block& block, ArrayRef<Operation*> outerLive, const SizeExpr& outerBytes, Peak& peak)
             {
@@ -284,7 +254,7 @@ namespace
                             peak.unknown = where(op.getLoc()) + ": a tensor whose size is unknown";
                             return;
                         }
-                        Operation* last = lastUse(v, block);
+                        Operation* last = nova::lastUse(v);
                         if (!last)
                         {
                             peak.unknown = where(op.getLoc()) + ": a tensor used by a call, a loop or an if, not followed yet";
@@ -389,7 +359,7 @@ namespace
                 for (const std::string& line : lines) llvm::errs() << line << "\n";
 
                 Peak peak = PeakFinder(shapes).run(f);
-                llvm::errs() << "  peak if freed at last use: ";
+                llvm::errs() << "  peak: ";
                 if (!peak.unknown.empty())
                 {
                     llvm::errs() << "unknown, " << peak.unknown << "\n";

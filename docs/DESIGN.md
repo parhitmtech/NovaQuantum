@@ -290,7 +290,7 @@ now says what was built. C7–C13 are the decisions made while building it. The 
 | C1. Lower from the checked tree | Built, as `compiler/mlir/lib/Lower/LowerTree.cpp` (`nova-lower`). The two lowerings are compared by differential testing (C13). |
 | C2. Upstream dialects where they fit | Built: `arith`, `scf`, `func`, `ub`, with `nova` ops for tensors, printing and checks. Arrays, objects and containers are not lowered yet. |
 | C3. Tensors are references | Built as references, with memory effects (C8). They lower to a C runtime (C11), not `linalg` yet. |
-| C4. Reference counting as ops | Not yet: tensors are not freed natively. |
+| C4. Reference counting as ops | Partly: `--nova-free-tensors` frees a tensor after its last use; not yet one returned, given to a call, or carried by a loop or an if. |
 | C5. Native code through LLVM | Built: `nova-compile` (C12) writes LLVM IR and links with clang, or runs the module at once in LLVM's JIT through MLIR's ExecutionEngine (`--run`), which is how the cloud IDE runs quantum programs. |
 | C6. Autograd as a transformation | Not yet. |
 
@@ -527,4 +527,4 @@ Full record: [QUANTUM.md](QUANTUM.md).
 - `int` is 32 bits and overflows silently. The native path wraps exactly as the interpreter does.
 - The interpreter's IR is a slot-numbered instruction list. The MLIR path replaces it program by program: today 28 of
   the test and benchmark programs compile natively; classes, autograd, strings and containers are next.
-- Natively compiled tensors are never freed (C4).
+- Natively compiled tensors that are returned, given to a call, or carried by a loop or an if are never freed (C4).

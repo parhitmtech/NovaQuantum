@@ -8,7 +8,7 @@
 // CHECK-LABEL: nova-memory @product: 2 tensors allocated
 // CHECK-NEXT: line [[A:[0-9]+]]: nova.zeros
 // CHECK-NEXT: line [[C:[0-9]+]]: nova.matmul
-// CHECK-NEXT: peak if freed at last use: 16*%arg0^2 bytes, at line [[C]] (alive: line [[A]], line [[C]])
+// CHECK-NEXT: peak: 16*%arg0^2 bytes, at line [[C]] (alive: line [[A]], line [[C]])
 func.func @product(%n: index) {
     %a = nova.zeros %n, %n : !nova.tensor<f64>
     %c = nova.matmul %a, %a : !nova.tensor<f64>
@@ -22,7 +22,7 @@ func.func @product(%n: index) {
 // CHECK-NEXT: line [[B:[0-9]+]]: nova.scale
 // CHECK-NEXT: nova.scale
 // CHECK-NEXT: nova.scale
-// CHECK-NEXT: peak if freed at last use: 16*%arg0^2 bytes, at line [[B]] (alive: line [[A]], line [[B]])
+// CHECK-NEXT: peak: 16*%arg0^2 bytes, at line [[B]] (alive: line [[A]], line [[B]])
 func.func @chain(%n: index) {
     %k = arith.constant 2.0 : f64
     %a = nova.zeros %n, %n : !nova.tensor<f64>
@@ -38,7 +38,7 @@ func.func @chain(%n: index) {
 // CHECK-LABEL: nova-memory @loop: 2 tensors allocated
 // CHECK-NEXT: line [[W:[0-9]+]]: nova.ones
 // CHECK-NEXT: line [[T:[0-9]+]]: nova.add (in a loop)
-// CHECK-NEXT: peak if freed at last use: 16*%arg0^2 bytes, at line [[T]] (alive: line [[W]], line [[T]])
+// CHECK-NEXT: peak: 16*%arg0^2 bytes, at line [[T]] (alive: line [[W]], line [[T]])
 func.func @loop(%n: index) {
     %c0 = arith.constant 0 : index
     %c1 = arith.constant 1 : index
@@ -55,7 +55,7 @@ func.func @loop(%n: index) {
 // CHECK-LABEL: nova-memory @either: 2 tensors allocated
 // CHECK-NEXT: line [[A:[0-9]+]]: nova.zeros
 // CHECK-NEXT: line [[B:[0-9]+]]: nova.zeros
-// CHECK-NEXT: peak if freed at last use: the largest of
+// CHECK-NEXT: peak: the largest of
 // CHECK-NEXT: 8*%arg0^2 bytes, at line [[A]] (alive: line [[A]])
 // CHECK-NEXT: 8*%arg1^2 bytes, at line [[B]] (alive: line [[B]])
 func.func @either(%m: index, %n: index) {
@@ -68,7 +68,7 @@ func.func @either(%m: index, %n: index) {
 
 // 10 - n rows can be more than 10 (n can be negative), so neither tensor's size covers the other's
 // CHECK-LABEL: nova-memory @signs: 2 tensors allocated
-// CHECK: peak if freed at last use: the largest of
+// CHECK: peak: the largest of
 // CHECK-NEXT: -8*%arg0 + 80 bytes
 // CHECK-NEXT: 80 bytes
 func.func @signs(%n: index) {
@@ -86,7 +86,7 @@ func.func @signs(%n: index) {
 // CHECK-LABEL: nova-memory @kept: 2 tensors allocated
 // CHECK-NEXT: line [[A:[0-9]+]]: nova.zeros
 // CHECK-NEXT: line [[B:[0-9]+]]: nova.ones
-// CHECK-NEXT: peak if freed at last use: 16*%arg0^2 bytes, at line [[B]] (alive: line [[A]], line [[B]])
+// CHECK-NEXT: peak: 16*%arg0^2 bytes, at line [[B]] (alive: line [[A]], line [[B]])
 func.func @kept(%n: index) -> !nova.tensor<f64> {
     %a = nova.zeros %n, %n : !nova.tensor<f64>
     %b = nova.ones %n, %n : !nova.tensor<f64>
@@ -97,7 +97,7 @@ func.func @kept(%n: index) -> !nova.tensor<f64> {
 // What this part does not follow makes the peak unknown, never a guess: a tensor carried to the next iteration, a
 // call (the callee's memory is not counted yet), a size the shape analysis cannot tell
 // CHECK-LABEL: nova-memory @carried
-// CHECK: peak if freed at last use: unknown, line [[@LINE+4]]: a tensor used by a call, a loop or an if, not followed yet
+// CHECK: peak: unknown, line [[@LINE+4]]: a tensor used by a call, a loop or an if, not followed yet
 func.func @carried(%n: index) {
     %c0 = arith.constant 0 : index
     %c1 = arith.constant 1 : index
@@ -115,7 +115,7 @@ func.func @callee() {
 }
 
 // CHECK-LABEL: nova-memory @caller
-// CHECK: peak if freed at last use: unknown, line [[@LINE+3]]: a call, whose memory is not counted yet
+// CHECK: peak: unknown, line [[@LINE+3]]: a call, whose memory is not counted yet
 func.func @caller(%n: index) {
     %a = nova.zeros %n, %n : !nova.tensor<f64>
     func.call @callee() : () -> ()
@@ -124,7 +124,7 @@ func.func @caller(%n: index) {
 }
 
 // CHECK-LABEL: nova-memory @unknown
-// CHECK: peak if freed at last use: unknown, line [[@LINE+2]]: a tensor whose size is unknown
+// CHECK: peak: unknown, line [[@LINE+2]]: a tensor whose size is unknown
 func.func @unknown(%t: !nova.tensor<f64>) {
     %p = nova.matmul %t, %t : !nova.tensor<f64>
     nova.print %p : !nova.tensor<f64>
@@ -132,7 +132,7 @@ func.func @unknown(%t: !nova.tensor<f64>) {
 }
 
 // CHECK-LABEL: nova-memory @blocks
-// CHECK: peak if freed at last use: unknown, line [[@LINE+1]]: a function with more than one block
+// CHECK: peak: unknown, line [[@LINE+1]]: a function with more than one block
 func.func @blocks(%n: index) {
     %a = nova.zeros %n, %n : !nova.tensor<f64>
     nova.print %a : !nova.tensor<f64>

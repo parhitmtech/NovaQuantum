@@ -242,6 +242,19 @@ struct SetLowering : mlir::OpConversionPattern<nova::SetOp>
     }
 };
 
+struct FreeLowering : mlir::OpConversionPattern<nova::FreeOp>
+{
+    using OpConversionPattern::OpConversionPattern;
+
+    mlir::LogicalResult matchAndRewrite(nova::FreeOp op, OpAdaptor adaptor,
+                                        mlir::ConversionPatternRewriter& rewriter) const override
+    {
+        call_runtime(rewriter, op, "nova_free", {}, adaptor.getTensor());
+        rewriter.eraseOp(op);
+        return mlir::success();
+    }    
+};
+
 // nova.check_divisor %b is func.call @nova_check_divisor(line, b), which stops the program if b is 0
 struct CheckDivisorLowering : mlir::OpConversionPattern<nova::CheckDivisorOp>
 {
@@ -484,8 +497,8 @@ struct ConvertNovaToRuntime : mlir::PassWrapper<ConvertNovaToRuntime, mlir::Oper
             [&](mlir::Operation* op) { return converter.isLegal(op); });
 
         mlir::RewritePatternSet patterns(context);
-        patterns.add<PrintLowering, NewlineLowering, GetLowering, SetLowering, PoisonLowering, CheckDivisorLowering>(converter,
-                                                                                                   context);
+        patterns.add<PrintLowering, NewlineLowering, GetLowering, SetLowering, PoisonLowering, CheckDivisorLowering,
+                     FreeLowering>(converter, context);
         patterns.add<FillLowering<nova::ZerosOp>>(converter, context, "nova_zeros");
         patterns.add<FillLowering<nova::OnesOp>>(converter, context, "nova_ones");
         patterns.add<BinaryLowering<nova::MatmulOp>>(converter, context, "nova_matmul");
@@ -534,6 +547,7 @@ void nova::buildNovaToLLVMPipeline(mlir::OpPassManager& pm)
 {
     pm.addPass(mlir::createCanonicalizerPass());  // folds constants, and drops nova.check_divisor of one other than 0
     pm.addPass(mlir::createCSEPass());
+    pm.addNestedPass<mlir::func::FuncOp>(nova::createFreeTensorsPass());
     pm.addPass(nova::createConvertNovaToRuntimePass());
     pm.addPass(mlir::createConvertSCFToCFPass());  // scf.if, scf.while: blocks and branches
     pm.addPass(mlir::createArithToLLVMConversionPass());
@@ -546,6 +560,7 @@ void nova::buildNovaToLLVMPipeline(mlir::OpPassManager& pm)
 void nova::registerPasses()
 {
     mlir::PassRegistration<ConvertNovaToRuntime>();
+    mlir::registerPass([] { return nova::createFreeTensorsPass(); });
     mlir::PassPipelineRegistration<>("nova-to-llvm", "Lower a Nova program to the llvm dialect",
                                      buildNovaToLLVMPipeline);
 }

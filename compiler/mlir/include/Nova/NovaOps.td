@@ -133,6 +133,13 @@ def Nova_CheckDivisorOp : Nova_Op<"check_divisor", [CanFail]> {
     let hasCanonicalizeMethod = 1;  // CheckDivisorOp::canonicalize in NovaOps.cpp
 }
 
+// nova.free %t : !nova.tensor<f64>   (nothing in Nova: --nova-free-tensors adds it after a tensor's last use)
+def Nova_FreeOp : Nova_Op<"free"> {
+    let summary = "free a tensor nothing uses any more";
+    let arguments = (ins Arg<Nova_TensorType, "the tensor freed", [MemFree]>:$tensor);
+    let assemblyFormat = "$tensor attr-dict `:` qualified(type($tensor))";
+}
+
 // nova.print %t : !nova.tensor<f64>   (Nova's print and tensor_print: writes, so not Pure)
 def Nova_PrintOp : Nova_Op<"print"> {
     let summary = "print a value";
