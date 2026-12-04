@@ -133,12 +133,16 @@ def Nova_CheckDivisorOp : Nova_Op<"check_divisor", [CanFail]> {
     let hasCanonicalizeMethod = 1;  // CheckDivisorOp::canonicalize in NovaOps.cpp
 }
 
-// nova.free %t : !nova.tensor<f64>   (nothing in Nova: --nova-free-tensors adds it after a tensor's last use)
-def Nova_FreeOp : Nova_Op<"free"> {
-    let summary = "free a tensor nothing uses any more";
-    let arguments = (ins Arg<Nova_TensorType, "the tensor freed", [MemFree]>:$tensor);
+// nova.retain %t and nova.release %t : !nova.tensor<f64>   (nothing in Nova: --nova-free-tensors adds them)
+// A tensor counts the references to it. retain adds one, release drops one, and the last release frees the tensor.
+class Nova_CountOp<string mnemonic, string what> : Nova_Op<mnemonic> {
+    let summary = what;
+    let arguments = (ins Arg<Nova_TensorType, "the tensor counted", [MemWrite, MemFree]>:$tensor);
     let assemblyFormat = "$tensor attr-dict `:` qualified(type($tensor))";
 }
+
+def Nova_RetainOp : Nova_CountOp<"retain", "one more reference to a tensor">;
+def Nova_ReleaseOp : Nova_CountOp<"release", "one reference fewer; the last one frees the tensor">;
 
 // nova.print %t : !nova.tensor<f64>   (Nova's print and tensor_print: writes, so not Pure)
 def Nova_PrintOp : Nova_Op<"print"> {

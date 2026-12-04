@@ -8,7 +8,7 @@
 // A tensor is a NovaTensor*, which MLIR sees as an opaque !llvm.ptr. Its rank and sizes are known only at run time,
 // so subscripts and sizes come as a count and up to NOVA_MAX_RANK i64 values (unused ones 0): one entry point per
 // op, with no arrays to build in the caller. A function that can fail takes the Nova line number first, for the
-// error message. --nova-free-tensors adds a nova_free after a tensor's last use, where it can tell.
+// error message. --nova-free-tensors adds the nova_retain and nova_release calls that free tensors.
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,6 +23,7 @@ typedef struct NovaTensor
     int64_t strides[NOVA_MAX_RANK];  // row-major, in elements; the last is 1
     int64_t rows, cols;              // the 2-D view: cols is the last dimension, rows the product of the others
     int64_t size;                    // the number of elements
+    int64_t references;              // nova_release frees the tensor when this reaches 0
     double* data;
 } NovaTensor;
 
@@ -83,7 +84,10 @@ void nova_check_divisor(int32_t line, int32_t divisor)
 // ends: the number --nova-memory-report predicts.
 static int64_t live_bytes, peak_bytes;
 
-static void print_peak(void) { fprintf(stderr, "nova-memory: peak %lld bytes\n", (long long)peak_bytes); }
+static void print_peak(void)
+{
+    fprintf(stderr, "nova-memory: peak %lld bytes, %lld never freed\n", (long long)peak_bytes, (long long)live_bytes);
+}
 
 static void count_bytes(int64_t change)
 {
@@ -102,6 +106,7 @@ static NovaTensor* allocate(int32_t rank, const int64_t* shape)
     NovaTensor* t = (NovaTensor*)malloc(sizeof(NovaTensor));
     t->rank = rank;
     t->size = 1;
+    t->references = 1;
     for (int32_t k = 0; k < rank; k++)
     {
         t->shape[k] = shape[k];
@@ -121,8 +126,15 @@ static NovaTensor* allocate(int32_t rank, const int64_t* shape)
     return t;
 }
 
-void nova_free(NovaTensor* t)
+// A null tensor is a variable nothing was assigned to yet
+void nova_retain(NovaTensor* t)
 {
+    if (t) t->references++;
+}
+
+void nova_release(NovaTensor* t)
+{
+    if (!t || --t->references > 0) return;
     count_bytes(-t->size * (int64_t)sizeof(double));
     free(t->data);
     free(t);

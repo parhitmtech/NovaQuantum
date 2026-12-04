@@ -1,5 +1,5 @@
-// Tensor lifetimes: which values an op allocates, and where each one's last use is. Shared by --nova-free-tensors,
-// which frees a tensor there, and --nova-memory-report, which predicts the peak that gives.
+// Tensor lifetimes: which values an op allocates, and where each one's last use is. --nova-memory-report
+// predicts the peak from them; --nova-free-tensors releases a tensor at the same last use.
 #ifndef NOVA_LIFETIMES_H
 #define NOVA_LIFETIMES_H
 

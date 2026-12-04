@@ -39,9 +39,9 @@ func.func @elements(%n: index, %x: f64, %flag: i1) -> f64 {
   return %v : f64
 }
 
-// A tensor not assigned yet is poison of the pointer type
+// A tensor not assigned yet is a null pointer
 // CHECK-LABEL: func.func @unassigned
-// CHECK: ub.poison : !llvm.ptr
+// CHECK: llvm.mlir.zero : !llvm.ptr
 func.func @unassigned() -> !nova.tensor<f64> {
   %p = ub.poison : !nova.tensor<f64>
   return %p : !nova.tensor<f64>

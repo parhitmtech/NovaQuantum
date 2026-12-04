@@ -12,7 +12,7 @@ namespace nova
 // an i32, as C's main does
 std::unique_ptr<mlir::Pass> createConvertNovaToRuntimePass();
 
-// --nova-free-tensors: a nova.free after each tensor's last use
+// --nova-free-tensors: reference counting (nova.retain, nova.release), so each tensor is freed after its last use
 std::unique_ptr<mlir::Pass> createFreeTensorsPass();
 
 // The --nova-to-llvm pipeline: canonicalize and CSE, --nova-free-tensors, --convert-nova-to-runtime, then MLIR's

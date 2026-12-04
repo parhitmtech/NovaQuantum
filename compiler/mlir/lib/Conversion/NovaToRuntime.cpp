@@ -242,17 +242,35 @@ struct SetLowering : mlir::OpConversionPattern<nova::SetOp>
     }
 };
 
-struct FreeLowering : mlir::OpConversionPattern<nova::FreeOp>
+// nova.retain %t is func.call @nova_retain(t); nova.release likewise
+template <typename Op>
+struct CountLowering : mlir::OpConversionPattern<Op>
+{
+    CountLowering(const mlir::TypeConverter& converter, mlir::MLIRContext* context, llvm::StringRef name)
+        : mlir::OpConversionPattern<Op>(converter, context), name(name) {}
+    llvm::StringRef name;
+
+    mlir::LogicalResult matchAndRewrite(Op op, typename Op::Adaptor adaptor,
+                                        mlir::ConversionPatternRewriter& rewriter) const override
+    {
+        call_runtime(rewriter, op, name, {}, adaptor.getTensor());
+        rewriter.eraseOp(op);
+        return mlir::success();
+    }
+};
+
+// An if that only picks one of two tensors is canonicalized to arith.select, which then picks one of two pointers
+struct SelectLowering : mlir::OpConversionPattern<mlir::arith::SelectOp>
 {
     using OpConversionPattern::OpConversionPattern;
 
-    mlir::LogicalResult matchAndRewrite(nova::FreeOp op, OpAdaptor adaptor,
+    mlir::LogicalResult matchAndRewrite(mlir::arith::SelectOp op, OpAdaptor adaptor,
                                         mlir::ConversionPatternRewriter& rewriter) const override
     {
-        call_runtime(rewriter, op, "nova_free", {}, adaptor.getTensor());
-        rewriter.eraseOp(op);
+        rewriter.replaceOpWithNewOp<mlir::arith::SelectOp>(op, adaptor.getCondition(), adaptor.getTrueValue(),
+                                                           adaptor.getFalseValue());
         return mlir::success();
-    }    
+    }
 };
 
 // nova.check_divisor %b is func.call @nova_check_divisor(line, b), which stops the program if b is 0
@@ -271,8 +289,8 @@ struct CheckDivisorLowering : mlir::OpConversionPattern<nova::CheckDivisorOp>
     }
 };
 
-// A tensor variable before anything is assigned holds ub.poison of the tensor type; it becomes poison of the
-// pointer type, which no path reads
+// A tensor variable before anything is assigned holds ub.poison of the tensor type; it becomes a null pointer, which no
+// path reads, and which nova_retain and nova_release ignore
 struct PoisonLowering : mlir::OpConversionPattern<mlir::ub::PoisonOp>
 {
     using OpConversionPattern::OpConversionPattern;
@@ -280,7 +298,7 @@ struct PoisonLowering : mlir::OpConversionPattern<mlir::ub::PoisonOp>
     mlir::LogicalResult matchAndRewrite(mlir::ub::PoisonOp op, OpAdaptor,
                                         mlir::ConversionPatternRewriter& rewriter) const override
     {
-        rewriter.replaceOpWithNewOp<mlir::ub::PoisonOp>(op, getTypeConverter()->convertType(op.getType()));
+        rewriter.replaceOpWithNewOp<mlir::LLVM::ZeroOp>(op, getTypeConverter()->convertType(op.getType()));
         return mlir::success();
     }
 };
@@ -493,12 +511,14 @@ struct ConvertNovaToRuntime : mlir::PassWrapper<ConvertNovaToRuntime, mlir::Oper
         target.addDynamicallyLegalOp<mlir::func::FuncOp>([&](mlir::func::FuncOp f) {
             return converter.isSignatureLegal(f.getFunctionType()) && converter.isLegal(&f.getBody());
         });
-        target.addDynamicallyLegalOp<mlir::func::CallOp, mlir::func::ReturnOp, mlir::ub::PoisonOp>(
+        target.addDynamicallyLegalOp<mlir::func::CallOp, mlir::func::ReturnOp, mlir::ub::PoisonOp, mlir::arith::SelectOp>(
             [&](mlir::Operation* op) { return converter.isLegal(op); });
 
         mlir::RewritePatternSet patterns(context);
         patterns.add<PrintLowering, NewlineLowering, GetLowering, SetLowering, PoisonLowering, CheckDivisorLowering,
-                     FreeLowering>(converter, context);
+                     SelectLowering>(converter, context);
+        patterns.add<CountLowering<nova::RetainOp>>(converter, context, "nova_retain");
+        patterns.add<CountLowering<nova::ReleaseOp>>(converter, context, "nova_release");
         patterns.add<FillLowering<nova::ZerosOp>>(converter, context, "nova_zeros");
         patterns.add<FillLowering<nova::OnesOp>>(converter, context, "nova_ones");
         patterns.add<BinaryLowering<nova::MatmulOp>>(converter, context, "nova_matmul");
