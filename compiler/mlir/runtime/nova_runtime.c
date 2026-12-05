@@ -101,17 +101,31 @@ static void count_bytes(int64_t change)
     if (live_bytes > peak_bytes) peak_bytes = live_bytes;
 }
 
-static NovaTensor* allocate(int32_t rank, const int64_t* shape)
+// The bytes the program's tensors may have in use at once (nova-compile --memory-budget, less the quantum state): a
+// tensor that would take them past it is a runtime error at its line, before it is made. 0: no budget.
+static int64_t budget_bytes;
+
+void nova_set_budget(int64_t bytes) { budget_bytes = bytes; }
+
+static NovaTensor* allocate(int32_t line, int32_t rank, const int64_t* shape)
 {
+    int64_t size = 1, bytes;
+    int huge = 0;  // more bytes than 64 bits count: over any budget
+    for (int32_t k = 0; k < rank; k++) huge |= __builtin_mul_overflow(size, shape[k], &size);
+    huge |= __builtin_mul_overflow(size, (int64_t)sizeof(double), &bytes);
+    if (huge) bytes = INT64_MAX;
+    if (budget_bytes && bytes > budget_bytes - live_bytes)
+    {
+        char message[200];
+        snprintf(message, sizeof message, "the tensor made here needs %lld bytes, with %lld in use: over the memory "
+                 "budget of %lld bytes for tensors", (long long)bytes, (long long)live_bytes, (long long)budget_bytes);
+        nova_error(line, "R0012", message);
+    }
     NovaTensor* t = (NovaTensor*)malloc(sizeof(NovaTensor));
     t->rank = rank;
-    t->size = 1;
+    t->size = size;
     t->references = 1;
-    for (int32_t k = 0; k < rank; k++)
-    {
-        t->shape[k] = shape[k];
-        t->size *= shape[k];
-    }
+    for (int32_t k = 0; k < rank; k++) t->shape[k] = shape[k];
     int64_t stride = 1;
     for (int32_t k = rank - 1; k >= 0; k--)
     {
@@ -140,7 +154,7 @@ void nova_release(NovaTensor* t)
     free(t);
 }
 
-static NovaTensor* allocate_like(const NovaTensor* t) { return allocate(t->rank, t->shape); }
+static NovaTensor* allocate_like(int32_t line, const NovaTensor* t) { return allocate(line, t->rank, t->shape); }
 
 static NovaTensor* filled(int32_t line, int32_t rank, int64_t d0, int64_t d1, int64_t d2, int64_t d3, int64_t d4,
                           int64_t d5, double value)
@@ -155,7 +169,7 @@ static NovaTensor* filled(int32_t line, int32_t rank, int64_t d0, int64_t d1, in
             nova_error(line, "R0004", message);
         }
     }
-    NovaTensor* t = allocate(rank, shape);
+    NovaTensor* t = allocate(line, rank, shape);
     if (value != 0.0)
         for (int64_t i = 0; i < t->size; i++) t->data[i] = value;
     return t;
@@ -244,7 +258,7 @@ NovaTensor* nova_add(int32_t line, NovaTensor* a, NovaTensor* b)
         b = swap;
     }
     require_elementwise(line, "+", a, b, 1);
-    NovaTensor* c = allocate_like(a);
+    NovaTensor* c = allocate_like(line, a);
     if (a->rows == b->rows && a->cols == b->cols)
         for (int64_t i = 0; i < a->size; i++) c->data[i] = a->data[i] + b->data[i];
     else  // b is a 1xN row, added to every row of a
@@ -256,7 +270,7 @@ NovaTensor* nova_add(int32_t line, NovaTensor* a, NovaTensor* b)
 NovaTensor* nova_sub(int32_t line, NovaTensor* a, NovaTensor* b)
 {
     require_elementwise(line, "-", a, b, 1);
-    NovaTensor* c = allocate_like(a);
+    NovaTensor* c = allocate_like(line, a);
     if (a->rows == b->rows && a->cols == b->cols)
         for (int64_t i = 0; i < a->size; i++) c->data[i] = a->data[i] - b->data[i];
     else
@@ -268,7 +282,7 @@ NovaTensor* nova_sub(int32_t line, NovaTensor* a, NovaTensor* b)
 NovaTensor* nova_mul(int32_t line, NovaTensor* a, NovaTensor* b)
 {
     require_elementwise(line, "*", a, b, 0);
-    NovaTensor* c = allocate_like(a);
+    NovaTensor* c = allocate_like(line, a);
     for (int64_t i = 0; i < a->size; i++) c->data[i] = a->data[i] * b->data[i];
     return c;
 }
@@ -276,21 +290,21 @@ NovaTensor* nova_mul(int32_t line, NovaTensor* a, NovaTensor* b)
 NovaTensor* nova_div(int32_t line, NovaTensor* a, NovaTensor* b)
 {
     require_elementwise(line, "/", a, b, 0);
-    NovaTensor* c = allocate_like(a);
+    NovaTensor* c = allocate_like(line, a);
     for (int64_t i = 0; i < a->size; i++) c->data[i] = a->data[i] / b->data[i];
     return c;
 }
 
-NovaTensor* nova_scale(NovaTensor* t, double k)
+NovaTensor* nova_scale(int32_t line, NovaTensor* t, double k)
 {
-    NovaTensor* c = allocate_like(t);
+    NovaTensor* c = allocate_like(line, t);
     for (int64_t i = 0; i < t->size; i++) c->data[i] = t->data[i] * k;
     return c;
 }
 
-NovaTensor* nova_add_scalar(NovaTensor* t, double k)
+NovaTensor* nova_add_scalar(int32_t line, NovaTensor* t, double k)
 {
-    NovaTensor* c = allocate_like(t);
+    NovaTensor* c = allocate_like(line, t);
     for (int64_t i = 0; i < t->size; i++) c->data[i] = t->data[i] + k;
     return c;
 }
@@ -365,7 +379,7 @@ NovaTensor* nova_matmul(int32_t line, NovaTensor* a, NovaTensor* b)
         shape[batch] = n;
         shape[batch + 1] = m;
     }
-    NovaTensor* c = allocate(rank, shape);
+    NovaTensor* c = allocate(line, rank, shape);
     for (int64_t p = 0; p < batches; p++)
     {
         int64_t ai = 0, bi = 0;

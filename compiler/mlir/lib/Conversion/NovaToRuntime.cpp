@@ -187,8 +187,8 @@ struct BinaryLowering : mlir::OpConversionPattern<Op>
     }
 };
 
-// A tensor and a number: nova.scale %t, %k is func.call @nova_scale(t, k); nova.add_scalar likewise. Neither can
-// fail, so neither takes a line.
+// A tensor and a number: nova.scale %t, %k is func.call @nova_scale(line, t, k); nova.add_scalar likewise. The line is
+// for the memory budget, the one way either can fail.
 template <typename Op>
 struct ScalarLowering : mlir::OpConversionPattern<Op>
 {
@@ -201,7 +201,8 @@ struct ScalarLowering : mlir::OpConversionPattern<Op>
     {
         if (!f64_tensor(op.getType())) return rewriter.notifyMatchFailure(op, "not a tensor of doubles");
         mlir::Type ptr = this->getTypeConverter()->convertType(op.getType());
-        auto call = call_runtime(rewriter, op, name, ptr, {adaptor.getTensor(), adaptor.getScalar()});
+        mlir::Value line = i32(rewriter, op.getLoc(), line_of(op.getLoc()));
+        auto call = call_runtime(rewriter, op, name, ptr, {line, adaptor.getTensor(), adaptor.getScalar()});
         rewriter.replaceOp(op, call.getResults());
         return mlir::success();
     }

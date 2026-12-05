@@ -43,6 +43,7 @@
 using namespace mlir;
 using nova::SizeExpr;
 using nova::allocated;
+using qnova::stateBytes;
 
 namespace
 {
@@ -514,13 +515,6 @@ namespace
         llvm::raw_string_ostream(out) << llvm::format(" (%.1f %s)", n, units[unit]);
         return out;
     } 
-
-    // The bytes of the state of n qubits, 2^n amplitudes of 16 bytes (none without qubits), never past 64 bits
-    int64_t stateBytes(int64_t n)
-    {
-        if (n <= 0) return 0;
-        return n > 58 ? INT64_MAX : int64_t(16) << n;
-    }
 
     // The most qubits whose state fits in bytes
     int64_t qubitsWithin(int64_t bytes)

@@ -423,6 +423,10 @@ raises the limit, so long training runs are not stopped.)
 
 A file the program reads, such as a CSV with `tensor_load_csv`, does not exist or is not in the expected format.
 
+### R0012: over the memory budget
+
+Only programs compiled with `nova-compile --memory-budget` raise it. The program would have made a tensor that takes the bytes its tensors have in use past the budget, less the memory for its quantum state. The program stops at that tensor's line, before the tensor is made. The compiler checks every size it can tell before the program runs. This error covers the sizes it could not tell, the ones it warned about.
+
 ## Warnings
 
 ### W0001: unused variable

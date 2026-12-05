@@ -20,7 +20,7 @@ func.func @elements(%n: index, %x: f64, %flag: i1) -> f64 {
   %t = nova.zeros %n, %n : !nova.tensor<f64>
   // CHECK: call @nova_set(%{{.*}}, %[[T]], %arg1, %{{.*}}
   nova.set %x, %t[%n, %n] : !nova.tensor<f64>
-  // CHECK: %[[S:.*]] = call @nova_scale(%[[T]], %arg1) : (!llvm.ptr, f64) -> !llvm.ptr
+  // CHECK: %[[S:.*]] = call @nova_scale(%{{.*}}, %[[T]], %arg1) : (i32, !llvm.ptr, f64) -> !llvm.ptr
   %s = nova.scale %t, %x : !nova.tensor<f64>
   // The if's result is a pointer too
   // CHECK: %[[R:.*]] = scf.if %arg2 -> (!llvm.ptr) {

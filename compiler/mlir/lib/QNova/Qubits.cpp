@@ -204,6 +204,12 @@ namespace
     };
 }  // namespace
 
+int64_t qnova::stateBytes(int64_t qubits)
+{
+    if (qubits <= 0) return 0;
+    return qubits > 58 ? INT64_MAX : int64_t(16) << qubits;
+}
+
 qnova::QubitCount qnova::countQubits(func::FuncOp f, int64_t limit)
 {
     QubitCounter counter(limit);

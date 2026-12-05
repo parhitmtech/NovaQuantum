@@ -29,6 +29,9 @@ struct QubitCount
 };
 QubitCount countQubits(mlir::func::FuncOp f, int64_t limit = INT64_MAX);
 
+// The bytes of the state of n qubits, 2^n amplitudes of 16 bytes (none without qubits), never past 64 bits
+int64_t stateBytes(int64_t qubits);
+
 // --qnova-qubit-limit: an error when the program can use more qubits than the simulator holds (limit)
 std::unique_ptr<mlir::Pass> createQubitLimitPass(int64_t limit);
 
