@@ -37,6 +37,7 @@
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Transforms/Passes.h"
+#include "llvm/Support/Format.h"
 
 using namespace mlir;
 using nova::SizeExpr;
@@ -445,6 +446,7 @@ namespace
             // A module pass, so functions report in order (a function pass may run them in parallel)
             for (auto f : getOperation().getOps<func::FuncOp>())
             {
+                if (f.isExternal()) continue;
                 nova::Symbols symbols(f);  // one function's unknowns, names as the IR prints them
                 Shapes shapes(f, {}, &symbols, nullptr);
                 SmallVector<std::string> lines;
@@ -498,22 +500,90 @@ namespace
             }
         }
     };
+
+    // "320000 bytes (312.5 KiB)"
+    std::string amount(int64_t bytes)
+    {
+        std::string out = std::to_string(bytes) + " bytes";
+        if (bytes < 1024) return out;
+        const char* units[] = {"KiB", "MiB", "GiB", "TiB", "PiB", "EiB"};
+        double n = bytes / 1024.0;
+        int unit = 0;
+        for (; n >= 1024; n /= 1024) unit++;
+        llvm::raw_string_ostream(out) << llvm::format(" (%.1f %s)", n, units[unit]);
+        return out;
+    } 
+
+    // Whether the program fits a budget (docs/MEMORY_BUDGETS.md, 5.4): an error where it can need more, and a warning
+    // where the compiler cannot tell. Only main is checked: its peak has in it every function it calls.
+    struct MemoryBudget : PassWrapper<MemoryBudget, OperationPass<ModuleOp>>
+    {
+        MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(MemoryBudget)
+
+        explicit MemoryBudget(int64_t budget) : budget(budget) {}
+
+        void runOnOperation() override
+        {
+            auto main = getOperation().lookupSymbol<func::FuncOp>("main");
+            if (!main || main.isExternal()) return;
+            nova::Symbols symbols(main);
+            Shapes shapes(main, {}, &symbols, nullptr);
+            Peak peak = PeakFinder().run(shapes);
+
+            // A point over the budget is an error even when the rest of the program cannot be told
+            for (Point& p : peak.points)
+            {
+                std::optional<int64_t> bytes = p.bytes.value();
+                if (bytes && *bytes > budget) return tooMuch(p, *bytes);
+            }
+            for (const Point& p : peak.points)
+            {
+                if (p.bytes.value()) continue;
+                return cannotTell(p.at->getLoc(), "the memory needed here depends on sizes known only when it runs");
+            }
+            if (!peak.unknown.empty()) cannotTell(main.getLoc(), peak.unknown);
+        }
+
+        void cannotTell(Location loc, StringRef why)
+        {
+            emitWarning(loc) << "cannot tell whether the program fits its budget of " << amount(budget) << ": " << why;
+        }
+
+        // The error, with the largest tensors alive at that point
+        void tooMuch(Point& p, int64_t bytes)
+        {
+            InFlightDiagnostic error = emitError(p.at->getLoc()) << "the program can need " << amount(bytes)
+                                                                 << " here, over its budget of " << amount(budget);
+            llvm::stable_sort(p.live, [](const Held& a, const Held& b) { return *a.bytes.value() > *b.bytes.value(); });
+            for (const Held& h : ArrayRef<Held>(p.live).take_front(3))
+            {
+                error.attachNote(h.tensor.getLoc()) << amount(*h.bytes.value()) << " of it is this tensor";
+            }
+            signalPassFailure();
+        } 
+
+        int64_t budget;
+    };
 }
 
 std::unique_ptr<Pass> nova::createMemoryReportPass() { return std::make_unique<MemoryReport>(); }
 
-// The report is of the program as it will run: cleaned up as --nova-to-llvm does, then with the reference counting that
+std::unique_ptr<Pass> nova::createMemoryBudgetPass(int64_t budget) { return std::make_unique<MemoryBudget>(budget); }
+
+// The analyses read the program as it will run: cleaned up as --nova-to-llvm does, then with the reference counting that 
 // frees its tensors
-void nova::buildMemoryReportPipeline(OpPassManager& pm)
+void nova::prepareForMemoryPasses(OpPassManager& pm)
 {
     pm.addPass(createCanonicalizerPass());
     pm.addPass(createCSEPass());
     pm.addNestedPass<func::FuncOp>(nova::createFreeTensorsPass());
-    pm.addPass(nova::createMemoryReportPass());
 }
 
 void nova::registerAnalysisPasses()
 {
     PassPipelineRegistration<>("nova-memory-report", "Print each function's tensors, their sizes and its peak memory",
-                               buildMemoryReportPipeline);
+                               [](OpPassManager& pm) {
+                                prepareForMemoryPasses(pm);
+                                pm.addPass(createMemoryReportPass());
+                               });
 }

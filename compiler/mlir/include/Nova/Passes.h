@@ -26,8 +26,12 @@ void registerPasses();
 // M1). It reads the reference counting, so it runs after --nova-free-tensors.
 std::unique_ptr<mlir::Pass> createMemoryReportPass();
 
-// --nova-memory-report: that pass, on the program as --nova-to-llvm prepares it
-void buildMemoryReportPipeline(mlir::OpPassManager& pm);
+// An error if the program can need more than budget bytes of tensors, and a warning if that cannot be told. It also runs
+// after --nova-free-tensors.
+std::unique_ptr<mlir::Pass> createMemoryBudgetPass(int64_t budget);
+
+// Adds the passes the two above need before them
+void prepareForMemoryPasses(mlir::OpPassManager& pm);
 
 // Registers Nova's analyses (lib/Analysis) with nova-opt's command line
 void registerAnalysisPasses();

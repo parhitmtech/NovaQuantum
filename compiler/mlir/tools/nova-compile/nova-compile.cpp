@@ -12,6 +12,7 @@
 //   --qnova-stats                               print each circuit's gates, moves and depth as compiled
 //   --memory-report                             print each function's tensors, their sizes and its peak memory, as
 //                                               predicted before running
+//   --memory-budget=8GiB                        an error if the program can need more memory than that for its tensors
 //   --hardware                                  compile a circuit down to the machine's timed instructions (the atom
 //                                               dialect), which the simulator runs by site; with --qnova-stats, it
 //                                               prints their run time too
@@ -77,6 +78,17 @@ static cl::opt<bool> hardware("hardware", cl::desc("Compile a circuit down to th
 static cl::opt<bool> run("run", cl::desc("Compile in memory (JIT) and run, writing nothing"));
 static cl::opt<bool> gpu("gpu", cl::desc("Link with the GPU runtime (runtime/gpu): circuits run on the GPU"));
 static cl::opt<bool> memoryReport("memory-report", cl::desc("Print each function's tensors and its peak memory"));
+static cl::opt<std::string> memoryBudget("memory-budget", cl::desc("An error if the tensors can need more than this"),
+                                          cl::value_desc("8GiB"));
+
+// 8GiB, 512MiB, 100KiB or a number of bytes; nullopt if text is none of these
+static std::optional<int64_t> parseSize(llvm::StringRef text)
+{
+    int shift = text.consume_back("GiB") ? 30 : text.consume_back("MiB") ? 20 : text.consume_back("KiB") ? 10 : 0;
+    int64_t n;
+    if (text.getAsInteger(10, n) || n < 0 || n > (INT64_MAX >> shift)) return std::nullopt;
+    return n << shift;
+}
 
 #if defined(__MINGW32__)
 // The __main the JIT's code calls on MinGW (see --run below): there is nothing left for it to do
@@ -150,12 +162,20 @@ int main(int argc, char** argv)
         return 0;
     }
 
-    if (memoryReport)   // on a copy: the report's passes change the module
+    std::optional<int64_t> budget = parseSize(memoryBudget);
+    if (!memoryBudget.empty() && !budget)
+    {
+        llvm::errs() << "nova-compile: error: --memory-budget takes a size such as 8GiB, 512 MiB or 100KiB\n";
+        return 1;
+    }
+    if (memoryReport || budget)  // on a copy: these passes change the module
     {
         mlir::OwningOpRef<mlir::ModuleOp> copy = module->clone();
-        mlir::PassManager report(&context, mlir::ModuleOp::getOperationName());
-        nova::buildMemoryReportPipeline(report);
-        if (mlir::failed(report.run(*copy))) return 1;
+        mlir::PassManager memory(&context, mlir::ModuleOp::getOperationName());
+        nova::prepareForMemoryPasses(memory);
+        if (memoryReport) memory.addPass(nova::createMemoryReportPass());
+        if (budget) memory.addPass(nova::createMemoryBudgetPass(*budget));
+        if (mlir::failed(memory.run(*copy))) return 1;
     }
 
     // nova, arith, scf and func to the llvm dialect: the --nova-to-llvm pipeline, as nova-opt runs it. The pass

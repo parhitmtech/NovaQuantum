@@ -19,6 +19,7 @@
 #include "mlir/IR/Value.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/Support/MathExtras.h"
 
 namespace nova 
 {
@@ -85,7 +86,7 @@ namespace nova
                         Term t = a;
                         t.insert(t.end(), b.begin(), b.end());
                         std::sort(t.begin(), t.end());
-                        r.add(t, ca * cb);
+                        r.add(t, multiply(ca, cb));
                     }
                 }
                 return r;
@@ -128,10 +129,18 @@ namespace nova
             }
         
         private:
+            // A number too large for 64 bits stays at the largest there is, so a huge size never looks small
+            static int64_t multiply(int64_t a, int64_t b)
+            {
+                int64_t r;
+                if (!llvm::MulOverflow(a, b, r)) return r;
+                return (a < 0) == (b < 0) ? INT64_MAX : -INT64_MAX;
+            }
             void add(const Term& t, int64_t c)
             {
                 int64_t& slot = terms[t];
-                slot += c;
+                int64_t sum;
+                slot = llvm::AddOverflow(slot, c, sum) ? (c > 0 ? INT64_MAX : -INT64_MAX) : sum;
                 if (slot == 0) terms.erase(t);
             }
 
