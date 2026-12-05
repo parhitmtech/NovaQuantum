@@ -224,7 +224,9 @@ need 128 GiB. In the `qnova` dialect qubits are linear SSA values, so the number
    iteration gives a count in the loop bound). This gives the peak exactly: no aliasing, no reference counting.
 2. **Allocate once.** With the count known, the runtime allocates the final state at the start instead of doubling it
    qubit by qubit. That removes the GPU's 1.5x peak of section 3: 32 qubits then fit on an 80 GB A100 (64 GiB),
-   where growing to them needs 96 GiB. (To confirm on SOL: `runtime/gpu/reserve_sol.sh`.)
+   where growing to them needs 96 GiB. Confirmed on SOL's A100-SXM4-80GB (`runtime/gpu/reserve_sol.sh`): grown to 32
+   qubits, the runtime runs out of device memory; reserved, it runs, with 65,965 MiB in use at most (the 64 GiB
+   state and CUDA's own memory).
 3. **Budgets and errors at compile time.** `@memory` on a circuit, and the simulator's limit, checked before running:
 
    ```
