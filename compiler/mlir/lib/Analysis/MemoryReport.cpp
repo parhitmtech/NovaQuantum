@@ -32,6 +32,7 @@
 #include "SizeExpr.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "Nova/Lifetimes.h"
+#include "QNova/QNovaPasses.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/IR/SymbolTable.h"
@@ -514,8 +515,27 @@ namespace
         return out;
     } 
 
-    // Whether the program fits a budget (docs/MEMORY_BUDGETS.md, 5.4): an error where it can need more, and a warning
-    // where the compiler cannot tell. Only main is checked: its peak has in it every function it calls.
+    // The bytes of the state of n qubits, 2^n amplitudes of 16 bytes (none without qubits), never past 64 bits
+    int64_t stateBytes(int64_t n)
+    {
+        if (n <= 0) return 0;
+        return n > 58 ? INT64_MAX : int64_t(16) << n;
+    }
+
+    // The most qubits whose state fits in bytes
+    int64_t qubitsWithin(int64_t bytes)
+    {
+        int64_t n = 0;
+        while (n < 58 && stateBytes(n + 1) <= bytes) n++;
+        return n;
+    }
+
+    // Whether the program fits a budget (docs/MEMORY_BUDGETS.md, 5.4 and 6): an error where it can need more, and a 
+    // warning where the compiler cannot tell. Only main is checked: its peak has in it every function it calls.
+    //
+    // The quantum state counts too. The runtime never frees a qubit, so the state of all the qubits main allocates, 
+    // added to the tensors' peak, is never less than the memory in use. (With --hardware, the qubits are atoms by the 
+    // time this runs, and are not counted.)
     struct MemoryBudget : PassWrapper<MemoryBudget, OperationPass<ModuleOp>>
     {
         MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(MemoryBudget)
@@ -530,18 +550,24 @@ namespace
             Shapes shapes(main, {}, &symbols, nullptr);
             Peak peak = PeakFinder().run(shapes);
 
+            qnova::QubitCount qubits = qnova::countQubits(main, qubitsWithin(budget));
+            if (qubits.over) return tooManyQubits(*qubits.over, qubits.most);
+            int64_t n = qubits.most.value_or(0);  // unknown: at least none, which is enough for an error
+
             // A point over the budget is an error even when the rest of the program cannot be told
             for (Point& p : peak.points)
             {
                 std::optional<int64_t> bytes = p.bytes.value();
-                if (bytes && *bytes > budget) return tooMuch(p, *bytes);
+                if (bytes && *bytes > budget - stateBytes(n)) return tooMuch(p, *bytes, n);
             }
             for (const Point& p : peak.points)
             {
                 if (p.bytes.value()) continue;
                 return cannotTell(p.at->getLoc(), "the memory needed here depends on sizes known only when it runs");
             }
-            if (!peak.unknown.empty()) cannotTell(main.getLoc(), peak.unknown);
+            if (!peak.unknown.empty()) return cannotTell(main.getLoc(), peak.unknown);
+            if (!qubits.most) cannotTell(main.getLoc(), "the qubits it allocates are not known (a loop with an unknown " 
+                                                        "trip count, or recursion)");    
         }
 
         void cannotTell(Location loc, StringRef why)
@@ -549,11 +575,14 @@ namespace
             emitWarning(loc) << "cannot tell whether the program fits its budget of " << amount(budget) << ": " << why;
         }
 
-        // The error, with the largest tensors alive at that point
-        void tooMuch(Point& p, int64_t bytes)
+        // The error, with the largest tensors alive at that point, and the state of the qubits
+        void tooMuch(Point& p, int64_t bytes, int64_t qubits)
         {
-            InFlightDiagnostic error = emitError(p.at->getLoc()) << "the program can need " << amount(bytes)
+            int64_t state = stateBytes(qubits);
+            int64_t total = bytes > INT64_MAX - state ? INT64_MAX : bytes + state;
+            InFlightDiagnostic error = emitError(p.at->getLoc()) << "the program can need " << amount(total)
                                                                  << " here, over its budget of " << amount(budget);
+            if (qubits) error.attachNote() << amount(state) << " of it is the state of " << qubits << " qubits";
             llvm::stable_sort(p.live, [](const Held& a, const Held& b) { return *a.bytes.value() > *b.bytes.value(); });
             for (const Held& h : ArrayRef<Held>(p.live).take_front(3))
             {
@@ -561,6 +590,17 @@ namespace
             }
             signalPassFailure();
         } 
+
+        // The error where the qubits alone are more than the budget holds, at the op that takes them past it
+        void tooManyQubits(Location loc, std::optional<int64_t> qubits)
+        {
+            InFlightDiagnostic error = emitError(loc) << "the program can use ";
+            if (qubits) error << *qubits << " qubits, whose state is " << amount(stateBytes(*qubits));
+            else error << "more than " << qubitsWithin(budget) << " qubits, whose state is more than "    
+                       << amount(stateBytes(qubitsWithin(budget)));
+            error << ", over its budget of " << amount(budget);
+            signalPassFailure();
+        }
 
         int64_t budget;
     };

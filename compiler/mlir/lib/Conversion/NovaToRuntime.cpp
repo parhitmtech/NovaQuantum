@@ -479,8 +479,8 @@ void reserve_qubits(mlir::ModuleOp m)
 {
     auto main = m.lookupSymbol<mlir::func::FuncOp>("main");
     if (!main || main.isExternal()) return;
-    std::optional<int64_t> qubits = qnova::countQubits(main);
-    if (!qubits || *qubits < 2) return;  // one qubit has nothing to grow
+    qnova::QubitCount qubits = qnova::countQubits(main);
+    if (!qubits.most || !qubits.exact || *qubits.most < 2) return;  // one qubit has nothing to grow
     mlir::OpBuilder b(m.getContext());
     if (!m.lookupSymbol("nova_q_reserve"))
     {
@@ -489,7 +489,7 @@ void reserve_qubits(mlir::ModuleOp m)
         f.setPrivate();
     }
     b.setInsertionPointToStart(&main.getBody().front());
-    mlir::Value n = b.create<mlir::arith::ConstantOp>(main.getLoc(), b.getI32IntegerAttr(int32_t(*qubits)));
+    mlir::Value n = b.create<mlir::arith::ConstantOp>(main.getLoc(), b.getI32IntegerAttr(int32_t(*qubits.most)));
     b.create<mlir::func::CallOp>(main.getLoc(), "nova_q_reserve", mlir::TypeRange{}, mlir::ValueRange{n});
 }
 

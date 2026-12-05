@@ -204,12 +204,14 @@ namespace
     };
 }  // namespace
 
-std::optional<int64_t> qnova::countQubits(func::FuncOp f)
+qnova::QubitCount qnova::countQubits(func::FuncOp f, int64_t limit)
 {
-    QubitCounter counter(INT64_MAX);
-    std::optional<int64_t> qubits = counter.function(f, 0);
-    if (!counter.exact) return std::nullopt;
-    return qubits;
+    QubitCounter counter(limit);
+    QubitCount count;
+    count.most = counter.function(f, 0);
+    count.exact = counter.exact;
+    count.over = counter.over;
+    return count;
 }
 
 std::unique_ptr<Pass> qnova::createQubitLimitPass(int64_t limit) { return std::make_unique<QubitLimit>(limit); }

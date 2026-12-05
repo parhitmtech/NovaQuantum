@@ -19,9 +19,15 @@ std::unique_ptr<mlir::Pass> createSchedulePass();
 // --qnova-stats: prints each function's qubits, gates by kind, two-qubit gates, moves and depth
 std::unique_ptr<mlir::Pass> createStatsPass();
 
-// The qubits f allocates as it runs, with the functions it calls, when that is known exactly: not with a loop whose
-// trip count is unknown, with recursion, or with an if whose branches allocate different numbers
-std::optional<int64_t> countQubits(mlir::func::FuncOp f);
+// The qubits f allocates as it runs, with the functions it calls
+struct QubitCount
+{
+    std::optional<int64_t> most;        // the most it can allocate: none with a loop whose trip count is unknown, or
+                                        // with recursion
+    bool exact = true;                  // whether it allocates that many whichever way its ifs go
+    std::optional<mlir::Location> over; // the op that first takes the count past limit, if one does
+};
+QubitCount countQubits(mlir::func::FuncOp f, int64_t limit = INT64_MAX);
 
 // --qnova-qubit-limit: an error when the program can use more qubits than the simulator holds (limit)
 std::unique_ptr<mlir::Pass> createQubitLimitPass(int64_t limit);
