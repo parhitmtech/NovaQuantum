@@ -18,6 +18,9 @@ std::unique_ptr<mlir::Pass> createSchedulePass();
 // --qnova-stats: prints each function's qubits, gates by kind, two-qubit gates, moves and depth
 std::unique_ptr<mlir::Pass> createStatsPass();
 
+// --qnova-qubit-limit: an error when the program can use more qubits than the simulator holds (limit)
+std::unique_ptr<mlir::Pass> createQubitLimitPass(int64_t limit);
+
 // The --qnova-to-native pipeline: decompose, canonicalize (cancel and merge gates), schedule
 void buildToNativePipeline(mlir::OpPassManager& pm);
 

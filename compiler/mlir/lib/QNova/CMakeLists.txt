@@ -5,6 +5,7 @@ add_mlir_dialect_library(MLIRQNova
     Decompose.cpp
     Schedule.cpp
     Stats.cpp
+    Qubits.cpp
 
     ADDITIONAL_HEADER_DIRS
     ${PROJECT_SOURCE_DIR}/include/QNova
@@ -16,6 +17,7 @@ add_mlir_dialect_library(MLIRQNova
     MLIRIR
     MLIRArithDialect
     MLIRFuncDialect
+    MLIRSCFDialect
     MLIRPass
     MLIRSideEffectInterfaces
     MLIRLoopLikeInterface

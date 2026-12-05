@@ -142,6 +142,23 @@ int main(int argc, char** argv)
         }
     }
 
+    std::optional<int64_t> budget = parseSize(memoryBudget);
+    if (!memoryBudget.empty() && !budget)
+    {
+        llvm::errs() << "nova-compile: error: --memory-budget takes a size such as 8GiB, 512MiB or 100KiB\n";
+        return 1;
+    }
+
+    // The qubits against the simulator's limit, on a copy cleaned up as it will run, so a qubit never used is not
+    // counted. Before the circuit is compiled for the machine: --hardware turns each alloc into an atom.
+    {
+        mlir::OwningOpRef<mlir::ModuleOp> copy = module->clone();
+        mlir::PassManager qubits(&context, mlir::ModuleOp::getOperationName());
+        nova::prepareForMemoryPasses(qubits);
+        qubits.addPass(qnova::createQubitLimitPass(gpu ? 32 : 30));  // the runtimes' limits: 16 GiB, 64 GiB
+        if (mlir::failed(qubits.run(*copy))) return 1;
+    }
+
     // A circuit compiled for the machine: decomposed, optimized, routed and scheduled (--qnova-to-native)
     mlir::PassManager native(&context, mlir::ModuleOp::getOperationName());
     if (!logical) qnova::buildToNativePipeline(native);
@@ -162,13 +179,9 @@ int main(int argc, char** argv)
         return 0;
     }
 
-    std::optional<int64_t> budget = parseSize(memoryBudget);
-    if (!memoryBudget.empty() && !budget)
-    {
-        llvm::errs() << "nova-compile: error: --memory-budget takes a size such as 8GiB, 512 MiB or 100KiB\n";
-        return 1;
-    }
-    if (memoryReport || budget)  // on a copy: these passes change the module
+    // The tensors' report and budget, on a copy (these passes change the module), after the circuit's pipeline: the
+    // program runs with its clean-up too
+    if (memoryReport || budget)
     {
         mlir::OwningOpRef<mlir::ModuleOp> copy = module->clone();
         mlir::PassManager memory(&context, mlir::ModuleOp::getOperationName());
