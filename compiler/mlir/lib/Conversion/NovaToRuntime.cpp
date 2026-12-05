@@ -20,6 +20,7 @@
 
 #include "Nova/NovaOps.h"
 #include "QNova/QNovaOps.h"
+#include "QNova/QNovaPasses.h"
 #include "Atom/AtomOps.h"
 #include "mlir/Conversion/Passes.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -472,6 +473,26 @@ void make_entry(mlir::ModuleOp m)
     });
 }
 
+// The qubits main allocates, when known exactly, reserved at its start (nova_q_reserve): the runtime then allocates the 
+// whole state once, instead of growing it a qubit at a time, which on a GPU needs the old state and the new at once
+void reserve_qubits(mlir::ModuleOp m)
+{
+    auto main = m.lookupSymbol<mlir::func::FuncOp>("main");
+    if (!main || main.isExternal()) return;
+    std::optional<int64_t> qubits = qnova::countQubits(main);
+    if (!qubits || *qubits < 2) return;  // one qubit has nothing to grow
+    mlir::OpBuilder b(m.getContext());
+    if (!m.lookupSymbol("nova_q_reserve"))
+    {
+        b.setInsertionPointToStart(m.getBody());
+        auto f = b.create<mlir::func::FuncOp>(m.getLoc(), "nova_q_reserve", b.getFunctionType({b.getI32Type()}, {}));
+        f.setPrivate();
+    }
+    b.setInsertionPointToStart(&main.getBody().front());
+    mlir::Value n = b.create<mlir::arith::ConstantOp>(main.getLoc(), b.getI32IntegerAttr(int32_t(*qubits)));
+    b.create<mlir::func::CallOp>(main.getLoc(), "nova_q_reserve", mlir::TypeRange{}, mlir::ValueRange{n});
+}
+
 struct ConvertNovaToRuntime : mlir::PassWrapper<ConvertNovaToRuntime, mlir::OperationPass<mlir::ModuleOp>>
 {
     MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(ConvertNovaToRuntime)
@@ -492,6 +513,7 @@ struct ConvertNovaToRuntime : mlir::PassWrapper<ConvertNovaToRuntime, mlir::Oper
         mlir::ModuleOp m = getOperation();
         mlir::MLIRContext* context = &getContext();
         make_entry(m);
+        reserve_qubits(m);
 
         // A tensor is a pointer to the runtime's NovaTensor; every other type stays as it is
         mlir::TypeConverter converter;

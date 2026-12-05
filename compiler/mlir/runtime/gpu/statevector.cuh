@@ -17,6 +17,7 @@ struct Mat2
     cuDoubleComplex a, b, c, d;
 };
 
+void reserve(int32_t n);                            // room for n qubits, so they are allocated without growing
 int32_t alloc();                                    // a new qubit, |0>: the state doubles
 void reset();                                       // no qubits
 int32_t qubits();

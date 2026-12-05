@@ -23,6 +23,7 @@ constexpr int32_t MaxQubits = 32;
 
 cuDoubleComplex* d_state = nullptr;
 int32_t n_qubits = 0;
+int32_t room = 0; // the qubits d_state has room for
 double* d_scratch = nullptr;  // the reductions' results: 4096 doubles
 
 void check(cudaError_t e, const char* what)
@@ -109,25 +110,39 @@ __global__ void k_set_one(cuDoubleComplex* s) { s[0] = make_cuDoubleComplex(1, 0
 
 namespace nova_gpu
 {
+
+// Room for n qubits. Growing a state that has qubits copies it, so the old state and the new are both in device memory
+// for a moment: 1.5 times the new one. Room made before the first qubit needs only the state itself.
+void reserve(int32_t n)
+{
+    if (n <= room || n > MaxQubits) return;
+    cuDoubleComplex* grown = nullptr;
+    check(cudaMalloc(&grown, (size_t(1) << n) * sizeof(cuDoubleComplex)), "allocating the state");
+    if (n_qubits > 0)
+    {
+        size_t size = size_t(1) << n_qubits;
+        check(cudaMemcpy(grown, d_state, size * sizeof(cuDoubleComplex), cudaMemcpyDeviceToDevice), "growing");
+    }
+    if (d_state) check(cudaFree(d_state), "freeing the old state");
+    d_state = grown;
+    room = n;
+}
+
 int32_t alloc()
 {
     if (n_qubits == MaxQubits) fprintf(stderr, "nova: runtime error: more qubits than the GPU simulator holds\n"), exit(1);
     size_t size = size_t(1) << n_qubits;
-    cuDoubleComplex* grown = nullptr;
-    check(cudaMalloc(&grown, 2 * size * sizeof(cuDoubleComplex)), "allocating the state");
+    reserve(n_qubits + 1);  // grows the state if nothing reserved room for this qubit
     if (n_qubits == 0)
     {
-        check(cudaMemset(grown, 0, 2 * sizeof(cuDoubleComplex)), "clearing the state");
-        k_set_one<<<1, 1>>>(grown);
+        check(cudaMemset(d_state, 0, 2 * sizeof(cuDoubleComplex)), "clearing the state");
+        k_set_one<<<1, 1>>>(d_state);
         check(cudaMalloc(&d_scratch, 4096 * sizeof(double)), "allocating scratch memory");
     }
-    else
+    else 
     {
-        check(cudaMemcpy(grown, d_state, size * sizeof(cuDoubleComplex), cudaMemcpyDeviceToDevice), "growing");
-        check(cudaMemset(grown + size, 0, size * sizeof(cuDoubleComplex)), "clearing the new half");
-        check(cudaFree(d_state), "freeing the old state");
+        check(cudaMemset(d_state + size, 0, size * sizeof(cuDoubleComplex)), "clearing the new half");
     }
-    d_state = grown;
     return n_qubits++;
 }
 
@@ -138,6 +153,7 @@ void reset()
     d_state = nullptr;
     d_scratch = nullptr;
     n_qubits = 0;
+    room = 0;
 }
 
 int32_t qubits() { return n_qubits; }

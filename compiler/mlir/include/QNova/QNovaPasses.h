@@ -5,6 +5,7 @@
 #include <memory>
 
 #include "mlir/Pass/Pass.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
 
 namespace qnova
 {
@@ -17,6 +18,10 @@ std::unique_ptr<mlir::Pass> createSchedulePass();
 
 // --qnova-stats: prints each function's qubits, gates by kind, two-qubit gates, moves and depth
 std::unique_ptr<mlir::Pass> createStatsPass();
+
+// The qubits f allocates as it runs, with the functions it calls, when that is known exactly: not with a loop whose
+// trip count is unknown, with recursion, or with an if whose branches allocate different numbers
+std::optional<int64_t> countQubits(mlir::func::FuncOp f);
 
 // --qnova-qubit-limit: an error when the program can use more qubits than the simulator holds (limit)
 std::unique_ptr<mlir::Pass> createQubitLimitPass(int64_t limit);

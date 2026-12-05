@@ -92,6 +92,7 @@ namespace
             }
 
             std::optional<Location> over;  // the op that takes the count past the limit, the first time
+            bool exact = true;             // false once an if's branches allocate different numbers
 
         private:
             std::optional<int64_t> block(Block& b, int64_t before)
@@ -120,9 +121,10 @@ namespace
                 {
                     std::optional<int64_t> then = block(branch.getThenRegion().front(), before);
                     if (!then) return std::nullopt;
-                    if (branch.getElseRegion().empty()) return then;
-                    std::optional<int64_t> otherwise = block(branch.getElseRegion().front(), before);
+                    std::optional<int64_t> otherwise = before;  // no else: nothing allocated
+                    if (!branch.getElseRegion().empty()) otherwise = block(branch.getElseRegion().front(), before);
                     if (!otherwise) return std::nullopt;
+                    if (*then != *otherwise) exact = false;
                     return std::max(*then, *otherwise);
                 }
                 if (isa<scf::WhileOp, scf::ForOp>(o))
@@ -201,5 +203,13 @@ namespace
         }
     };
 }  // namespace
+
+std::optional<int64_t> qnova::countQubits(func::FuncOp f)
+{
+    QubitCounter counter(INT64_MAX);
+    std::optional<int64_t> qubits = counter.function(f, 0);
+    if (!counter.exact) return std::nullopt;
+    return qubits;
+}
 
 std::unique_ptr<Pass> qnova::createQubitLimitPass(int64_t limit) { return std::make_unique<QubitLimit>(limit); }
