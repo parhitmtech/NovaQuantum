@@ -101,11 +101,67 @@ static void count_bytes(int64_t change)
     if (live_bytes > peak_bytes) peak_bytes = live_bytes;
 }
 
-// The bytes the program's tensors may have in use at once (nova-compile --memory-budget, less the quantum state): a
-// tensor that would take them past it is a runtime error at its line, before it is made. 0: no budget.
-static int64_t budget_bytes;
+// The budgets in force (docs/MEMORY_BUDGETS.md, M2), each a limit on live_bytes: the program's (nova-compile
+// --memory-budget, less the quantum state), and one for each call of a function with @memory that has not returned yet,
+// the bytes in use when it was called plus its budget. A tensor that would take live_bytes past the lowest limit is a 
+// runtime error at its line (R0012), before it is made.
+typedef struct 
+{
+    int64_t limit;      // live_bytes may not go past this
+    int64_t budget;     // the budget it came from
+    const char* name;   // the function's; null for the program's
+    int32_t lowest;     // the budget with the lowest limit, of this one and those under it
+} Budget;
 
-void nova_set_budget(int64_t bytes) { budget_bytes = bytes; }
+static Budget* budgets;
+static int32_t budget_count, budget_room;
+
+static void push_budget(int64_t bytes, const char* name)
+{
+    if (budget_count == budget_room)
+    {
+        budget_room = budget_room ? 2 * budget_room : 16;
+        budgets = (Budget*)realloc(budgets, (size_t)budget_room * sizeof(Budget));
+    }
+    Budget* b = &budgets[budget_count];
+    b->limit = bytes > INT64_MAX - live_bytes ? INT64_MAX : live_bytes + bytes;
+    b->budget = bytes;
+    b->name = name;
+    b->lowest = budget_count;
+    if (budget_count > 0 && budgets[budgets[budget_count - 1].lowest].limit <= b->limit)
+    {
+        b->lowest = budgets[budget_count - 1].lowest;
+    }
+    budget_count++;
+}
+
+// The program's budget, main's first act
+void nova_set_budget(int64_t bytes) { push_budget(bytes, NULL); }
+
+// A function with @memory(bytes) calls these as it starts and before it returns
+void nova_budget_enter(int64_t bytes, const char* name) { push_budget(bytes, name); }
+void nova_budget_exit(void) { budget_count--; }
+
+// A runtime error if a tensor of bytes would take live_bytes past the lowest limit
+static void check_budget(int32_t line, int64_t bytes)
+{
+    if (budget_count == 0) return;
+    const Budget* b = &budgets[budgets[budget_count - 1].lowest];
+    if (bytes <= b->limit - live_bytes) return;
+    char message[300];
+    if (!b->name)
+    {
+        snprintf(message, sizeof message, "the tensor made here needs %lld bytes, with %lld in use: over the memory "
+                 "budget of %lld bytes for tensors", (long long)bytes, (long long)live_bytes, (long long)b->budget);
+    }
+    else 
+    {
+        snprintf(message, sizeof message, "the tensor made here needs %lld bytes, with %lld in use since '%.80s' was "
+                 "called: over its budget of %lld bytes", (long long)bytes, (long long)(live_bytes - (b->limit - b->budget)),
+                 b->name, (long long)b->budget);
+    }
+    nova_error(line, "R0012", message);
+}
 
 static NovaTensor* allocate(int32_t line, int32_t rank, const int64_t* shape)
 {
@@ -114,13 +170,7 @@ static NovaTensor* allocate(int32_t line, int32_t rank, const int64_t* shape)
     for (int32_t k = 0; k < rank; k++) huge |= __builtin_mul_overflow(size, shape[k], &size);
     huge |= __builtin_mul_overflow(size, (int64_t)sizeof(double), &bytes);
     if (huge) bytes = INT64_MAX;
-    if (budget_bytes && bytes > budget_bytes - live_bytes)
-    {
-        char message[200];
-        snprintf(message, sizeof message, "the tensor made here needs %lld bytes, with %lld in use: over the memory "
-                 "budget of %lld bytes for tensors", (long long)bytes, (long long)live_bytes, (long long)budget_bytes);
-        nova_error(line, "R0012", message);
-    }
+    check_budget(line, bytes);
     NovaTensor* t = (NovaTensor*)malloc(sizeof(NovaTensor));
     t->rank = rank;
     t->size = size;

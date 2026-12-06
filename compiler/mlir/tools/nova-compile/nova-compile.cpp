@@ -212,6 +212,45 @@ int main(int argc, char** argv)
         return 0;
     }
 
+    // Each function with a budget of its own, @memory(80 GiB), tells the runtime as it starts (nova_budget_enter, with its 
+    // budget and name) and before it returns (nova_budget_exit). A tensor made in the meantime that would take it past
+    // its budget stops the program at its line (R0012): the check for the calls the compiler could not tell.
+    llvm::SmallVector<mlir::LLVM::LLVMFuncOp> budgeted;
+    for (auto f : module->getOps<mlir::LLVM::LLVMFuncOp>())
+    {
+        if (f->hasAttr("nova.memory") && !f.getBody().empty()) budgeted.push_back(f);
+    }
+    if (!budgeted.empty())
+    {
+        mlir::MLIRContext* ctx = &context;
+        auto ptr = mlir::LLVM::LLVMPointerType::get(ctx);
+        auto i64 = mlir::IntegerType::get(ctx, 64);
+        auto none = mlir::LLVM::LLVMVoidType::get(ctx);
+        mlir::OpBuilder top = mlir::OpBuilder::atBlockEnd(module->getBody());
+        top.create<mlir::LLVM::LLVMFuncOp>(module->getLoc(), "nova_budget_enter",
+                                           mlir::LLVM::LLVMFunctionType::get(none, {i64, ptr}));
+        top.create<mlir::LLVM::LLVMFuncOp>(module->getLoc(), "nova_budget_exit", mlir::LLVM::LLVMFunctionType::get(none, {}));
+        for (size_t k = 0; k < budgeted.size(); k++)
+        {
+            mlir::LLVM::LLVMFuncOp f = budgeted[k];
+            mlir::Location loc = f.getLoc();
+            std::string name = f.getSymName().str(), global = "nova_budget_name_" + std::to_string(k);
+            auto text = mlir::LLVM::LLVMArrayType::get(mlir::IntegerType::get(ctx, 8), name.size() + 1);
+            top.create<mlir::LLVM::GlobalOp>(loc, text, /*isConstant=*/true, mlir::LLVM::Linkage::Internal, global,
+                                             top.getStringAttr(name + std::string(1, '\0')));
+            mlir::OpBuilder entry(&f.getBody().front(), f.getBody().front().begin());
+            int64_t limit = f->getAttrOfType<mlir::IntegerAttr>("nova.memory").getInt();
+            mlir::Value bytes = entry.create<mlir::LLVM::ConstantOp>(loc, i64, entry.getI64IntegerAttr(limit));
+            mlir::Value label = entry.create<mlir::LLVM::AddressOfOp>(loc, ptr, global);
+            entry.create<mlir::LLVM::CallOp>(loc, mlir::TypeRange{}, "nova_budget_enter", mlir::ValueRange{bytes, label});
+            f.walk([&](mlir::LLVM::ReturnOp ret) {
+                mlir::OpBuilder before(ret);
+                before.create<mlir::LLVM::CallOp>(ret.getLoc(), mlir::TypeRange{}, "nova_budget_exit", mlir::ValueRange{});
+            });
+            f->removeAttr("nova.memory");  // done with: LLVM IR has no place for it
+        }
+    }
+
     // With a budget, main's first act is to give the runtime what it leaves the tensors (nova_set_budget): a tensor that
     // would take them past it stops the program at its line (R0012), before memory runs out. This is the check for 
     // sizes the compiler could not tell; one it could, it has checked already.

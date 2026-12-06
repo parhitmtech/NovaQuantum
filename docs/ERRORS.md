@@ -432,7 +432,12 @@ A file the program reads, such as a CSV with `tensor_load_csv`, does not exist o
 
 ### R0012: over the memory budget
 
-Only programs compiled with `nova-compile --memory-budget` raise it. The program would have made a tensor that takes the bytes its tensors have in use past the budget, less the memory for its quantum state. The program stops at that tensor's line, before the tensor is made. The compiler checks every size it can tell before the program runs. This error covers the sizes it could not tell, the ones it warned about.
+Only compiled programs raise it, and only with a budget: the program's, from `nova-compile --memory-budget`, or a function's own, from `@memory(80 GiB)` on the line before its `def`. The program would have made a tensor that goes over a budget in force:
+
+- **The program's budget** (`with 300000 in use: over the memory budget of ...`). This is the bytes all its tensors have in use, less the memory for its quantum state.
+- **A function's budget** (`with 0 in use since 'train' was called: over its budget of ...`). This is the bytes made since that call of the function, so its arguments do not count. A function called from another with a smaller budget is held to the smaller one, and the error names that function.
+
+The program stops at the tensor's line, before the tensor is made. The compiler checks every size it can tell before the program runs. This error covers the sizes it could not tell, the ones it warned about.
 
 ## Warnings
 
