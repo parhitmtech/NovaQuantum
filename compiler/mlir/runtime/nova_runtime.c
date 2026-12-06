@@ -25,6 +25,7 @@ typedef struct NovaTensor
     int64_t size;                    // the number of elements
     int64_t references;              // nova_release frees the tensor when this reaches 0
     double* data;
+    double* grad;                    // its gradient, size elements, or null before backward first adds to it
 } NovaTensor;
 
 // ─── Scalars ────────────────────────────────────────────────────────────────
@@ -175,6 +176,7 @@ static NovaTensor* allocate(int32_t line, int32_t rank, const int64_t* shape)
     t->rank = rank;
     t->size = size;
     t->references = 1;
+    t->grad = NULL;
     for (int32_t k = 0; k < rank; k++) t->shape[k] = shape[k];
     int64_t stride = 1;
     for (int32_t k = rank - 1; k >= 0; k--)
@@ -199,8 +201,9 @@ void nova_retain(NovaTensor* t)
 void nova_release(NovaTensor* t)
 {
     if (!t || --t->references > 0) return;
-    count_bytes(-t->size * (int64_t)sizeof(double));
+    count_bytes(-t->size * (int64_t)sizeof(double) * (t->grad ? 2 : 1));
     free(t->data);
+    free(t->grad);
     free(t);
 }
 
@@ -356,6 +359,70 @@ NovaTensor* nova_add_scalar(int32_t line, NovaTensor* t, double k)
 {
     NovaTensor* c = allocate_like(line, t);
     for (int64_t i = 0; i < t->size; i++) c->data[i] = t->data[i] + k;
+    return c;
+}
+
+// ─── Autograd ───────────────────────────────────────────────────────────────
+// Each tensor's gradient, as the interpreter keeps one per tensor (autograd.cc).  --nova-autodiff writes the backward
+// pass itself as nova ops; these are the state it adds to and the built-ins that read it.
+
+// g added to t's gradient (nova.accumulate_grad), which the first one allocates, counted with the tensors' bytes
+void nova_accumulate_grad(int32_t line, NovaTensor* t, const NovaTensor* g)
+{
+    require_elementwise(line, "backward", t, g, 0);
+    if (!t->grad)
+    {
+        check_budget(line, t->size * (int64_t)sizeof(double));
+        t->grad = (double*)calloc(t->size ? (size_t)t->size : 1, sizeof(double));
+        count_bytes(t->size * (int64_t)sizeof(double));
+    }
+    for (int64_t i = 0; i < t->size; i++) t->grad[i] += g->data[i];
+}
+
+// tensor_grad(t): a copy of its gradient, zeros if backward has not reached it
+NovaTensor* nova_grad(int32_t line, const NovaTensor* t)
+{
+    NovaTensor* c = allocate_like(line, t);
+    if (t->grad) memcpy(c->data, t->grad, (size_t)t->size * sizeof(double));
+    return c;
+}
+
+void nova_zero_grad(NovaTensor* t)
+{
+    if (t->grad) memset(t->grad, 0, (size_t)t->size * sizeof(double));
+}
+
+// grad_step(t, lr): t -= lr * gradient, in place; then the gradient is zero
+void nova_grad_step(NovaTensor* t, double lr)
+{
+    if (!t->grad) return;
+    for (int64_t i = 0; i < t->size; i++) t->data[i] -= lr * t->grad[i];
+    memset(t->grad, 0, (size_t)t->size * sizeof(double));
+}
+
+// A tensor of ones of t's shape: the loss's own gradient
+NovaTensor* nova_ones_like(int32_t line, const NovaTensor* t)
+{
+    NovaTensor* c = allocate_like(line, t);
+    for (int64_t i = 0; i < c->size; i++) c->data[i] = 1.0;
+    return c;
+}
+
+// g summed to like's shape: a copy of g if the shapes are equal, or, when like is the 1xN row that + or - broadcast
+// over g's rows, the sum of those rows (in order, as the interpreter sums them)
+NovaTensor* nova_sum_to(int32_t line, const NovaTensor* g, const NovaTensor* like)
+{
+    NovaTensor* c = allocate_like(line, like);
+    if (same_shape(g, like))
+    {
+        memcpy(c->data, g->data, (size_t)g->size * sizeof(double));
+        return c;
+    }
+    require_elementwise(line, "backward", g, like, 1);
+    for (int64_t i = 0; i < g->rows; i++)
+    {
+        for (int64_t j = 0; j < g->cols; j++) c->data[j] += g->data[i * g->cols + j];
+    }
     return c;
 }
 

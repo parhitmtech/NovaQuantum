@@ -144,6 +144,79 @@ class Nova_CountOp<string mnemonic, string what> : Nova_Op<mnemonic> {
 def Nova_RetainOp : Nova_CountOp<"retain", "one more reference to a tensor">;
 def Nova_ReleaseOp : Nova_CountOp<"release", "one reference fewer; the last one frees the tensor">;
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Autograd (docs/MEMORY_BUDGETS.md, M2): Nova's requires_grad, backward, tensor_grad, zero_grad and grad_step. Each 
+// tensor has a gradient of its own, which backward adds to and tensor_grad reads, as the interpreter's does. backward
+// is not lowered to a call: --nova-autodiff replaces it with the backward pass as ordinary nova ops, so the pass is IR
+// that the memory analyses see and the passes after it optimize.
+// ─────────────────────────────────────────────────────────────────────────────
+
+// nova.requires_grad %w : !nova.tensor<f64>   (Nova's requires_grad(w))
+// From here on, backward finds w's gradient. It writes (w now has a gradient), so it is never removed.
+def Nova_RequiresGradOp : Nova_Op<"requires_grad"> {
+    let summary = "mark a tensor whose gradient backward finds";
+    let arguments = (ins Arg<Nova_TensorType, "the tensor marked", [MemWrite]>:$tensor);
+    let assemblyFormat = "$tensor attr-dict `:` qualified(type($tensor))";
+}
+
+// nova.backward %loss : !nova.tensor<f64>   (Nova's backward(loss))
+// Adds to each marked tensor's gradient the derivative of the sum of loss's elements. --nova-autodiff replaces it.
+def Nova_BackwardOp : Nova_Op<"backward", [MemoryEffects<[MemWrite]>]> {
+    let summary = "the backward pass from a loss, before --nova-autodiff writes it out";
+    let arguments = (ins Arg<Nova_TensorType, "the loss", [MemRead]>:$loss);
+    let assemblyFormat = "$loss attr-dict `:` qualified(type($loss))";
+}
+
+// nova.accumulate_grad %w, %g : !nova.tensor<f64>   (what --nova-autodiff writes for each marked tensor)
+// Adds g to w's gradient, which the first one allocates: so it can go over a memory budget.
+def Nova_AccumulateGradOp : Nova_Op<"accumulate_grad", [CanFail, AllTypesMatch<["tensor", "grad"]>]> {
+    let summary = "add to a tensor's gradient";
+    let arguments = (ins Arg<Nova_TensorType, "the tensor", [MemWrite]>:$tensor,
+                         Arg<Nova_TensorType, "what is added", [MemRead]>:$grad);
+    let assemblyFormat = "$tensor `,` $grad attr-dict `:` qualified(type($tensor))";
+}
+
+// %g = nova.grad %w : !nova.tensor<f64>   (Nova's tensor_grad(w): a new tensor, zeros if w has no gradient yet)
+def Nova_GradOp : Nova_Op<"grad", [AllTypesMatch<["tensor", "result"]>]> {
+    let summary = "a copy of a tensor's gradient";
+    let arguments = (ins Arg<Nova_TensorType, "", [MemRead]>:$tensor);
+    let results = (outs Res<Nova_TensorType, "a new tensor", [MemAlloc]>:$result);
+    let assemblyFormat = "$tensor attr-dict `:` qualified(type($tensor))";
+}
+
+// nova.zero_grad %w   (Nova's zero_grad(w)); nova.grad_step %w, %lr   (Nova's grad_step(w, lr): w -= lr * gradient, 
+// in place, then the gradient is zero)
+def Nova_ZeroGradOp : Nova_Op<"zero_grad"> {
+    let summary = "set a tensor's gradient to zero";
+    let arguments = (ins Arg<Nova_TensorType, "", [MemWrite]>:$tensor);
+    let assemblyFormat = "$tensor attr-dict `:` qualified(type($tensor))";
+}
+
+def Nova_GradStepOp : Nova_Op<"grad_step", [TypesMatchWith<"the rate is the tensor's element type", "tensor", "rate",
+                              ElementType>]> {
+    let summary = "a step of gradient descent, in place";
+    let arguments = (ins Arg<Nova_TensorType, "", [MemWrite]>:$tensor, AnyType:$rate);
+    let assemblyFormat = "$tensor `,` $rate attr-dict `:` qualified(type($tensor))";                                
+}
+
+// The two ops --nova-autodiff needs that Nova has no name for:
+//   %o = nova.ones_like %t      a new tensor of ones, of t's shape: the loss's own gradient, where backward starts
+//  %s = nova.sum_to %g, %like   g summed to like's shape: a copy when they are equal, and the sum of g's rows when like 
+//                               is the 1xN row that add or sub broadcast
+def Nova_OnesLikeOp : Nova_Op<"ones_like", [AllTypesMatch<["tensor", "result"]>]> {
+    let summary = "a new tensor of ones, of another's shape";
+    let arguments = (ins Arg<Nova_TensorType, "", [MemRead]>:$tensor);
+    let results = (outs Res<Nova_TensorType, "a new tensor", [MemAlloc]>:$result);
+    let assemblyFormat = "$tensor attr-dict `:` qualified(type($tensor))";
+}
+
+def Nova_SumToOp : Nova_Op<"sum_to", [AllTypesMatch<["grad", "like", "result"]>]> {
+    let summary = "a gradient summed to an operand's shape, undoing a broadcast";
+    let arguments = (ins Arg<Nova_TensorType, "", [MemRead]>:$grad, Arg<Nova_TensorType, "", [MemRead]>:$like);
+    let results = (outs Res<Nova_TensorType, " a new tensor", [MemAlloc]>:$result);
+    let assemblyFormat = "$grad `,` $like attr-dict `:` qualified(type($result))";
+}
+
 // nova.print %t : !nova.tensor<f64>   (Nova's print and tensor_print: writes, so not Pure)
 def Nova_PrintOp : Nova_Op<"print"> {
     let summary = "print a value";

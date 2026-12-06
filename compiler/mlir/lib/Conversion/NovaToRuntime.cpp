@@ -208,6 +208,46 @@ struct ScalarLowering : mlir::OpConversionPattern<Op>
     }
 };
 
+// An autograd op is one call, with its line first when it can allocate (the memory budget) or fail:
+// nova.accumulate_grad %w, %g is func.call @nova_accumulate_grad(line, w, g); nova.grad, nova.ones_like and nova.sum_to
+// likewise, each giving a tensor; nova.zero_grad and nova.grad_step take no line
+template <typename Op>
+struct CallLowering : mlir::OpConversionPattern<Op>
+{
+    CallLowering(const mlir::TypeConverter& converter, mlir::MLIRContext* context, llvm::StringRef name, bool line)
+        : mlir::OpConversionPattern<Op>(converter, context), name(name), line(line) {}
+    llvm::StringRef name;
+    bool line;
+
+    mlir::LogicalResult matchAndRewrite(Op op, typename Op::Adaptor adaptor,
+                                        mlir::ConversionPatternRewriter& rewriter) const override
+    {
+        llvm::SmallVector<mlir::Value> args;
+        if (line) args.push_back(i32(rewriter, op.getLoc(), line_of(op.getLoc())));
+        args.append(adaptor.getOperands().begin(), adaptor.getOperands().end());
+        llvm::SmallVector<mlir::Type> results;
+        if (mlir::failed(this->getTypeConverter()->convertTypes(op->getResultTypes(), results)))
+        {
+            return rewriter.notifyMatchFailure(op, "a result type with no runtime type");
+        }
+        rewriter.replaceOp(op, call_runtime(rewriter, op, name, results, args).getResults());
+        return mlir::success();
+    }
+};
+
+// nova.requires_grad has done its work by now (--nova-autodiff read it): it goes
+struct RequiresGradLowering : mlir::OpConversionPattern<nova::RequiresGradOp>
+{
+    using OpConversionPattern::OpConversionPattern;
+
+    mlir::LogicalResult matchAndRewrite(nova::RequiresGradOp op, OpAdaptor,
+                                        mlir::ConversionPatternRewriter& rewriter) const override
+    {
+        rewriter.eraseOp(op);
+        return mlir::success();
+    }
+};
+
 // nova.get %t[%i, %j] is func.call @nova_get(line, t, 2, i, j, 0, 0, 0, 0) : f64
 struct GetLowering : mlir::OpConversionPattern<nova::GetOp>
 {
@@ -540,6 +580,13 @@ struct ConvertNovaToRuntime : mlir::PassWrapper<ConvertNovaToRuntime, mlir::Oper
         mlir::RewritePatternSet patterns(context);
         patterns.add<PrintLowering, NewlineLowering, GetLowering, SetLowering, PoisonLowering, CheckDivisorLowering,
                      SelectLowering>(converter, context);
+        patterns.add<RequiresGradLowering>(converter, context);
+        patterns.add<CallLowering<nova::AccumulateGradOp>>(converter, context, "nova_accumulate_grad", true);
+        patterns.add<CallLowering<nova::GradOp>>(converter, context, "nova_grad", true);
+        patterns.add<CallLowering<nova::OnesLikeOp>>(converter, context, "nova_ones_like", true);
+        patterns.add<CallLowering<nova::SumToOp>>(converter, context, "nova_sum_to", true);
+        patterns.add<CallLowering<nova::ZeroGradOp>>(converter, context, "nova_zero_grad", false);
+        patterns.add<CallLowering<nova::GradStepOp>>(converter, context, "nova_grad_step", false);
         patterns.add<CountLowering<nova::RetainOp>>(converter, context, "nova_retain");
         patterns.add<CountLowering<nova::ReleaseOp>>(converter, context, "nova_release");
         patterns.add<FillLowering<nova::ZerosOp>>(converter, context, "nova_zeros");
@@ -588,6 +635,7 @@ std::unique_ptr<mlir::Pass> nova::createConvertNovaToRuntimePass()
 // nova, arith, scf and func, all the way to the llvm dialect: the input mlir-translate --mlir-to-llvmir takes
 void nova::buildNovaToLLVMPipeline(mlir::OpPassManager& pm)
 {
+    pm.addPass(nova::createAutodiffPass());  // the backward pass, as nova ops for everything after
     pm.addPass(mlir::createCanonicalizerPass());  // folds constants, and drops nova.check_divisor of one other than 0
     pm.addPass(mlir::createCSEPass());
     pm.addNestedPass<mlir::func::FuncOp>(nova::createFreeTensorsPass());
@@ -604,6 +652,7 @@ void nova::registerPasses()
 {
     mlir::PassRegistration<ConvertNovaToRuntime>();
     mlir::registerPass([] { return nova::createFreeTensorsPass(); });
+    mlir::registerPass([] { return nova::createAutodiffPass(); });
     mlir::PassPipelineRegistration<>("nova-to-llvm", "Lower a Nova program to the llvm dialect",
                                      buildNovaToLLVMPipeline);
 }

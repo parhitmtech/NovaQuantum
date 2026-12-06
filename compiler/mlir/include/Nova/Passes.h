@@ -12,10 +12,14 @@ namespace nova
 // an i32, as C's main does
 std::unique_ptr<mlir::Pass> createConvertNovaToRuntimePass();
 
+// --nova-autodiff: each nova.backward written out as the backward pass, in nova ops (Autodiff.cpp). It runs first in
+// both pipelines below, since everything after it must see the backward pass.
+std::unique_ptr<mlir::Pass> createAutodiffPass();
+
 // --nova-free-tensors: reference counting (nova.retain, nova.release), so each tensor is freed after its last use
 std::unique_ptr<mlir::Pass> createFreeTensorsPass();
 
-// The --nova-to-llvm pipeline: canonicalize and CSE, --nova-free-tensors, --convert-nova-to-runtime, then MLIR's
+// The --nova-to-llvm pipeline: --nova-autodiff, canonicalize and CSE, --nova-free-tensors, --convert-nova-to-runtime, then MLIR's
 // conversions of scf, arith, cf, func and ub to the llvm dialect. pm runs on the module.
 void buildNovaToLLVMPipeline(mlir::OpPassManager& pm);
 

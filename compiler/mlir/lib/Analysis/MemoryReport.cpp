@@ -271,7 +271,11 @@ namespace
                     }
                     return dims;
                 }
-                if (isa<nova::ScaleOp, nova::AddScalarOp>(op)) return shapes[op->getOperand(0)];  // the tensor's shape
+                if (isa<nova::ScaleOp, nova::AddScalarOp, nova::GradOp, nova::OnesLikeOp>(op))
+                {
+                    return shapes[op->getOperand(0)];  // the tensor's shape
+                }
+                if (isa<nova::SumToOp>(op)) return shapes[op->getOperand(1)];  // the shape it is summed to
                 if (!isa<nova::MatmulOp, nova::AddOp, nova::SubOp, nova::MulOp, nova::DivOp>(op)) return std::nullopt;
                 Shape a = shapes[op->getOperand(0)], b = shapes[op->getOperand(1)];
                 if (!a || !b) return std::nullopt;
@@ -357,6 +361,13 @@ namespace
                     if (auto release = dyn_cast<nova::ReleaseOp>(op))
                     {
                         drop(live, release.getTensor());
+                        continue;
+                    }
+                    // A marked tensor's gradient, from the mark on: one more tensor of its size. It is freed with the 
+                    // tensor, which this does not follow: a little more than the program needs, never less.
+                    if (auto mark = dyn_cast<nova::RequiresGradOp>(op))
+                    {
+                        hold(shapes, live, mark.getTensor());
                         continue;
                     }
                     if (auto retain = dyn_cast<nova::RetainOp>(op))
@@ -706,6 +717,7 @@ std::unique_ptr<Pass> nova::createFunctionBudgetsPass() { return std::make_uniqu
 // frees its tensors
 void nova::prepareForMemoryPasses(OpPassManager& pm)
 {
+    pm.addPass(nova::createAutodiffPass());  // the backward pass, whose tensors count too
     pm.addPass(createCanonicalizerPass());
     pm.addPass(createCSEPass());
     pm.addNestedPass<func::FuncOp>(nova::createFreeTensorsPass());
