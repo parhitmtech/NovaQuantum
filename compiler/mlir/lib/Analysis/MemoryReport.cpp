@@ -1,0 +1,738 @@
+// --nova-memory-report: what each function allocates, to stderr, one function after another in module order:
+//
+//   nova-memory @main: 2 tensors allocated
+//      line 12: nova.zeros: 8*%arg0^2 bytes
+//      line 15: nova.matmul (in a loop): 8*%arg0*%arg1 bytes
+//
+// An allocation is a result an op declares MemAlloc on (NovaOps.td), found through MemoryEffectOpInterface, so a new
+// op that makes tensors is counted with no change here. One in a loop runs every iteration. 
+// 
+// Each allocation's size is a formula in the values the analysis cannot evaluate (SizeExpr.h), from its shape: the
+// sizes given to zeros and ones, and the rules each op follows for its result's shape (Shapes, below). A size the 
+// analysis cannot tell is reported as unknown, never guessed. 
+//
+// Then the function's peak: the most bytes alive at once, with the functions it calls (PeakFinder, below):
+//
+//      peak: 16*%arg0^2 bytes, at line 15 (alive: line 12, line 15)
+//
+// The program never needs more. It can need less: a branch may not run, and with "at most" two variables may share a
+// tensor. This is M1 of docs/MEMORY_BUDGETS.md, parts 1 to 6.
+#include "Nova/Passes.h"
+
+#include <string>
+
+#include "Nova/NovaOps.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/Interfaces/LoopLikeInterface.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "mlir/Pass/Pass.h"
+#include "mlir/Pass/PassRegistry.h"
+#include "llvm/Support/raw_ostream.h"
+#include "SizeExpr.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "Nova/Lifetimes.h"
+#include "QNova/QNovaPasses.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/UB/IR/UBOps.h"
+#include "mlir/IR/SymbolTable.h"
+#include "mlir/Pass/PassManager.h"
+#include "mlir/Transforms/Passes.h"
+#include "llvm/Support/Format.h"
+
+using namespace mlir;
+using nova::SizeExpr;
+using nova::allocated;
+using qnova::stateBytes;
+
+namespace
+{
+    bool isTensor(Value v) { return isa<nova::TensorType>(v.getType()); }
+
+    // "line 12" for the first file-and-line inside loc (a location can be wrapped in a name, a call site or a fusion)
+    std::string where(Location loc)
+    {
+        std::string out = "unknown line";
+        loc->walk([&](Location inner){
+            if (auto file = dyn_cast<FileLineColLoc>(inner))
+            {
+                out = "line " + std::to_string(file.getLine());
+                return WalkResult::interrupt();
+            }
+            return WalkResult::advance();
+        });
+        return out;
+    }
+
+    // A tensor's dimensions, outermost first, each a formula; none when the analysis cannot tell
+    using Dims = SmallVector<SizeExpr, 4>;
+    using Shape = std::optional<Dims>;
+
+    // NumPy broadcasting, as Nova's matmul batch dimensions and + / - with a row do it: dimensions lined up from the
+    // right, equal ones stay, a 1 stretches to the other side's. Two different formulas (n and m) could be equal at run
+    // time, or one could be 1, so the result is unknown rather than a guess.
+    Shape broadcast(ArrayRef<SizeExpr> a, ArrayRef<SizeExpr> b)
+    {
+        size_t n = std::max(a.size(), b.size());
+        Dims out(n, SizeExpr::constant(1));
+        for (size_t i = 0; i < n; i++)
+        {
+            SizeExpr x = i < a.size() ? a[a.size() - 1- i] : SizeExpr::constant(1);
+            SizeExpr y = i < b.size() ? b[b.size() - 1- i] : SizeExpr::constant(1);
+            if (x == y || y.value() == 1)
+            {
+                out[n - 1- i] = x;
+            }
+            else if (x.value() == 1)
+            {
+                out[n - 1 - i] = y;
+            }
+            else 
+            {
+                return std::nullopt;
+            }
+        }
+        return out;
+    }
+
+    // What a call knows of one argument: a tensor's shape, or an integer's value
+    struct Argument 
+    {
+        Shape shape;
+        std::optional<SizeExpr> integer;
+        bool operator==(const Argument& o) const { return shape == o.shape && integer == o.integer; }
+    };
+
+    // The shape analysis of one function. An if or a loop can give a value several tensors, so shapes flow from value to
+    // value until nothing changes, and a value that gets two different ones is unknown.
+    //
+    // A function called with known sizes is analyzed again for that call, in the caller's formulas. In it, an integer the
+    // caller does not know is unknown, not a symbol: it could differ from call to call.
+    class Shapes 
+    {
+        public:
+            Shapes(func::FuncOp f, ArrayRef<Argument> arguments, nova::Symbols* symbols, const Shapes* caller)
+                : f(f), arguments(arguments), symbols(symbols), caller(caller)
+            {
+                for (BlockArgument a : f.getArguments())
+                {
+                    if (isTensor(a)) shapes[a] = symbols ? Shape() : arguments[a.getArgNumber()].shape;
+                }
+                do 
+                {
+                    changed = false;
+                    f.walk([&](Operation* op) { visit(op); });
+                } while (changed);
+            }
+
+            // The bytes a tensor's elements take. The runtime stores every element as a double, so 8 bytes each whatever the 
+            // element type. A variable nothing is assigned to has no shape, and takes none.
+            std::optional<SizeExpr> bytes(Value t) const 
+            {
+                auto it = shapes.find(t);
+                if (it == shapes.end()) return SizeExpr::constant(0);
+                if (!it->second) return std::nullopt;
+                SizeExpr total = SizeExpr::constant(8);
+                for (const SizeExpr& d : *it->second) total = total * d;
+                return total;
+            }
+
+            // The analysis of the function call calls, for that call; null if it cannot be followed
+            Shapes* callee(func::CallOp call)
+            {
+                auto it = callees.find(call);
+                return it == callees.end() ? nullptr : it->second.get();
+            }
+
+            func::FuncOp f;
+
+        private:
+            // An integer or index value as a formula: constants fold, casts and + - * are looked through. Anything else is a 
+            // symbol.
+            std::optional<SizeExpr> integer(Value v)
+            {
+                if (auto c = v.getDefiningOp<arith::ConstantOp>())
+                {
+                    if (auto i = dyn_cast<IntegerAttr>(c.getValue())) return SizeExpr::constant(i.getValue().getSExtValue());
+                }
+                if (Operation* op = v.getDefiningOp())
+                {
+                    if (isa<arith::IndexCastOp, arith::IndexCastUIOp, arith::ExtSIOp, arith::ExtUIOp>(op))
+                    {
+                        return integer(op->getOperand(0));
+                    }
+                    if (isa<arith::AddIOp, arith::SubIOp, arith::MulIOp>(op))
+                    {
+                        std::optional<SizeExpr> a = integer(op->getOperand(0)), b = integer(op->getOperand(1));
+                        if (!a || !b) return std::nullopt;
+                        return isa<arith::AddIOp>(op) ? *a + *b : isa<arith::SubIOp>(op) ? *a - *b : *a * *b;
+                    }
+                }
+                if (symbols) return SizeExpr::symbol(symbols->id(v));
+                auto a = dyn_cast<BlockArgument>(v);
+                return a && a.getOwner() == &f.getBody().front() ? arguments[a.getArgNumber()].integer : std::nullopt;
+            }
+
+            void set(Value t, Shape s)
+            {
+                auto [it, inserted] = shapes.try_emplace(t, s);
+                if (!inserted && (!it->second || it->second == s)) return;
+                if (!inserted) it->second = std::nullopt;
+                changed = true;
+            }
+
+            void flow(ValueRange from, ValueRange to)
+            {
+                for (auto [a, b] : llvm::zip_equal(from, to))
+                {
+                    if (auto it = shapes.find(a); it != shapes.end()) set(b, Shape(it->second));
+                }
+            }
+
+            void visit(Operation* op)
+            {
+                if (auto loop = dyn_cast<scf::WhileOp>(op)) return flow(loop.getInits(), loop.getBeforeArguments());
+                if (auto loop = dyn_cast<scf::ForOp>(op))
+                {
+                    flow(loop.getInitArgs(), loop.getRegionIterArgs());
+                    return flow(loop.getInitArgs(), loop.getResults());
+                }
+                if (auto condition = dyn_cast<scf::ConditionOp>(op))
+                {
+                    auto loop = cast<scf::WhileOp>(op->getParentOp());
+                    flow(condition.getArgs(), loop.getAfterArguments());
+                    return flow(condition.getArgs(), loop.getResults());
+                }
+                if (isa<scf::YieldOp>(op))
+                {
+                    Operation* parent = op->getParentOp();
+                    if (auto loop = dyn_cast<scf::WhileOp>(parent)) return flow(op->getOperands(), loop.getBeforeArguments());
+                    if (auto loop = dyn_cast<scf::ForOp>(parent)) flow(op->getOperands(), loop.getRegionIterArgs());
+                    return flow(op->getOperands(), parent->getResults());
+                }
+                if (auto call = dyn_cast<func::CallOp>(op)) return visitCall(call);
+                if (isa<scf::IfOp, ub::PoisonOp>(op)) return;  // an if's results come from its yields; poison is no tensor yet
+                if (isa<arith::SelectOp>(op))
+                {
+                    flow(op->getOperand(1), op->getResult(0));
+                    return flow(op->getOperand(2), op->getResult(0));
+                }
+                for (Value v : op->getOperands())
+                {
+                    if (isTensor(v) && !shapes.count(v)) return;  // nothing has reached this op yet
+                }
+                for (Value v : op->getResults())
+                {
+                    if (isTensor(v)) set(v, compute(op));
+                }
+            }
+
+            void visitCall(func::CallOp call)
+            {
+                std::vector<Argument> given;
+                for (Value v : call.getOperands())
+                {
+                    if (isTensor(v) && !shapes.count(v)) return;
+                    given.push_back(isTensor(v) ? Argument{shapes[v], std::nullopt} : Argument{std::nullopt, integer(v)});
+                }
+                auto to = SymbolTable::lookupNearestSymbolFrom<func::FuncOp>(call, call.getCalleeAttr());
+                bool recursive = false;
+                for (const Shapes* s = this; s; s = s->caller) recursive |= s->f == to;
+                if (!to || to.isExternal() || recursive)
+                {
+                    for (Value v : call.getResults())
+                    {
+                        if (isTensor(v)) set(v, std::nullopt);
+                    }
+                    return;
+                }
+                std::unique_ptr<Shapes>& inside = callees[call];
+                if (!inside || inside->arguments != given) inside = std::make_unique<Shapes>(to, given, nullptr, this);
+                to.walk([&](func::ReturnOp ret) {
+                    for (auto [from, result] : llvm::zip_equal(ret.getOperands(), call.getResults()))
+                    {
+                        auto it = inside->shapes.find(from);
+                        if (it != inside->shapes.end()) set(result, Shape(it->second));
+                    }
+                });
+            }
+
+            // The shape of the tensor op makes
+            Shape compute(Operation* op)
+            {
+                if (isa<nova::ZerosOp, nova::OnesOp>(op))
+                {
+                    Dims dims;
+                    for (Value size : op->getOperands())
+                    {
+                        std::optional<SizeExpr> d = integer(size);
+                        if (!d) return std::nullopt;
+                        dims.push_back(*d);
+                    }
+                    return dims;
+                }
+                if (isa<nova::ScaleOp, nova::AddScalarOp, nova::GradOp, nova::OnesLikeOp>(op))
+                {
+                    return shapes[op->getOperand(0)];  // the tensor's shape
+                }
+                if (isa<nova::SumToOp>(op)) return shapes[op->getOperand(1)];  // the shape it is summed to
+                if (!isa<nova::MatmulOp, nova::AddOp, nova::SubOp, nova::MulOp, nova::DivOp>(op)) return std::nullopt;
+                Shape a = shapes[op->getOperand(0)], b = shapes[op->getOperand(1)];
+                if (!a || !b) return std::nullopt;
+                if (!isa<nova::MatmulOp>(op)) return broadcast(*a, *b);
+                // (batch..., n, k) @ (batch..., k, m) is (batch..., n, m), the batch dimensions broadcast
+                if (a->size() < 2 || b->size() < 2) return std::nullopt;
+                Shape batch = broadcast(ArrayRef<SizeExpr>(*a).drop_back(2), ArrayRef<SizeExpr>(*b).drop_back(2));
+                if (!batch) return std::nullopt;
+                batch->push_back((*a)[a->size() - 2]);
+                batch->push_back(b->back());
+                return batch;
+            }
+
+            std::vector<Argument> arguments;
+            nova::Symbols* symbols;  // null in a called function
+            const Shapes* caller;
+            llvm::DenseMap<Value, Shape> shapes;  // a value that is not here yet has had no tensor
+            llvm::DenseMap<Operation*, std::unique_ptr<Shapes>> callees;
+            bool changed = false;
+    };
+
+    // One reference held to a tensor
+    struct Held 
+    {
+        Value tensor;
+        SizeExpr bytes;
+    };
+
+    // One program point: the op there, and the references held
+    struct Point
+    {
+        SizeExpr bytes;
+        Operation* at;
+        std::vector<Held> live;
+    };
+
+    // A function's peak: the points it may be at, none of them below another for every size, or why it cannot be told
+    struct Peak
+    {
+        std::vector<Point> points;
+        bool shared = false;  // two references may be to one tensor, so the peak may be less
+        std::string unknown;  // empty when the peak is known
+    };
+
+    // The peak (docs/MEMORY_BUDGETS.md, 5.3), from the reference counting --nova-free-tensors adds: every tensor alive has a 
+    // reference held to it, so the references held at a point, added up, are at least the memory in use there. A branch, a 
+    // loop's body and a called function are each the same walk, on top of what is held outside. One iteration is enough: a
+    // loop's body hands on as many references as it was given.
+    //
+    // The function's own tensor arguments are the caller's memory and are not counted.
+    class PeakFinder
+    {
+        public:
+            Peak run(Shapes& shapes)
+            {
+                walk(shapes, shapes.f.getBody().front(), {});
+                return std::move(peak);
+            }
+
+        private:
+            void hold(Shapes& shapes, std::vector<Held>& live, Value v)
+            {
+                if (std::optional<SizeExpr> bytes = shapes.bytes(v)) live.push_back({v, *bytes});
+                else if (peak.unknown.empty()) peak.unknown = where(v.getLoc()) + ": a tensor whose size is unknown";
+            }
+
+            void drop(std::vector<Held>& live, Value v)
+            {
+                auto it = llvm::find_if(live, [&](const Held& h) { return h.tensor == v; });
+                if (it != live.end()) live.erase(it);
+            }
+
+            // Through block's ops in order, with live held before it
+            void walk(Shapes& shapes, Block& block, std::vector<Held> live)
+            {
+                if (!block.getParent()->hasOneBlock())
+                {
+                    peak.unknown = where(block.getParentOp()->getLoc()) + ": more than one block";
+                }
+                for (Operation& op : block)
+                {
+                    if (!peak.unknown.empty()) return;
+                    if (auto release = dyn_cast<nova::ReleaseOp>(op))
+                    {
+                        drop(live, release.getTensor());
+                        continue;
+                    }
+                    // A marked tensor's gradient, from the mark on: one more tensor of its size. It is freed with the 
+                    // tensor, which this does not follow: a little more than the program needs, never less.
+                    if (auto mark = dyn_cast<nova::RequiresGradOp>(op))
+                    {
+                        hold(shapes, live, mark.getTensor());
+                        continue;
+                    }
+                    if (auto retain = dyn_cast<nova::RetainOp>(op))
+                    {
+                        hold(shapes, live, retain.getTensor());
+                        peak.shared = true;
+                        continue;
+                    }
+                    if (isa<scf::WhileOp, scf::ForOp>(op))  // it takes over the references it starts with
+                    {
+                        for (Value v : op.getOperands()) drop(live, v);
+                    }
+                    for (Region& region : op.getRegions())
+                    {
+                        for (Block& inner : region)
+                        {
+                            std::vector<Held> held = live;
+                            for (Value v : inner.getArguments())
+                            {
+                                if (isTensor(v)) hold(shapes, held, v);
+                            }
+                            walk(shapes, inner, held);
+                        }
+                    }
+                    if (auto call = dyn_cast<func::CallOp>(op))
+                    {
+                        if (Shapes* inside = shapes.callee(call)) walk(*inside, inside->f.getBody().front(), live);
+                        else peak.unknown = where(op.getLoc()) + ": a call that cannot be followed (recursive, or not defined here)";
+                    }
+                    for (Value v : op.getResults())
+                    {
+                        if (isTensor(v) && !isa<arith::SelectOp>(op)) hold(shapes, live, v);  // a select is retained next
+                    }
+                    if (!peak.unknown.empty()) return;
+                    Point p{SizeExpr::constant(0), &op, live};
+                    for (const Held& h : live) p.bytes = p.bytes + h.bytes;
+                    add(std::move(p));
+                }
+            }
+
+            // Whether a is at least b whatever the sizes turn out to be: their difference is a known number, or a has
+            // tensors of all of b's sizes (any others it has only add to it)
+            static bool covers(const Point& a, const Point& b)
+            {
+                if (std::optional<int64_t> more = (a.bytes - b.bytes).value()) return *more >= 0;
+                std::vector<Held> left = a.live;
+                for (const Held& h : b.live)
+                {
+                    auto same = llvm::find_if(left, [&](const Held& l) { return l.bytes == h.bytes; });
+                    if (same == left.end()) return false;
+                    left.erase(same);
+                }
+                return true;
+            }
+
+            // Keeps p unless a point already kept covers it, and drops the points p covers. Of equal points, the first
+            // stays.
+            void add(Point p)
+            {
+                for (const Point& q : peak.points)
+                {
+                    if (covers(q, p)) return;
+                }
+                llvm::erase_if(peak.points, [&](const Point& q) { return covers(p, q); });
+                peak.points.push_back(std::move(p));
+            }
+
+            Peak peak;
+    };
+
+    // "8*%arg0^2 bytes, at line 13 (alive: line 11, line 13)"
+    void printPoint(llvm::raw_ostream& os, const Point& p, const nova::Symbols& symbols)
+    {
+        p.bytes.print(os, symbols);
+        os << " bytes, at " << where(p.at->getLoc()) << " (alive: ";
+        for (size_t i = 0; i < p.live.size(); i++) os << (i ? ", " : "") << where(p.live[i].tensor.getLoc());
+        os << ")";
+    }
+
+    struct MemoryReport : PassWrapper<MemoryReport, OperationPass<ModuleOp>>
+    {
+        MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(MemoryReport)
+        
+        StringRef getArgument() const override { return "nova-memory-report"; }
+        StringRef getDescription() const override { return "Print the tensors each function allocates, and their sizes"; }
+
+        void runOnOperation() override
+        {
+            // A module pass, so functions report in order (a function pass may run them in parallel)
+            for (auto f : getOperation().getOps<func::FuncOp>())
+            {
+                if (f.isExternal()) continue;
+                nova::Symbols symbols(f);  // one function's unknowns, names as the IR prints them
+                Shapes shapes(f, {}, &symbols, nullptr);
+                SmallVector<std::string> lines;
+                f.walk([&](Operation* op) {
+                    for (Value v : allocated(op))
+                    {
+                        std::string line;
+                        llvm::raw_string_ostream os(line);
+                        os << "  " << where(op->getLoc()) << ": " << op->getName().getStringRef();
+                        if (op->getParentOfType<LoopLikeOpInterface>()) os << " (in a loop)";
+                        os << ": ";
+                        if (std::optional<SizeExpr> size = shapes.bytes(v))
+                        {
+                            size->print(os, symbols);
+                            os << " bytes";
+                        }
+                        else 
+                        {
+                            os << "size unknown";
+                        }
+                        lines.push_back(os.str());
+                    }
+                });
+                Peak peak = PeakFinder().run(shapes);
+                bool nothing = llvm::all_of(peak.points, [](const Point& p) { return p.bytes.value() == 0; });
+                if (lines.empty() && peak.unknown.empty() && nothing) continue;
+                llvm::errs() << "nova-memory @" << f.getSymName() << ": " << lines.size() << " tensor"
+                             << (lines.size() == 1 ? "" : "s") << " allocated\n";
+                for (const std::string& line : lines) llvm::errs() << line << "\n";
+
+                llvm::errs() << "  peak: " << (peak.shared && peak.unknown.empty() ? "at most " : "");
+                if (!peak.unknown.empty())
+                {
+                    llvm::errs() << "unknown, " << peak.unknown << "\n";
+                }
+                else if (peak.points.size() == 1)
+                {
+                    printPoint(llvm::errs(), peak.points[0], symbols);
+                    llvm::errs() << "\n";
+                }
+                else
+                {
+                    llvm::errs() << "the largest of\n";
+                    for (const Point& p : peak.points)
+                    {
+                        llvm::errs() << "    ";
+                        printPoint(llvm::errs(), p, symbols);
+                        llvm::errs() << "\n";
+                    }
+                }
+            }
+        }
+    };
+
+    // "320000 bytes (312.5 KiB)"
+    std::string amount(int64_t bytes)
+    {
+        std::string out = std::to_string(bytes) + " bytes";
+        if (bytes < 1024) return out;
+        const char* units[] = {"KiB", "MiB", "GiB", "TiB", "PiB", "EiB"};
+        double n = bytes / 1024.0;
+        int unit = 0;
+        for (; n >= 1024; n /= 1024) unit++;
+        llvm::raw_string_ostream(out) << llvm::format(" (%.1f %s)", n, units[unit]);
+        return out;
+    } 
+
+    // The notes on the largest tensors alive at p, which is over a budget: three at most, and all of known size
+    void noteTensors(InFlightDiagnostic& error, Point& p)
+    {
+        llvm::stable_sort(p.live, [](const Held& a, const Held& b) { return *a.bytes.value() > *b.bytes.value(); });
+        for (const Held& h : ArrayRef<Held>(p.live).take_front(3))
+        {
+            error.attachNote(h.tensor.getLoc()) << amount(*h.bytes.value()) << " of it is this tensor";
+        }
+    }
+
+    // The most qubits whose state fits in bytes
+    int64_t qubitsWithin(int64_t bytes)
+    {
+        int64_t n = 0;
+        while (n < 58 && stateBytes(n + 1) <= bytes) n++;
+        return n;
+    }
+
+    // Whether the program fits a budget (docs/MEMORY_BUDGETS.md, 5.4 and 6): an error where it can need more, and a 
+    // warning where the compiler cannot tell. Only main is checked: its peak has in it every function it calls.
+    //
+    // The quantum state counts too. The runtime never frees a qubit, so the state of all the qubits main allocates, 
+    // added to the tensors' peak, is never less than the memory in use. (With --hardware, the qubits are atoms by the 
+    // time this runs, and are not counted.)
+    struct MemoryBudget : PassWrapper<MemoryBudget, OperationPass<ModuleOp>>
+    {
+        MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(MemoryBudget)
+
+        explicit MemoryBudget(int64_t budget) : budget(budget) {}
+
+        void runOnOperation() override
+        {
+            auto main = getOperation().lookupSymbol<func::FuncOp>("main");
+            if (!main || main.isExternal()) return;
+            nova::Symbols symbols(main);
+            Shapes shapes(main, {}, &symbols, nullptr);
+            Peak peak = PeakFinder().run(shapes);
+
+            qnova::QubitCount qubits = qnova::countQubits(main, qubitsWithin(budget));
+            if (qubits.over) return tooManyQubits(*qubits.over, qubits.most);
+            int64_t n = qubits.most.value_or(0);  // unknown: at least none, which is enough for an error
+
+            // A point over the budget is an error even when the rest of the program cannot be told
+            for (Point& p : peak.points)
+            {
+                std::optional<int64_t> bytes = p.bytes.value();
+                if (bytes && *bytes > budget - stateBytes(n)) return tooMuch(p, *bytes, n);
+            }
+            for (const Point& p : peak.points)
+            {
+                if (p.bytes.value()) continue;
+                return cannotTell(p.at->getLoc(), "the memory needed here depends on sizes known only when it runs");
+            }
+            if (!peak.unknown.empty()) return cannotTell(main.getLoc(), peak.unknown);
+            if (!qubits.most) cannotTell(main.getLoc(), "the qubits it allocates are not known (a loop with an unknown " 
+                                                        "trip count, or recursion)");    
+        }
+
+        void cannotTell(Location loc, StringRef why)
+        {
+            emitWarning(loc) << "cannot tell whether the program fits its budget of " << amount(budget) << ": " << why;
+        }
+
+        // The error, with the largest tensors alive at that point, and the state of the qubits
+        void tooMuch(Point& p, int64_t bytes, int64_t qubits)
+        {
+            int64_t state = stateBytes(qubits);
+            int64_t total = bytes > INT64_MAX - state ? INT64_MAX : bytes + state;
+            InFlightDiagnostic error = emitError(p.at->getLoc()) << "the program can need " << amount(total)
+                                                                 << " here, over its budget of " << amount(budget);
+            if (qubits) error.attachNote() << amount(state) << " of it is the state of " << qubits << " qubits";
+            noteTensors(error, p);
+            signalPassFailure();
+        } 
+
+        // The error where the qubits alone are more than the budget holds, at the op that takes them past it
+        void tooManyQubits(Location loc, std::optional<int64_t> qubits)
+        {
+            InFlightDiagnostic error = emitError(loc) << "the program can use ";
+            if (qubits) error << *qubits << " qubits, whose state is " << amount(stateBytes(*qubits));
+            else error << "more than " << qubitsWithin(budget) << " qubits, whose state is more than "    
+                       << amount(stateBytes(qubitsWithin(budget)));
+            error << ", over its budget of " << amount(budget);
+            signalPassFailure();
+        }
+
+        int64_t budget;
+    };
+
+    // Each function's own budget, @memory(80 GiB) (docs/MEMORY_BUDGETS.md, 5.4): the most memory it may make while it
+    // runs. Its tensor arguments are its caller's memory, not its own, as in its peak. A function is checked at each call
+    // main makes of it, directly or through other functions, with that call's sizes; one main never calls (main itself,
+    // or one only a call that cannot be followed reaches) is checked on its own, in its parameters' sizes. One error or
+    // warning per function at most: the first. Tensors only: a function's qubits are the program's (--memory-budget).
+    struct FunctionBudgets : PassWrapper<FunctionBudgets, OperationPass<ModuleOp>>
+    {
+        MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(FunctionBudgets)
+
+        StringRef getArgument() const override { return "nova-function-budgets"; }
+        StringRef getDescription() const override
+        {
+            return "An error where a function can need more memory than its @memory budget";
+        }
+
+        void runOnOperation() override
+        {
+            // Every call that can be followed from main, with its analysis
+            SmallVector<std::pair<func::CallOp, Shapes*>> calls;
+            auto main = getOperation().lookupSymbol<func::FuncOp>("main");
+            std::optional<nova::Symbols> mainSymbols;
+            std::optional<Shapes> top;
+            if (main && !main.isExternal())
+            {
+                mainSymbols.emplace(main);
+                top.emplace(main, ArrayRef<Argument>{}, &*mainSymbols, nullptr);
+                collect(*top, calls);
+            }
+            for (auto f : getOperation().getOps<func::FuncOp>())
+            {
+                auto budget = f->getAttrOfType<IntegerAttr>("nova.memory");
+                if (!budget || f.isExternal()) continue;
+                bool called = false;
+                for (auto [call, shapes] : calls)
+                {
+                    if (shapes->f != f) continue;
+                    called = true;
+                    if (check(f, budget.getInt(), *shapes, call)) break;
+                }
+                if (called) continue;
+                nova::Symbols symbols(f);
+                Shapes shapes(f, {}, &symbols, nullptr);
+                check(f, budget.getInt(), shapes, nullptr);
+            }
+        }
+
+        // The calls in shapes' function, and in the functions they call, that can be followed
+        static void collect(Shapes& shapes, SmallVector<std::pair<func::CallOp, Shapes*>>& calls)
+        {
+            shapes.f.walk([&](func::CallOp call) {
+                Shapes* inside = shapes.callee(call);
+                if (!inside) return;
+                calls.push_back({call, inside});
+                collect(*inside, calls);
+            });
+        }
+
+        // Whether f, in shapes (in call, if there is one), can need more than budget or cannot be told: an error or a
+        // warning, the one f gets
+        bool check(func::FuncOp f, int64_t budget, Shapes& shapes, func::CallOp call)
+        {
+            Peak peak = PeakFinder().run(shapes);
+            std::string name = "'" + f.getSymName().str() + "'";
+            for (Point& p : peak.points)
+            {
+                std::optional<int64_t> bytes = p.bytes.value();
+                if (!bytes || *bytes <= budget) continue;
+                InFlightDiagnostic error = emitError(p.at->getLoc()) << name << " can need " << amount(*bytes)
+                                                                     << " here, over its budget of " << amount(budget);
+                if (call) error.attachNote(call.getLoc()) << "in this call of " << name;
+                noteTensors(error, p);
+                signalPassFailure();
+                return true;
+            }
+            std::string why = peak.unknown;
+            Location at = call ? call.getLoc() : f.getLoc();
+            for (const Point& p : peak.points)
+            {
+                if (!why.empty()) break;
+                if (p.bytes.value()) continue;
+                why = "the memory needed depends on sizes known only when it runs";
+                if (!call) at = p.at->getLoc();
+            }
+            if (why.empty()) return false;
+            emitWarning(at) << "cannot tell whether " << name << " fits its budget of " << amount(budget)
+                            << (call ? " in this call: " : ": ") << why;
+            return true;
+        }
+    };
+}
+
+std::unique_ptr<Pass> nova::createMemoryReportPass() { return std::make_unique<MemoryReport>(); }
+
+std::unique_ptr<Pass> nova::createMemoryBudgetPass(int64_t budget) { return std::make_unique<MemoryBudget>(budget); }
+
+std::unique_ptr<Pass> nova::createFunctionBudgetsPass() { return std::make_unique<FunctionBudgets>(); }
+
+// The analyses read the program as it will run: cleaned up as --nova-to-llvm does, then with the reference counting that 
+// frees its tensors
+void nova::prepareForMemoryPasses(OpPassManager& pm)
+{
+    pm.addPass(nova::createAutodiffPass());  // the backward pass, whose tensors count too
+    pm.addPass(createCanonicalizerPass());
+    pm.addPass(createCSEPass());
+    pm.addNestedPass<func::FuncOp>(nova::createFreeTensorsPass());
+}
+
+void nova::registerAnalysisPasses()
+{
+    PassPipelineRegistration<>("nova-memory-report", "Print each function's tensors, their sizes and its peak memory",
+                               [](OpPassManager& pm) {
+                                prepareForMemoryPasses(pm);
+                                pm.addPass(createMemoryReportPass());
+                               });
+    PassPipelineRegistration<>("nova-function-budgets", "An error where a function can need more than its @memory budget",
+                               [](OpPassManager& pm) {
+                                prepareForMemoryPasses(pm);
+                                pm.addPass(createFunctionBudgetsPass());
+                               });
+}

@@ -3,6 +3,7 @@
 ##   make run             build and run the benchmark, sizes 16 to 28 (options: the top of qsim_bench.cu)
 ##   make check           build and run a quick check: small sizes only, every amplitude compared with the CPU's
 ##   make dropin-check    a circuit through the runtime's C functions, with the CPU runtime and with the GPU one
+##   make reserve_check_gpu   the state allocated once against grown a qubit at a time (reserve_sol.sh runs it)
 ## libnova_runtime_gpu.a is the drop-in runtime: link a compiled Nova program with it (nova-compile --gpu) and its
 ## circuits run on the GPU.
 
@@ -42,6 +43,9 @@ dropin_check_cpu: dropin_check.c $(RT)/nova_quantum.c
 	$(CC) -O2 dropin_check.c $(RT)/nova_quantum.c -lm -o $@
 dropin_check_gpu: dropin_check.c libnova_runtime_gpu.a
 	$(NVCC) -arch=$(ARCH) dropin_check.c libnova_runtime_gpu.a -lm -o $@
+reserve_check_gpu: reserve_check.c libnova_runtime_gpu.a
+	$(NVCC) -arch=$(ARCH) reserve_check.c libnova_runtime_gpu.a -lm -o $@
+
 dropin-check: dropin_check_cpu dropin_check_gpu
 	./dropin_check_cpu > dropin_cpu.txt
 	./dropin_check_gpu > dropin_gpu.txt
@@ -54,4 +58,4 @@ check: qsim_bench
 	./qsim_bench --min 10 --max 16 --cpu-max 16 --depth 4
 
 clean:
-	rm -f qsim_bench dropin_check_cpu dropin_check_gpu dropin_*.txt *.o *.a
+	rm -f qsim_bench dropin_check_cpu dropin_check_gpu reserve_check_gpu dropin_*.txt *.o *.a

@@ -20,6 +20,7 @@
 
 #include "Nova/NovaOps.h"
 #include "QNova/QNovaOps.h"
+#include "QNova/QNovaPasses.h"
 #include "Atom/AtomOps.h"
 #include "mlir/Conversion/Passes.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -186,8 +187,8 @@ struct BinaryLowering : mlir::OpConversionPattern<Op>
     }
 };
 
-// A tensor and a number: nova.scale %t, %k is func.call @nova_scale(t, k); nova.add_scalar likewise. Neither can
-// fail, so neither takes a line.
+// A tensor and a number: nova.scale %t, %k is func.call @nova_scale(line, t, k); nova.add_scalar likewise. The line is
+// for the memory budget, the one way either can fail.
 template <typename Op>
 struct ScalarLowering : mlir::OpConversionPattern<Op>
 {
@@ -200,8 +201,49 @@ struct ScalarLowering : mlir::OpConversionPattern<Op>
     {
         if (!f64_tensor(op.getType())) return rewriter.notifyMatchFailure(op, "not a tensor of doubles");
         mlir::Type ptr = this->getTypeConverter()->convertType(op.getType());
-        auto call = call_runtime(rewriter, op, name, ptr, {adaptor.getTensor(), adaptor.getScalar()});
+        mlir::Value line = i32(rewriter, op.getLoc(), line_of(op.getLoc()));
+        auto call = call_runtime(rewriter, op, name, ptr, {line, adaptor.getTensor(), adaptor.getScalar()});
         rewriter.replaceOp(op, call.getResults());
+        return mlir::success();
+    }
+};
+
+// An autograd op is one call, with its line first when it can allocate (the memory budget) or fail:
+// nova.accumulate_grad %w, %g is func.call @nova_accumulate_grad(line, w, g); nova.grad, nova.ones_like and nova.sum_to
+// likewise, each giving a tensor; nova.zero_grad and nova.grad_step take no line
+template <typename Op>
+struct CallLowering : mlir::OpConversionPattern<Op>
+{
+    CallLowering(const mlir::TypeConverter& converter, mlir::MLIRContext* context, llvm::StringRef name, bool line)
+        : mlir::OpConversionPattern<Op>(converter, context), name(name), line(line) {}
+    llvm::StringRef name;
+    bool line;
+
+    mlir::LogicalResult matchAndRewrite(Op op, typename Op::Adaptor adaptor,
+                                        mlir::ConversionPatternRewriter& rewriter) const override
+    {
+        llvm::SmallVector<mlir::Value> args;
+        if (line) args.push_back(i32(rewriter, op.getLoc(), line_of(op.getLoc())));
+        args.append(adaptor.getOperands().begin(), adaptor.getOperands().end());
+        llvm::SmallVector<mlir::Type> results;
+        if (mlir::failed(this->getTypeConverter()->convertTypes(op->getResultTypes(), results)))
+        {
+            return rewriter.notifyMatchFailure(op, "a result type with no runtime type");
+        }
+        rewriter.replaceOp(op, call_runtime(rewriter, op, name, results, args).getResults());
+        return mlir::success();
+    }
+};
+
+// nova.requires_grad has done its work by now (--nova-autodiff read it): it goes
+struct RequiresGradLowering : mlir::OpConversionPattern<nova::RequiresGradOp>
+{
+    using OpConversionPattern::OpConversionPattern;
+
+    mlir::LogicalResult matchAndRewrite(nova::RequiresGradOp op, OpAdaptor,
+                                        mlir::ConversionPatternRewriter& rewriter) const override
+    {
+        rewriter.eraseOp(op);
         return mlir::success();
     }
 };
@@ -242,6 +284,37 @@ struct SetLowering : mlir::OpConversionPattern<nova::SetOp>
     }
 };
 
+// nova.retain %t is func.call @nova_retain(t); nova.release likewise
+template <typename Op>
+struct CountLowering : mlir::OpConversionPattern<Op>
+{
+    CountLowering(const mlir::TypeConverter& converter, mlir::MLIRContext* context, llvm::StringRef name)
+        : mlir::OpConversionPattern<Op>(converter, context), name(name) {}
+    llvm::StringRef name;
+
+    mlir::LogicalResult matchAndRewrite(Op op, typename Op::Adaptor adaptor,
+                                        mlir::ConversionPatternRewriter& rewriter) const override
+    {
+        call_runtime(rewriter, op, name, {}, adaptor.getTensor());
+        rewriter.eraseOp(op);
+        return mlir::success();
+    }
+};
+
+// An if that only picks one of two tensors is canonicalized to arith.select, which then picks one of two pointers
+struct SelectLowering : mlir::OpConversionPattern<mlir::arith::SelectOp>
+{
+    using OpConversionPattern::OpConversionPattern;
+
+    mlir::LogicalResult matchAndRewrite(mlir::arith::SelectOp op, OpAdaptor adaptor,
+                                        mlir::ConversionPatternRewriter& rewriter) const override
+    {
+        rewriter.replaceOpWithNewOp<mlir::arith::SelectOp>(op, adaptor.getCondition(), adaptor.getTrueValue(),
+                                                           adaptor.getFalseValue());
+        return mlir::success();
+    }
+};
+
 // nova.check_divisor %b is func.call @nova_check_divisor(line, b), which stops the program if b is 0
 struct CheckDivisorLowering : mlir::OpConversionPattern<nova::CheckDivisorOp>
 {
@@ -258,8 +331,8 @@ struct CheckDivisorLowering : mlir::OpConversionPattern<nova::CheckDivisorOp>
     }
 };
 
-// A tensor variable before anything is assigned holds ub.poison of the tensor type; it becomes poison of the
-// pointer type, which no path reads
+// A tensor variable before anything is assigned holds ub.poison of the tensor type; it becomes a null pointer, which no
+// path reads, and which nova_retain and nova_release ignore
 struct PoisonLowering : mlir::OpConversionPattern<mlir::ub::PoisonOp>
 {
     using OpConversionPattern::OpConversionPattern;
@@ -267,7 +340,7 @@ struct PoisonLowering : mlir::OpConversionPattern<mlir::ub::PoisonOp>
     mlir::LogicalResult matchAndRewrite(mlir::ub::PoisonOp op, OpAdaptor,
                                         mlir::ConversionPatternRewriter& rewriter) const override
     {
-        rewriter.replaceOpWithNewOp<mlir::ub::PoisonOp>(op, getTypeConverter()->convertType(op.getType()));
+        rewriter.replaceOpWithNewOp<mlir::LLVM::ZeroOp>(op, getTypeConverter()->convertType(op.getType()));
         return mlir::success();
     }
 };
@@ -441,6 +514,26 @@ void make_entry(mlir::ModuleOp m)
     });
 }
 
+// The qubits main allocates, when known exactly, reserved at its start (nova_q_reserve): the runtime then allocates the 
+// whole state once, instead of growing it a qubit at a time, which on a GPU needs the old state and the new at once
+void reserve_qubits(mlir::ModuleOp m)
+{
+    auto main = m.lookupSymbol<mlir::func::FuncOp>("main");
+    if (!main || main.isExternal()) return;
+    qnova::QubitCount qubits = qnova::countQubits(main);
+    if (!qubits.most || !qubits.exact || *qubits.most < 2) return;  // one qubit has nothing to grow
+    mlir::OpBuilder b(m.getContext());
+    if (!m.lookupSymbol("nova_q_reserve"))
+    {
+        b.setInsertionPointToStart(m.getBody());
+        auto f = b.create<mlir::func::FuncOp>(m.getLoc(), "nova_q_reserve", b.getFunctionType({b.getI32Type()}, {}));
+        f.setPrivate();
+    }
+    b.setInsertionPointToStart(&main.getBody().front());
+    mlir::Value n = b.create<mlir::arith::ConstantOp>(main.getLoc(), b.getI32IntegerAttr(int32_t(*qubits.most)));
+    b.create<mlir::func::CallOp>(main.getLoc(), "nova_q_reserve", mlir::TypeRange{}, mlir::ValueRange{n});
+}
+
 struct ConvertNovaToRuntime : mlir::PassWrapper<ConvertNovaToRuntime, mlir::OperationPass<mlir::ModuleOp>>
 {
     MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(ConvertNovaToRuntime)
@@ -461,6 +554,7 @@ struct ConvertNovaToRuntime : mlir::PassWrapper<ConvertNovaToRuntime, mlir::Oper
         mlir::ModuleOp m = getOperation();
         mlir::MLIRContext* context = &getContext();
         make_entry(m);
+        reserve_qubits(m);
 
         // A tensor is a pointer to the runtime's NovaTensor; every other type stays as it is
         mlir::TypeConverter converter;
@@ -480,12 +574,21 @@ struct ConvertNovaToRuntime : mlir::PassWrapper<ConvertNovaToRuntime, mlir::Oper
         target.addDynamicallyLegalOp<mlir::func::FuncOp>([&](mlir::func::FuncOp f) {
             return converter.isSignatureLegal(f.getFunctionType()) && converter.isLegal(&f.getBody());
         });
-        target.addDynamicallyLegalOp<mlir::func::CallOp, mlir::func::ReturnOp, mlir::ub::PoisonOp>(
+        target.addDynamicallyLegalOp<mlir::func::CallOp, mlir::func::ReturnOp, mlir::ub::PoisonOp, mlir::arith::SelectOp>(
             [&](mlir::Operation* op) { return converter.isLegal(op); });
 
         mlir::RewritePatternSet patterns(context);
-        patterns.add<PrintLowering, NewlineLowering, GetLowering, SetLowering, PoisonLowering, CheckDivisorLowering>(converter,
-                                                                                                   context);
+        patterns.add<PrintLowering, NewlineLowering, GetLowering, SetLowering, PoisonLowering, CheckDivisorLowering,
+                     SelectLowering>(converter, context);
+        patterns.add<RequiresGradLowering>(converter, context);
+        patterns.add<CallLowering<nova::AccumulateGradOp>>(converter, context, "nova_accumulate_grad", true);
+        patterns.add<CallLowering<nova::GradOp>>(converter, context, "nova_grad", true);
+        patterns.add<CallLowering<nova::OnesLikeOp>>(converter, context, "nova_ones_like", true);
+        patterns.add<CallLowering<nova::SumToOp>>(converter, context, "nova_sum_to", true);
+        patterns.add<CallLowering<nova::ZeroGradOp>>(converter, context, "nova_zero_grad", false);
+        patterns.add<CallLowering<nova::GradStepOp>>(converter, context, "nova_grad_step", false);
+        patterns.add<CountLowering<nova::RetainOp>>(converter, context, "nova_retain");
+        patterns.add<CountLowering<nova::ReleaseOp>>(converter, context, "nova_release");
         patterns.add<FillLowering<nova::ZerosOp>>(converter, context, "nova_zeros");
         patterns.add<FillLowering<nova::OnesOp>>(converter, context, "nova_ones");
         patterns.add<BinaryLowering<nova::MatmulOp>>(converter, context, "nova_matmul");
@@ -532,8 +635,10 @@ std::unique_ptr<mlir::Pass> nova::createConvertNovaToRuntimePass()
 // nova, arith, scf and func, all the way to the llvm dialect: the input mlir-translate --mlir-to-llvmir takes
 void nova::buildNovaToLLVMPipeline(mlir::OpPassManager& pm)
 {
+    pm.addPass(nova::createAutodiffPass());  // the backward pass, as nova ops for everything after
     pm.addPass(mlir::createCanonicalizerPass());  // folds constants, and drops nova.check_divisor of one other than 0
     pm.addPass(mlir::createCSEPass());
+    pm.addNestedPass<mlir::func::FuncOp>(nova::createFreeTensorsPass());
     pm.addPass(nova::createConvertNovaToRuntimePass());
     pm.addPass(mlir::createConvertSCFToCFPass());  // scf.if, scf.while: blocks and branches
     pm.addPass(mlir::createArithToLLVMConversionPass());
@@ -546,6 +651,8 @@ void nova::buildNovaToLLVMPipeline(mlir::OpPassManager& pm)
 void nova::registerPasses()
 {
     mlir::PassRegistration<ConvertNovaToRuntime>();
+    mlir::registerPass([] { return nova::createFreeTensorsPass(); });
+    mlir::registerPass([] { return nova::createAutodiffPass(); });
     mlir::PassPipelineRegistration<>("nova-to-llvm", "Lower a Nova program to the llvm dialect",
                                      buildNovaToLLVMPipeline);
 }

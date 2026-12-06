@@ -66,15 +66,25 @@ double nova_q_random(void)
 
 static double complex* state;
 static int32_t qubits;
+static int32_t room;  // the qubits the state has room for
+
+// Room for n qubits (the compiler calls this first, with the count it proved, so the state is allocated once). More
+// than the simulator holds is left for nova_q_alloc to report, when the program gets there.
+void nova_q_reserve(int32_t n)
+{
+    if (n <= room || n > MAX_QUBITS) return;
+    double complex* grown = (double complex*)realloc(state, ((size_t)1 << n) * sizeof(double complex));
+    if (!grown) fail("out of memory for the state");
+    state = grown;
+    room = n;
+}
 
 // A new qubit, |0>: the state tensored with |0>, so every amplitude with the new bit set is 0
 int32_t nova_q_alloc(void)
 {
     if (qubits == MAX_QUBITS) fail("more qubits than the simulator holds (30)");
     size_t size = (size_t)1 << qubits;
-    double complex* grown = (double complex*)realloc(state, 2 * size * sizeof(double complex));
-    if (!grown) fail("out of memory for the state");
-    state = grown;
+    nova_q_reserve(qubits + 1);  // grows the state if nothing reserved room for this qubit
     if (qubits == 0) state[0] = 1;
     for (size_t i = size; i < 2 * size; i++) state[i] = 0;
     return qubits++;
@@ -86,6 +96,7 @@ void nova_q_reset(void)
     free(state);
     state = NULL;
     qubits = 0;
+    room = 0;
 }
 
 // The amplitudes, for checking the GPU simulator against this one (runtime/gpu/qsim_bench.cu)

@@ -10,6 +10,9 @@
 //   nova-compile prog.nova --emit=llvm-dialect  after --nova-to-llvm
 //   nova-compile prog.nova --emit=llvm-ir       the LLVM IR clang compiles
 //   --qnova-stats                               print each circuit's gates, moves and depth as compiled
+//   --memory-report                             print each function's tensors, their sizes and its peak memory, as
+//                                               predicted before running
+//   --memory-budget=8GiB                        an error if the program can need more memory than that for its tensors
 //   --hardware                                  compile a circuit down to the machine's timed instructions (the atom
 //                                               dialect), which the simulator runs by site; with --qnova-stats, it
 //                                               prints their run time too
@@ -74,6 +77,18 @@ static cl::opt<bool> stats("qnova-stats", cl::desc("Print each circuit's gates, 
 static cl::opt<bool> hardware("hardware", cl::desc("Compile a circuit down to the machine's timed instructions"));
 static cl::opt<bool> run("run", cl::desc("Compile in memory (JIT) and run, writing nothing"));
 static cl::opt<bool> gpu("gpu", cl::desc("Link with the GPU runtime (runtime/gpu): circuits run on the GPU"));
+static cl::opt<bool> memoryReport("memory-report", cl::desc("Print each function's tensors and its peak memory"));
+static cl::opt<std::string> memoryBudget("memory-budget", cl::desc("An error if the tensors can need more than this"),
+                                          cl::value_desc("8GiB"));
+
+// 8GiB, 512MiB, 100KiB or a number of bytes; nullopt if text is none of these
+static std::optional<int64_t> parseSize(llvm::StringRef text)
+{
+    int shift = text.consume_back("GiB") ? 30 : text.consume_back("MiB") ? 20 : text.consume_back("KiB") ? 10 : 0;
+    int64_t n;
+    if (text.getAsInteger(10, n) || n < 0 || n > (INT64_MAX >> shift)) return std::nullopt;
+    return n << shift;
+}
 
 #if defined(__MINGW32__)
 // The __main the JIT's code calls on MinGW (see --run below): there is nothing left for it to do
@@ -127,6 +142,26 @@ int main(int argc, char** argv)
         }
     }
 
+    std::optional<int64_t> budget = parseSize(memoryBudget);
+    if (!memoryBudget.empty() && !budget)
+    {
+        llvm::errs() << "nova-compile: error: --memory-budget takes a size such as 8GiB, 512MiB or 100KiB\n";
+        return 1;
+    }
+
+    // The qubits against the simulator's limit, on a copy cleaned up as it will run, so a qubit never used is not
+    // counted. Before the circuit is compiled for the machine: --hardware turns each alloc into an atom.
+    int64_t state = 0;  // the bytes of their state, which the runtime's budget for tensors leaves out
+    {
+        mlir::OwningOpRef<mlir::ModuleOp> copy = module->clone();
+        mlir::PassManager qubits(&context, mlir::ModuleOp::getOperationName());
+        nova::prepareForMemoryPasses(qubits);
+        qubits.addPass(qnova::createQubitLimitPass(gpu ? 32 : 30));  // the runtimes' limits: 16 GiB, 64 GiB
+        if (mlir::failed(qubits.run(*copy))) return 1;
+        auto main = copy->lookupSymbol<mlir::func::FuncOp>("main");
+        if (main && !main.isExternal()) state = qnova::stateBytes(qnova::countQubits(main).most.value_or(0));
+    }
+
     // A circuit compiled for the machine: decomposed, optimized, routed and scheduled (--qnova-to-native)
     mlir::PassManager native(&context, mlir::ModuleOp::getOperationName());
     if (!logical) qnova::buildToNativePipeline(native);
@@ -147,6 +182,21 @@ int main(int argc, char** argv)
         return 0;
     }
 
+    // The tensors' report and budgets, on a copy (these passes change the module), after the circuit's pipeline: the
+    // program runs with its clean-up too. A function's own budget, @memory(80 GiB), is always checked.
+    bool functionBudgets = llvm::any_of(module->getOps<mlir::func::FuncOp>(),
+                                        [](mlir::func::FuncOp f) { return f->hasAttr("nova.memory"); });
+    if (memoryReport || budget || functionBudgets)
+    {
+        mlir::OwningOpRef<mlir::ModuleOp> copy = module->clone();
+        mlir::PassManager memory(&context, mlir::ModuleOp::getOperationName());
+        nova::prepareForMemoryPasses(memory);
+        if (memoryReport) memory.addPass(nova::createMemoryReportPass());
+        if (budget) memory.addPass(nova::createMemoryBudgetPass(*budget));
+        if (functionBudgets) memory.addPass(nova::createFunctionBudgetsPass());
+        if (mlir::failed(memory.run(*copy))) return 1;
+    }
+
     // nova, arith, scf and func to the llvm dialect: the --nova-to-llvm pipeline, as nova-opt runs it. The pass
     // manager is anchored on the module, so the pipeline's passes run on this module, not on modules nested in it.
     mlir::PassManager pm(&context, mlir::ModuleOp::getOperationName());
@@ -160,6 +210,68 @@ int main(int argc, char** argv)
     {
         module->print(llvm::outs());
         return 0;
+    }
+
+    // Each function with a budget of its own, @memory(80 GiB), tells the runtime as it starts (nova_budget_enter, with its 
+    // budget and name) and before it returns (nova_budget_exit). A tensor made in the meantime that would take it past
+    // its budget stops the program at its line (R0012): the check for the calls the compiler could not tell.
+    llvm::SmallVector<mlir::LLVM::LLVMFuncOp> budgeted;
+    for (auto f : module->getOps<mlir::LLVM::LLVMFuncOp>())
+    {
+        if (f->hasAttr("nova.memory") && !f.getBody().empty()) budgeted.push_back(f);
+    }
+    if (!budgeted.empty())
+    {
+        mlir::MLIRContext* ctx = &context;
+        auto ptr = mlir::LLVM::LLVMPointerType::get(ctx);
+        auto i64 = mlir::IntegerType::get(ctx, 64);
+        auto none = mlir::LLVM::LLVMVoidType::get(ctx);
+        mlir::OpBuilder top = mlir::OpBuilder::atBlockEnd(module->getBody());
+        top.create<mlir::LLVM::LLVMFuncOp>(module->getLoc(), "nova_budget_enter",
+                                           mlir::LLVM::LLVMFunctionType::get(none, {i64, ptr}));
+        top.create<mlir::LLVM::LLVMFuncOp>(module->getLoc(), "nova_budget_exit", mlir::LLVM::LLVMFunctionType::get(none, {}));
+        for (size_t k = 0; k < budgeted.size(); k++)
+        {
+            mlir::LLVM::LLVMFuncOp f = budgeted[k];
+            mlir::Location loc = f.getLoc();
+            std::string name = f.getSymName().str(), global = "nova_budget_name_" + std::to_string(k);
+            auto text = mlir::LLVM::LLVMArrayType::get(mlir::IntegerType::get(ctx, 8), name.size() + 1);
+            top.create<mlir::LLVM::GlobalOp>(loc, text, /*isConstant=*/true, mlir::LLVM::Linkage::Internal, global,
+                                             top.getStringAttr(name + std::string(1, '\0')));
+            mlir::OpBuilder entry(&f.getBody().front(), f.getBody().front().begin());
+            int64_t limit = f->getAttrOfType<mlir::IntegerAttr>("nova.memory").getInt();
+            mlir::Value bytes = entry.create<mlir::LLVM::ConstantOp>(loc, i64, entry.getI64IntegerAttr(limit));
+            mlir::Value label = entry.create<mlir::LLVM::AddressOfOp>(loc, ptr, global);
+            entry.create<mlir::LLVM::CallOp>(loc, mlir::TypeRange{}, "nova_budget_enter", mlir::ValueRange{bytes, label});
+            f.walk([&](mlir::LLVM::ReturnOp ret) {
+                mlir::OpBuilder before(ret);
+                before.create<mlir::LLVM::CallOp>(ret.getLoc(), mlir::TypeRange{}, "nova_budget_exit", mlir::ValueRange{});
+            });
+            f->removeAttr("nova.memory");  // done with: LLVM IR has no place for it
+        }
+    }
+
+    // With a budget, main's first act is to give the runtime what it leaves the tensors (nova_set_budget): a tensor that
+    // would take them past it stops the program at its line (R0012), before memory runs out. This is the check for 
+    // sizes the compiler could not tell; one it could, it has checked already.
+    if (budget)
+    {
+        auto main  = module->lookupSymbol<mlir::LLVM::LLVMFuncOp>("main");
+        if (main && !main.getBody().empty())
+        {
+            mlir::Location loc = main.getLoc();
+            auto i64 = mlir::IntegerType::get(&context, 64);
+            if (!module->lookupSymbol("nova_set_budget"))
+            {
+                mlir::OpBuilder top = mlir::OpBuilder::atBlockEnd(module->getBody());
+                auto type = mlir::LLVM::LLVMFunctionType::get(mlir::LLVM::LLVMVoidType::get(&context), {i64});
+                top.create<mlir::LLVM::LLVMFuncOp>(loc, "nova_set_budget", type);
+            }
+            mlir::OpBuilder entry(&main.getBody().front(), main.getBody().front().begin());
+            int64_t tensors = std::max<int64_t>(*budget - state, 1);  // 0 would mean no budget
+            mlir::Value bytes = entry.create<mlir::LLVM::ConstantOp>(loc, i64, entry.getI64IntegerAttr(tensors));
+            entry.create<mlir::LLVM::CallOp>(loc, mlir::TypeRange{}, "nova_set_budget", mlir::ValueRange{bytes});
+        }
     }
 
     // A runtime error names the file, as the interpreter's does: main's first act is to tell the runtime which file

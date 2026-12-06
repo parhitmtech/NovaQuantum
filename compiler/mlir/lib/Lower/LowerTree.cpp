@@ -290,6 +290,11 @@ void Lowerer::function(uint32_t d, uint32_t body, const std::vector<uint32_t>& p
     results.clear();
     if (!lower_types(d, sig.params, ins) || !lower_types(d, sig.returns, results)) return;
     auto f = builder.create<mlir::func::FuncOp>(loc(d), symbol(d, copy), builder.getFunctionType(ins, results));
+    for (uint32_t k : tree.children(d))  // @memory(80 GiB): its bytes, for --nova-function-budgets (the parser checked them)
+    {
+        if (tree.kind(k) == NodeKind::Memory)
+            f->setAttr("nova.memory", builder.getI64IntegerAttr(*memory_bytes(*tree.tokens, tree.nodes[k].token)));
+    }
     mlir::Block* entry = f.addEntryBlock();
     builder.setInsertionPointToStart(entry);
 
@@ -1044,8 +1049,9 @@ llvm::SmallVector<mlir::Value> Lowerer::quantum(uint32_t n, llvm::StringRef gate
 }
 
 // The built-ins the nova dialect has ops for: print and tensor_print, zeros and ones (tensor_zeros, tensor_ones),
-// matmul, tensor_add, _sub, _mul, _div and _scale, tensor_get and tensor_set. The check pass has checked their
-// arguments' number and types; the rest of the built-ins come with their ops.
+// matmul, tensor_add, _sub, _mul, _div and _scale, tensor_get and tensor_set, and autograd's requires_grad, backward,
+// tensor_grad, zero_grad and grad_step. The check pass has checked their arguments' number and types; the rest of the
+// built-ins come with their ops.
 llvm::SmallVector<mlir::Value> Lowerer::builtin(uint32_t n, llvm::StringRef name, const std::vector<uint32_t>& args)
 {
     llvm::SmallVector<mlir::Value> vals;
@@ -1088,6 +1094,21 @@ llvm::SmallVector<mlir::Value> Lowerer::builtin(uint32_t n, llvm::StringRef name
         mlir::Value v = convert(args.back(), vals.back(), element);
         if (ok()) builder.create<nova::SetOp>(loc(n), v, vals[0], at);
         return {};
+    }
+    if (name == "requires_grad" || name == "backward" || name == "zero_grad")  // statements: they give nothing
+    {
+        if (name == "requires_grad") builder.create<nova::RequiresGradOp>(loc(n), vals[0]);
+        else if (name == "backward") builder.create<nova::BackwardOp>(loc(n), vals[0]);
+        else builder.create<nova::ZeroGradOp>(loc(n), vals[0]);
+        return {};
+    }
+    if (name == "tensor_grad") return {builder.create<nova::GradOp>(loc(n), vals[0].getType(), vals[0])};
+    if (name == "grad_step")  // grad_step(w, lr) changes w in place and gives w back, as the interpreter's does
+    {
+        mlir::Type element = llvm::cast<nova::TensorType>(vals[0].getType()).getElementType();
+        mlir::Value rate = convert(args[1], vals[1], element);
+        if (ok()) builder.create<nova::GradStepOp>(loc(n), vals[0], rate);
+        return {vals[0]};
     }
     fail(n, "a call to '" + name.str() + "'");
     return {};

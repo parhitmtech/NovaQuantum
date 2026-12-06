@@ -12,12 +12,37 @@ namespace nova
 // an i32, as C's main does
 std::unique_ptr<mlir::Pass> createConvertNovaToRuntimePass();
 
-// The --nova-to-llvm pipeline: canonicalize and CSE, --convert-nova-to-runtime, then MLIR's conversions of scf, arith,
-// cf, func and ub to the llvm dialect. pm runs on the module.
+// --nova-autodiff: each nova.backward written out as the backward pass, in nova ops (Autodiff.cpp). It runs first in
+// both pipelines below, since everything after it must see the backward pass.
+std::unique_ptr<mlir::Pass> createAutodiffPass();
+
+// --nova-free-tensors: reference counting (nova.retain, nova.release), so each tensor is freed after its last use
+std::unique_ptr<mlir::Pass> createFreeTensorsPass();
+
+// The --nova-to-llvm pipeline: --nova-autodiff, canonicalize and CSE, --nova-free-tensors, --convert-nova-to-runtime, then MLIR's
+// conversions of scf, arith, cf, func and ub to the llvm dialect. pm runs on the module.
 void buildNovaToLLVMPipeline(mlir::OpPassManager& pm);
 
 // Registers the passes above and the --nova-to-llvm pipeline with nova-opt's command line
 void registerPasses();
+
+// Prints, for each function, the tensors it allocates, their sizes and its peak memory, to stderr (docs/MEMORY_BUDGETS.md,
+// M1). It reads the reference counting, so it runs after --nova-free-tensors.
+std::unique_ptr<mlir::Pass> createMemoryReportPass();
+
+// An error if the program can need more than budget bytes of tensors, and a warning if that cannot be told. It also runs
+// after --nova-free-tensors.
+std::unique_ptr<mlir::Pass> createMemoryBudgetPass(int64_t budget);
+
+// The same for each function with a budget of its own (@memory(80 GiB) in Nova, the nova.memory attribute here), at each
+// call of it from main with that call's sizes, or on its own if main never calls it
+std::unique_ptr<mlir::Pass> createFunctionBudgetsPass();
+
+// Adds the passes the three above need before them
+void prepareForMemoryPasses(mlir::OpPassManager& pm);
+
+// Registers Nova's analyses (lib/Analysis) with nova-opt's command line
+void registerAnalysisPasses();
 }  // namespace nova
 
 #endif  // NOVA_PASSES_H

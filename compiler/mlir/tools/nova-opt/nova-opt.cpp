@@ -20,6 +20,7 @@ int main(int argc, char** argv)
 {
     mlir::registerTransformsPasses();  // the general passes: canonicalize, cse, loop-invariant code motion, ...
     nova::registerPasses();            // Nova's lowering toward LLVM
+    nova::registerAnalysisPasses();    // Nova's analyses: --nova-memory-report
     qnova::registerPasses();           // compiling circuits for a neutral-atom machine
     atom::registerPasses();            // ... down to its timed hardware instructions
 

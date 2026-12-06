@@ -12,6 +12,7 @@ extern "C"
 void nova_q_print_probs(int32_t n, const double* probs);  // runtime/nova_quantum.c
 double nova_q_random(void);
 
+void nova_q_reserve(int32_t n) { nova_gpu::reserve(n); }
 int32_t nova_q_alloc(void) { return nova_gpu::alloc(); }
 void nova_q_reset(void) { nova_gpu::reset(); }
 

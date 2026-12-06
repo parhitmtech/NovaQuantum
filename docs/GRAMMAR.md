@@ -105,7 +105,8 @@ parsing: one entry point, after every definition (or a `def main()` with no para
 ### Functions
 
 ```ebnf
-function     = "def" NAME "(" [ parameter { "," parameter } ] ")" [ "->" type { "," type } ] block ;
+function     = [ budget NEWLINE ] "def" NAME "(" [ parameter { "," parameter } ] ")" [ "->" type { "," type } ] block ;
+budget       = "@" "memory" "(" NUMBER [ NAME ] ")" ;      (* @memory(80 GiB) *)
 parameter    = "self"
              | NAME                                      (* untyped: the function is generic *)
              | type NAME ;
@@ -114,6 +115,10 @@ parameter    = "self"
 A parameter is untyped when it is a lone name, the next token being `,` or `)`. A function with an untyped parameter
 is generic: it is compiled once for each combination of argument types it is called with. `-> int, int` declares a
 function that returns two values.
+
+A budget, `@memory(80 GiB)`, is the most memory the function may need while it runs. Its unit is `B`, `KiB`, `MiB`,
+`GiB` or `TiB` (bytes if none is written). `@` starts no statement elsewhere, so a line that starts with it is a budget,
+not a matrix product. `nova-compile` checks the budget before the program runs (docs/MEMORY_BUDGETS.md, 5.4).
 
 ### Structs and classes
 

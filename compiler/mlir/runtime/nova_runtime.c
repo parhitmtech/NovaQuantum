@@ -8,8 +8,7 @@
 // A tensor is a NovaTensor*, which MLIR sees as an opaque !llvm.ptr. Its rank and sizes are known only at run time,
 // so subscripts and sizes come as a count and up to NOVA_MAX_RANK i64 values (unused ones 0): one entry point per
 // op, with no arrays to build in the caller. A function that can fail takes the Nova line number first, for the
-// error message. Tensors are not freed yet: the interpreter frees each after its last use, and a pass to do that
-// here is still to come.
+// error message. --nova-free-tensors adds the nova_retain and nova_release calls that free tensors.
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,7 +23,9 @@ typedef struct NovaTensor
     int64_t strides[NOVA_MAX_RANK];  // row-major, in elements; the last is 1
     int64_t rows, cols;              // the 2-D view: cols is the last dimension, rows the product of the others
     int64_t size;                    // the number of elements
+    int64_t references;              // nova_release frees the tensor when this reaches 0
     double* data;
+    double* grad;                    // its gradient, size elements, or null before backward first adds to it
 } NovaTensor;
 
 // ─── Scalars ────────────────────────────────────────────────────────────────
@@ -80,16 +81,103 @@ void nova_check_divisor(int32_t line, int32_t divisor)
 
 // ─── Making tensors ─────────────────────────────────────────────────────────
 
-static NovaTensor* allocate(int32_t rank, const int64_t* shape)
+// The bytes of elements alive now, and the most there have been. With NOVA_MEMORY set, the program prints the peak as it
+// ends: the number --nova-memory-report predicts.
+static int64_t live_bytes, peak_bytes;
+
+static void print_peak(void)
 {
+    fprintf(stderr, "nova-memory: peak %lld bytes, %lld never freed\n", (long long)peak_bytes, (long long)live_bytes);
+}
+
+static void count_bytes(int64_t change)
+{
+    static int started;
+    if (!started)
+    {
+        started = 1;
+        if (getenv("NOVA_MEMORY")) atexit(print_peak);
+    }
+    live_bytes += change;
+    if (live_bytes > peak_bytes) peak_bytes = live_bytes;
+}
+
+// The budgets in force (docs/MEMORY_BUDGETS.md, M2), each a limit on live_bytes: the program's (nova-compile
+// --memory-budget, less the quantum state), and one for each call of a function with @memory that has not returned yet,
+// the bytes in use when it was called plus its budget. A tensor that would take live_bytes past the lowest limit is a 
+// runtime error at its line (R0012), before it is made.
+typedef struct 
+{
+    int64_t limit;      // live_bytes may not go past this
+    int64_t budget;     // the budget it came from
+    const char* name;   // the function's; null for the program's
+    int32_t lowest;     // the budget with the lowest limit, of this one and those under it
+} Budget;
+
+static Budget* budgets;
+static int32_t budget_count, budget_room;
+
+static void push_budget(int64_t bytes, const char* name)
+{
+    if (budget_count == budget_room)
+    {
+        budget_room = budget_room ? 2 * budget_room : 16;
+        budgets = (Budget*)realloc(budgets, (size_t)budget_room * sizeof(Budget));
+    }
+    Budget* b = &budgets[budget_count];
+    b->limit = bytes > INT64_MAX - live_bytes ? INT64_MAX : live_bytes + bytes;
+    b->budget = bytes;
+    b->name = name;
+    b->lowest = budget_count;
+    if (budget_count > 0 && budgets[budgets[budget_count - 1].lowest].limit <= b->limit)
+    {
+        b->lowest = budgets[budget_count - 1].lowest;
+    }
+    budget_count++;
+}
+
+// The program's budget, main's first act
+void nova_set_budget(int64_t bytes) { push_budget(bytes, NULL); }
+
+// A function with @memory(bytes) calls these as it starts and before it returns
+void nova_budget_enter(int64_t bytes, const char* name) { push_budget(bytes, name); }
+void nova_budget_exit(void) { budget_count--; }
+
+// A runtime error if a tensor of bytes would take live_bytes past the lowest limit
+static void check_budget(int32_t line, int64_t bytes)
+{
+    if (budget_count == 0) return;
+    const Budget* b = &budgets[budgets[budget_count - 1].lowest];
+    if (bytes <= b->limit - live_bytes) return;
+    char message[300];
+    if (!b->name)
+    {
+        snprintf(message, sizeof message, "the tensor made here needs %lld bytes, with %lld in use: over the memory "
+                 "budget of %lld bytes for tensors", (long long)bytes, (long long)live_bytes, (long long)b->budget);
+    }
+    else 
+    {
+        snprintf(message, sizeof message, "the tensor made here needs %lld bytes, with %lld in use since '%.80s' was "
+                 "called: over its budget of %lld bytes", (long long)bytes, (long long)(live_bytes - (b->limit - b->budget)),
+                 b->name, (long long)b->budget);
+    }
+    nova_error(line, "R0012", message);
+}
+
+static NovaTensor* allocate(int32_t line, int32_t rank, const int64_t* shape)
+{
+    int64_t size = 1, bytes;
+    int huge = 0;  // more bytes than 64 bits count: over any budget
+    for (int32_t k = 0; k < rank; k++) huge |= __builtin_mul_overflow(size, shape[k], &size);
+    huge |= __builtin_mul_overflow(size, (int64_t)sizeof(double), &bytes);
+    if (huge) bytes = INT64_MAX;
+    check_budget(line, bytes);
     NovaTensor* t = (NovaTensor*)malloc(sizeof(NovaTensor));
     t->rank = rank;
-    t->size = 1;
-    for (int32_t k = 0; k < rank; k++)
-    {
-        t->shape[k] = shape[k];
-        t->size *= shape[k];
-    }
+    t->size = size;
+    t->references = 1;
+    t->grad = NULL;
+    for (int32_t k = 0; k < rank; k++) t->shape[k] = shape[k];
     int64_t stride = 1;
     for (int32_t k = rank - 1; k >= 0; k--)
     {
@@ -100,10 +188,26 @@ static NovaTensor* allocate(int32_t rank, const int64_t* shape)
     t->rows = 1;
     for (int32_t k = 0; k + 1 < rank; k++) t->rows *= shape[k];
     t->data = (double*)calloc(t->size ? (size_t)t->size : 1, sizeof(double));  // zeros
+    count_bytes(t->size * (int64_t)sizeof(double));
     return t;
 }
 
-static NovaTensor* allocate_like(const NovaTensor* t) { return allocate(t->rank, t->shape); }
+// A null tensor is a variable nothing was assigned to yet
+void nova_retain(NovaTensor* t)
+{
+    if (t) t->references++;
+}
+
+void nova_release(NovaTensor* t)
+{
+    if (!t || --t->references > 0) return;
+    count_bytes(-t->size * (int64_t)sizeof(double) * (t->grad ? 2 : 1));
+    free(t->data);
+    free(t->grad);
+    free(t);
+}
+
+static NovaTensor* allocate_like(int32_t line, const NovaTensor* t) { return allocate(line, t->rank, t->shape); }
 
 static NovaTensor* filled(int32_t line, int32_t rank, int64_t d0, int64_t d1, int64_t d2, int64_t d3, int64_t d4,
                           int64_t d5, double value)
@@ -118,7 +222,7 @@ static NovaTensor* filled(int32_t line, int32_t rank, int64_t d0, int64_t d1, in
             nova_error(line, "R0004", message);
         }
     }
-    NovaTensor* t = allocate(rank, shape);
+    NovaTensor* t = allocate(line, rank, shape);
     if (value != 0.0)
         for (int64_t i = 0; i < t->size; i++) t->data[i] = value;
     return t;
@@ -207,7 +311,7 @@ NovaTensor* nova_add(int32_t line, NovaTensor* a, NovaTensor* b)
         b = swap;
     }
     require_elementwise(line, "+", a, b, 1);
-    NovaTensor* c = allocate_like(a);
+    NovaTensor* c = allocate_like(line, a);
     if (a->rows == b->rows && a->cols == b->cols)
         for (int64_t i = 0; i < a->size; i++) c->data[i] = a->data[i] + b->data[i];
     else  // b is a 1xN row, added to every row of a
@@ -219,7 +323,7 @@ NovaTensor* nova_add(int32_t line, NovaTensor* a, NovaTensor* b)
 NovaTensor* nova_sub(int32_t line, NovaTensor* a, NovaTensor* b)
 {
     require_elementwise(line, "-", a, b, 1);
-    NovaTensor* c = allocate_like(a);
+    NovaTensor* c = allocate_like(line, a);
     if (a->rows == b->rows && a->cols == b->cols)
         for (int64_t i = 0; i < a->size; i++) c->data[i] = a->data[i] - b->data[i];
     else
@@ -231,7 +335,7 @@ NovaTensor* nova_sub(int32_t line, NovaTensor* a, NovaTensor* b)
 NovaTensor* nova_mul(int32_t line, NovaTensor* a, NovaTensor* b)
 {
     require_elementwise(line, "*", a, b, 0);
-    NovaTensor* c = allocate_like(a);
+    NovaTensor* c = allocate_like(line, a);
     for (int64_t i = 0; i < a->size; i++) c->data[i] = a->data[i] * b->data[i];
     return c;
 }
@@ -239,22 +343,86 @@ NovaTensor* nova_mul(int32_t line, NovaTensor* a, NovaTensor* b)
 NovaTensor* nova_div(int32_t line, NovaTensor* a, NovaTensor* b)
 {
     require_elementwise(line, "/", a, b, 0);
-    NovaTensor* c = allocate_like(a);
+    NovaTensor* c = allocate_like(line, a);
     for (int64_t i = 0; i < a->size; i++) c->data[i] = a->data[i] / b->data[i];
     return c;
 }
 
-NovaTensor* nova_scale(NovaTensor* t, double k)
+NovaTensor* nova_scale(int32_t line, NovaTensor* t, double k)
 {
-    NovaTensor* c = allocate_like(t);
+    NovaTensor* c = allocate_like(line, t);
     for (int64_t i = 0; i < t->size; i++) c->data[i] = t->data[i] * k;
     return c;
 }
 
-NovaTensor* nova_add_scalar(NovaTensor* t, double k)
+NovaTensor* nova_add_scalar(int32_t line, NovaTensor* t, double k)
 {
-    NovaTensor* c = allocate_like(t);
+    NovaTensor* c = allocate_like(line, t);
     for (int64_t i = 0; i < t->size; i++) c->data[i] = t->data[i] + k;
+    return c;
+}
+
+// ─── Autograd ───────────────────────────────────────────────────────────────
+// Each tensor's gradient, as the interpreter keeps one per tensor (autograd.cc).  --nova-autodiff writes the backward
+// pass itself as nova ops; these are the state it adds to and the built-ins that read it.
+
+// g added to t's gradient (nova.accumulate_grad), which the first one allocates, counted with the tensors' bytes
+void nova_accumulate_grad(int32_t line, NovaTensor* t, const NovaTensor* g)
+{
+    require_elementwise(line, "backward", t, g, 0);
+    if (!t->grad)
+    {
+        check_budget(line, t->size * (int64_t)sizeof(double));
+        t->grad = (double*)calloc(t->size ? (size_t)t->size : 1, sizeof(double));
+        count_bytes(t->size * (int64_t)sizeof(double));
+    }
+    for (int64_t i = 0; i < t->size; i++) t->grad[i] += g->data[i];
+}
+
+// tensor_grad(t): a copy of its gradient, zeros if backward has not reached it
+NovaTensor* nova_grad(int32_t line, const NovaTensor* t)
+{
+    NovaTensor* c = allocate_like(line, t);
+    if (t->grad) memcpy(c->data, t->grad, (size_t)t->size * sizeof(double));
+    return c;
+}
+
+void nova_zero_grad(NovaTensor* t)
+{
+    if (t->grad) memset(t->grad, 0, (size_t)t->size * sizeof(double));
+}
+
+// grad_step(t, lr): t -= lr * gradient, in place; then the gradient is zero
+void nova_grad_step(NovaTensor* t, double lr)
+{
+    if (!t->grad) return;
+    for (int64_t i = 0; i < t->size; i++) t->data[i] -= lr * t->grad[i];
+    memset(t->grad, 0, (size_t)t->size * sizeof(double));
+}
+
+// A tensor of ones of t's shape: the loss's own gradient
+NovaTensor* nova_ones_like(int32_t line, const NovaTensor* t)
+{
+    NovaTensor* c = allocate_like(line, t);
+    for (int64_t i = 0; i < c->size; i++) c->data[i] = 1.0;
+    return c;
+}
+
+// g summed to like's shape: a copy of g if the shapes are equal, or, when like is the 1xN row that + or - broadcast
+// over g's rows, the sum of those rows (in order, as the interpreter sums them)
+NovaTensor* nova_sum_to(int32_t line, const NovaTensor* g, const NovaTensor* like)
+{
+    NovaTensor* c = allocate_like(line, like);
+    if (same_shape(g, like))
+    {
+        memcpy(c->data, g->data, (size_t)g->size * sizeof(double));
+        return c;
+    }
+    require_elementwise(line, "backward", g, like, 1);
+    for (int64_t i = 0; i < g->rows; i++)
+    {
+        for (int64_t j = 0; j < g->cols; j++) c->data[j] += g->data[i * g->cols + j];
+    }
     return c;
 }
 
@@ -328,7 +496,7 @@ NovaTensor* nova_matmul(int32_t line, NovaTensor* a, NovaTensor* b)
         shape[batch] = n;
         shape[batch + 1] = m;
     }
-    NovaTensor* c = allocate(rank, shape);
+    NovaTensor* c = allocate(line, rank, shape);
     for (int64_t p = 0; p < batches; p++)
     {
         int64_t ai = 0, bi = 0;

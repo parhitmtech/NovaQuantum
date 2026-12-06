@@ -2,6 +2,8 @@
 # --nova-to-llvm pipeline
 add_mlir_library(NovaConversion
     NovaToRuntime.cpp
+    FreeTensors.cpp
+    Autodiff.cpp
 
     ADDITIONAL_HEADER_DIRS
     ${PROJECT_SOURCE_DIR}/include/Nova

@@ -140,6 +140,13 @@ The condition of `if`, `elif`, `while` and `switch` is written in parentheses: `
 After a `:`, the rest of the line can hold one simple statement (`if (x): y = 1`), but not another `if`, `while`,
 `do`, `for` or `switch`: start the block on the next line.
 
+### E0208: invalid memory budget
+
+A function's budget, `@memory(80 GiB)` on the line before its `def`, is a whole number followed by `B`, `KiB`, `MiB`,
+`GiB` or `TiB`, or by no unit for bytes. `GB` and `MB` are not units Nova knows, and the budget must be under 8 EiB
+(2^63 bytes). `nova-compile` checks the function against its budget (docs/MEMORY_BUDGETS.md); the interpreter runs it as
+written.
+
 ## Files and modules
 
 ### E0301: `orbit` without a module name
@@ -422,6 +429,15 @@ raises the limit, so long training runs are not stopped.)
 ### R0011: file could not be read
 
 A file the program reads, such as a CSV with `tensor_load_csv`, does not exist or is not in the expected format.
+
+### R0012: over the memory budget
+
+Only compiled programs raise it, and only with a budget: the program's, from `nova-compile --memory-budget`, or a function's own, from `@memory(80 GiB)` on the line before its `def`. The program would have made a tensor that goes over a budget in force:
+
+- **The program's budget** (`with 300000 in use: over the memory budget of ...`). This is the bytes all its tensors have in use, less the memory for its quantum state.
+- **A function's budget** (`with 0 in use since 'train' was called: over its budget of ...`). This is the bytes made since that call of the function, so its arguments do not count. A function called from another with a smaller budget is held to the smaller one, and the error names that function.
+
+The program stops at the tensor's line, before the tensor is made. The compiler checks every size it can tell before the program runs. This error covers the sizes it could not tell, the ones it warned about.
 
 ## Warnings
 

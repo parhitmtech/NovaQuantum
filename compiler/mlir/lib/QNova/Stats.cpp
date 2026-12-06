@@ -91,6 +91,7 @@ void qnova::buildToNativePipeline(OpPassManager& pm)
 void qnova::registerPasses()
 {
     registerPass([] { return createStatsPass(); });
+    registerPass([] { return createQubitLimitPass(30); });
     registerPass([] { return createDecomposePass(); });
     registerPass([] { return createSchedulePass(); });
     PassPipelineRegistration<>("qnova-to-native",

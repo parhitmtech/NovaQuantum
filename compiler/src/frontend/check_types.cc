@@ -467,7 +467,7 @@ namespace {
         uint32_t outer = context.instance;
         context.instance = instance;
         Signature s;
-        vector<uint32_t> kids = tree.children(fn);  // ParamList, ReturnTypes if written, Block
+        vector<uint32_t> kids = tree.children(fn);  // ParamList, ReturnTypes if written, Memory if written, Block
         for (uint32_t p : tree.children(kids[0]))
         {
             if (tree.token(p).kind == SELF) continue;
@@ -481,7 +481,7 @@ namespace {
                 s.params.push_back(Unknown);
             }
         }
-        s.inferred = kids.size() == 2;
+        s.inferred = tree.kind(kids[1]) != NodeKind::ReturnTypes;
         if (!s.inferred)
         {
             for (uint32_t t : tree.children(kids[1])) s.returns.push_back(written(t, false));
@@ -537,7 +537,7 @@ namespace {
             }
             set_variable(p, sig.params[i++]);
         }
-        if (kids.size() == 3)
+        if (tree.kind(kids[1]) == NodeKind::ReturnTypes)
         {
             for (uint32_t t : tree.children(kids[1]))
             {
