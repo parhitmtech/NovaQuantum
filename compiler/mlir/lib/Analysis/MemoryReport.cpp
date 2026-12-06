@@ -516,6 +516,16 @@ namespace
         return out;
     } 
 
+    // The notes on the largest tensors alive at p, which is over a budget: three at most, and all of known size
+    void noteTensors(InFlightDiagnostic& error, Point& p)
+    {
+        llvm::stable_sort(p.live, [](const Held& a, const Held& b) { return *a.bytes.value() > *b.bytes.value(); });
+        for (const Held& h : ArrayRef<Held>(p.live).take_front(3))
+        {
+            error.attachNote(h.tensor.getLoc()) << amount(*h.bytes.value()) << " of it is this tensor";
+        }
+    }
+
     // The most qubits whose state fits in bytes
     int64_t qubitsWithin(int64_t bytes)
     {
@@ -577,11 +587,7 @@ namespace
             InFlightDiagnostic error = emitError(p.at->getLoc()) << "the program can need " << amount(total)
                                                                  << " here, over its budget of " << amount(budget);
             if (qubits) error.attachNote() << amount(state) << " of it is the state of " << qubits << " qubits";
-            llvm::stable_sort(p.live, [](const Held& a, const Held& b) { return *a.bytes.value() > *b.bytes.value(); });
-            for (const Held& h : ArrayRef<Held>(p.live).take_front(3))
-            {
-                error.attachNote(h.tensor.getLoc()) << amount(*h.bytes.value()) << " of it is this tensor";
-            }
+            noteTensors(error, p);
             signalPassFailure();
         } 
 
@@ -598,11 +604,103 @@ namespace
 
         int64_t budget;
     };
+
+    // Each function's own budget, @memory(80 GiB) (docs/MEMORY_BUDGETS.md, 5.4): the most memory it may make while it
+    // runs. Its tensor arguments are its caller's memory, not its own, as in its peak. A function is checked at each call
+    // main makes of it, directly or through other functions, with that call's sizes; one main never calls (main itself,
+    // or one only a call that cannot be followed reaches) is checked on its own, in its parameters' sizes. One error or
+    // warning per function at most: the first. Tensors only: a function's qubits are the program's (--memory-budget).
+    struct FunctionBudgets : PassWrapper<FunctionBudgets, OperationPass<ModuleOp>>
+    {
+        MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(FunctionBudgets)
+
+        StringRef getArgument() const override { return "nova-function-budgets"; }
+        StringRef getDescription() const override
+        {
+            return "An error where a function can need more memory than its @memory budget";
+        }
+
+        void runOnOperation() override
+        {
+            // Every call that can be followed from main, with its analysis
+            SmallVector<std::pair<func::CallOp, Shapes*>> calls;
+            auto main = getOperation().lookupSymbol<func::FuncOp>("main");
+            std::optional<nova::Symbols> mainSymbols;
+            std::optional<Shapes> top;
+            if (main && !main.isExternal())
+            {
+                mainSymbols.emplace(main);
+                top.emplace(main, ArrayRef<Argument>{}, &*mainSymbols, nullptr);
+                collect(*top, calls);
+            }
+            for (auto f : getOperation().getOps<func::FuncOp>())
+            {
+                auto budget = f->getAttrOfType<IntegerAttr>("nova.memory");
+                if (!budget || f.isExternal()) continue;
+                bool called = false;
+                for (auto [call, shapes] : calls)
+                {
+                    if (shapes->f != f) continue;
+                    called = true;
+                    if (check(f, budget.getInt(), *shapes, call)) break;
+                }
+                if (called) continue;
+                nova::Symbols symbols(f);
+                Shapes shapes(f, {}, &symbols, nullptr);
+                check(f, budget.getInt(), shapes, nullptr);
+            }
+        }
+
+        // The calls in shapes' function, and in the functions they call, that can be followed
+        static void collect(Shapes& shapes, SmallVector<std::pair<func::CallOp, Shapes*>>& calls)
+        {
+            shapes.f.walk([&](func::CallOp call) {
+                Shapes* inside = shapes.callee(call);
+                if (!inside) return;
+                calls.push_back({call, inside});
+                collect(*inside, calls);
+            });
+        }
+
+        // Whether f, in shapes (in call, if there is one), can need more than budget or cannot be told: an error or a
+        // warning, the one f gets
+        bool check(func::FuncOp f, int64_t budget, Shapes& shapes, func::CallOp call)
+        {
+            Peak peak = PeakFinder().run(shapes);
+            std::string name = "'" + f.getSymName().str() + "'";
+            for (Point& p : peak.points)
+            {
+                std::optional<int64_t> bytes = p.bytes.value();
+                if (!bytes || *bytes <= budget) continue;
+                InFlightDiagnostic error = emitError(p.at->getLoc()) << name << " can need " << amount(*bytes)
+                                                                     << " here, over its budget of " << amount(budget);
+                if (call) error.attachNote(call.getLoc()) << "in this call of " << name;
+                noteTensors(error, p);
+                signalPassFailure();
+                return true;
+            }
+            std::string why = peak.unknown;
+            Location at = call ? call.getLoc() : f.getLoc();
+            for (const Point& p : peak.points)
+            {
+                if (!why.empty()) break;
+                if (p.bytes.value()) continue;
+                why = "the memory needed depends on sizes known only when it runs";
+                if (!call) at = p.at->getLoc();
+            }
+            if (why.empty()) return false;
+            emitWarning(at) << "cannot tell whether " << name << " fits its budget of " << amount(budget)
+                            << (call ? " in this call: " : ": ") << why;
+            return true;
+        }
+    };
 }
 
 std::unique_ptr<Pass> nova::createMemoryReportPass() { return std::make_unique<MemoryReport>(); }
 
 std::unique_ptr<Pass> nova::createMemoryBudgetPass(int64_t budget) { return std::make_unique<MemoryBudget>(budget); }
+
+std::unique_ptr<Pass> nova::createFunctionBudgetsPass() { return std::make_unique<FunctionBudgets>(); }
 
 // The analyses read the program as it will run: cleaned up as --nova-to-llvm does, then with the reference counting that 
 // frees its tensors
@@ -619,5 +717,10 @@ void nova::registerAnalysisPasses()
                                [](OpPassManager& pm) {
                                 prepareForMemoryPasses(pm);
                                 pm.addPass(createMemoryReportPass());
+                               });
+    PassPipelineRegistration<>("nova-function-budgets", "An error where a function can need more than its @memory budget",
+                               [](OpPassManager& pm) {
+                                prepareForMemoryPasses(pm);
+                                pm.addPass(createFunctionBudgetsPass());
                                });
 }

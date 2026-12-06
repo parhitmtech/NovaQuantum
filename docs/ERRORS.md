@@ -140,6 +140,13 @@ The condition of `if`, `elif`, `while` and `switch` is written in parentheses: `
 After a `:`, the rest of the line can hold one simple statement (`if (x): y = 1`), but not another `if`, `while`,
 `do`, `for` or `switch`: start the block on the next line.
 
+### E0208: invalid memory budget
+
+A function's budget, `@memory(80 GiB)` on the line before its `def`, is a whole number followed by `B`, `KiB`, `MiB`,
+`GiB` or `TiB`, or by no unit for bytes. `GB` and `MB` are not units Nova knows, and the budget must be under 8 EiB
+(2^63 bytes). `nova-compile` checks the function against its budget (docs/MEMORY_BUDGETS.md); the interpreter runs it as
+written.
+
 ## Files and modules
 
 ### E0301: `orbit` without a module name

@@ -272,7 +272,7 @@ uint32_t Analysis::enclosing(Position at, bool wantFunction) const
 
 string Analysis::signature_of(uint32_t fn, vector<string>* params) const
 {
-    vector<uint32_t> kids = tree->children(fn);  // ParamList, ReturnTypes if written, Block
+    vector<uint32_t> kids = tree->children(fn);  // ParamList, ReturnTypes if written, Memory if written, Block
     string s = "def " + spelling(fn) + "(";
     bool first = true;
     for (uint32_t p : tree->children(kids[0]))
@@ -285,7 +285,7 @@ string Analysis::signature_of(uint32_t fn, vector<string>* params) const
         first = false;
     }
     s += ")";
-    if (kids.size() == 3)
+    if (tree->kind(kids[1]) == NodeKind::ReturnTypes)
     {
         vector<uint32_t> rets = tree->children(kids[1]);
         s += " -> ";

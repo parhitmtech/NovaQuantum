@@ -182,15 +182,18 @@ int main(int argc, char** argv)
         return 0;
     }
 
-    // The tensors' report and budget, on a copy (these passes change the module), after the circuit's pipeline: the
-    // program runs with its clean-up too
-    if (memoryReport || budget)
+    // The tensors' report and budgets, on a copy (these passes change the module), after the circuit's pipeline: the
+    // program runs with its clean-up too. A function's own budget, @memory(80 GiB), is always checked.
+    bool functionBudgets = llvm::any_of(module->getOps<mlir::func::FuncOp>(),
+                                        [](mlir::func::FuncOp f) { return f->hasAttr("nova.memory"); });
+    if (memoryReport || budget || functionBudgets)
     {
         mlir::OwningOpRef<mlir::ModuleOp> copy = module->clone();
         mlir::PassManager memory(&context, mlir::ModuleOp::getOperationName());
         nova::prepareForMemoryPasses(memory);
         if (memoryReport) memory.addPass(nova::createMemoryReportPass());
         if (budget) memory.addPass(nova::createMemoryBudgetPass(*budget));
+        if (functionBudgets) memory.addPass(nova::createFunctionBudgetsPass());
         if (mlir::failed(memory.run(*copy))) return 1;
     }
 

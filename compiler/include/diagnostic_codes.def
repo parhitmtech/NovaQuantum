@@ -30,6 +30,7 @@ DIAG(ExpectedDefinition,      "E0204", Error, "expected a definition or the 'ign
 DIAG(ConditionParentheses,    "E0205", Error, "condition without parentheses")
 DIAG(ChainedComparison,       "E0206", Error, "chained comparison")
 DIAG(StatementAfterColon,     "E0207", Error, "compound statement after ':' on the same line")
+DIAG(InvalidBudget,           "E0208", Error, "invalid memory budget")
 
 // Files and modules
 DIAG(OrbitName,               "E0301", Error, "'orbit' without a module name")

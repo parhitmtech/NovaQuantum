@@ -14,7 +14,7 @@ config.test_format = lit.formats.ShTest(execute_external=False)  # lit's own she
 config.suffixes = [".mlir", ".nova", ".qasm"]
 config.test_source_root = os.path.dirname(__file__)
 config.test_exec_root = os.path.join(config.nova_obj_root, "test")
-config.excludes = ["CMakeLists.txt", "lit.cfg.py", "lit.site.cfg.py"]
+config.excludes = ["CMakeLists.txt", "lit.cfg.py", "lit.site.cfg.py", "Inputs"]  # Inputs: files the tests read
 
 llvm_config.use_default_substitutions()
 llvm_config.with_environment("PATH", config.llvm_tools_dir, append_path=True)

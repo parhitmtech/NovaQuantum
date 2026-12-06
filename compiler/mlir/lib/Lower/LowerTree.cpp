@@ -290,6 +290,11 @@ void Lowerer::function(uint32_t d, uint32_t body, const std::vector<uint32_t>& p
     results.clear();
     if (!lower_types(d, sig.params, ins) || !lower_types(d, sig.returns, results)) return;
     auto f = builder.create<mlir::func::FuncOp>(loc(d), symbol(d, copy), builder.getFunctionType(ins, results));
+    for (uint32_t k : tree.children(d))  // @memory(80 GiB): its bytes, for --nova-function-budgets (the parser checked them)
+    {
+        if (tree.kind(k) == NodeKind::Memory)
+            f->setAttr("nova.memory", builder.getI64IntegerAttr(*memory_bytes(*tree.tokens, tree.nodes[k].token)));
+    }
     mlir::Block* entry = f.addEntryBlock();
     builder.setInsertionPointToStart(entry);
 

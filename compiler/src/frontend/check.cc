@@ -241,7 +241,7 @@ namespace {
     // The parameters, then the body. A method is checked with selfClass set to its class.
     void Checker::check_function(uint32_t n)
     {
-        vector<uint32_t> kids = tree.children(n);  // ParamList, ReturnTypes if written, Block
+        vector<uint32_t> kids = tree.children(n);  // ParamList, ReturnTypes if written, Memory if written, Block
         bool outerInFunction = inFunction;
         int outerLoops = loops;
         inFunction = true;
@@ -253,7 +253,7 @@ namespace {
             if (!type.empty()) check_type(type[0]);
             if (tree.token(p).kind != SELF) declare_variable(p);
         }
-        if (kids.size() == 3)
+        if (tree.kind(kids[1]) == NodeKind::ReturnTypes)
         {
             for (uint32_t t : tree.children(kids[1])) check_type(t);
         }

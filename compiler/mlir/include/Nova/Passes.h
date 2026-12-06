@@ -30,7 +30,11 @@ std::unique_ptr<mlir::Pass> createMemoryReportPass();
 // after --nova-free-tensors.
 std::unique_ptr<mlir::Pass> createMemoryBudgetPass(int64_t budget);
 
-// Adds the passes the two above need before them
+// The same for each function with a budget of its own (@memory(80 GiB) in Nova, the nova.memory attribute here), at each
+// call of it from main with that call's sizes, or on its own if main never calls it
+std::unique_ptr<mlir::Pass> createFunctionBudgetsPass();
+
+// Adds the passes the three above need before them
 void prepareForMemoryPasses(mlir::OpPassManager& pm);
 
 // Registers Nova's analyses (lib/Analysis) with nova-opt's command line

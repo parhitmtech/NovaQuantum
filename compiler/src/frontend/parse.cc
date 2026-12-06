@@ -30,13 +30,15 @@ namespace {
     class Parser
     {
         public:
-            Parser(const vector<LexToken>& tokens, ParseTree& tree) : toks(tokens), tree(tree), pass(names.intern("pass")) {}
+            Parser(const vector<LexToken>& tokens, ParseTree& tree)
+                : toks(tokens), tree(tree), pass(names.intern("pass")), memory(names.intern("memory")) {}
             void parse_file();
             
         private: 
             const vector<LexToken>& toks;
             ParseTree& tree;
             Symbol pass;
+            Symbol memory;
             uint32_t pos = 0;
             bool failed = false;
             bool stopped = false;  // the error limit was reached: parsing ends
@@ -219,6 +221,7 @@ namespace {
             uint32_t first = pos;
             switch(kind())
             {
+                case AT:        // @memory(80 GiB) before a def
                 case DEF:       parse_function(); break;
                 case STRUCT:    parse_struct(); break;
                 case CLASS:     parse_class(); break;
@@ -242,10 +245,26 @@ namespace {
         add(NodeKind::File, pos < toks.size() ? pos : (uint32_t)toks.size() - 1, start);
     }
 
-    // def name(params) -> types: block
+    // @memory(amount unit), on the line before it if written; then def name(params) -> types: block
     void Parser::parse_function()
     {
         size_t start = mark();
+        uint32_t amount = 0;  // the budget's amount, if one is written (token 0 never is)
+        if (consume(AT))
+        {
+            if (!at(ID) || toks[pos].symbol != memory) error_got("expected 'memory' after '@', the one annotation Nova has");
+            take();
+            expect(LPAREN, "expected '(' after '@memory'");
+            amount = expect(NUM, "expected the budget, such as 80 GiB, after '@memory('");
+            if (!failed && !memory_bytes(toks, amount))
+            {
+                error(DiagCode::InvalidBudget, "a budget is a whole number of B, KiB, MiB, GiB or TiB, under 8 EiB");
+            }
+            if (at(ID)) take();
+            expect(RPAREN, "expected ')' after the budget");
+            expect(NEWLINE, "expected the end of the line after '@memory(...)'");
+            if (!at(DEF)) error_got("expected 'def' after '@memory(...)': a budget belongs to a function");
+        }
         take();  // 'def'
         uint32_t name = expect(ID, "expected the function's name after 'def'");
         size_t params = mark();
@@ -263,6 +282,7 @@ namespace {
             do parse_type(); while (consume(COMMA));  // -> Tensor, Tensor
             add(NodeKind::ReturnTypes, arrow, s);
         }
+        if (amount) add(NodeKind::Memory, amount, mark());
         parse_block();
         add(NodeKind::FunctionDecl, name, start);
     }
