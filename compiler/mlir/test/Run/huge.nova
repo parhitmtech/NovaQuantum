@@ -1,4 +1,5 @@
 # RUN: not nova-compile %s --memory-budget=1000GiB -o %t.exe 2>&1 | FileCheck %s
+# difftest: skip (a compile-time check of --memory-budget; the program is too large to run)
 #
 # 2 billion by 2 billion elements: more bytes than 64 bits can count, which must not look like few
 

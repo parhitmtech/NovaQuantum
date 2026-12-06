@@ -1,5 +1,6 @@
 # RUN: nova-compile %s -o %t.exe 2>&1 | FileCheck %s --check-prefix=WARN
 # RUN: not %t.exe 2>&1 | FileCheck %s
+# difftest: skip (the interpreter does not check @memory budgets)
 #
 # Budgets nest: inner's 1 MiB is within outer's 200 KiB only as far as outer's allows, so the tensor inner makes is
 # over outer's budget, not its own.

@@ -1,5 +1,6 @@
 # RUN: nova-compile %s -o %t.exe 2>&1 | FileCheck %s --check-prefix=WARN
 # RUN: not %t.exe 2>&1 | FileCheck %s
+# difftest: skip (the interpreter does not check @memory budgets)
 #
 # A function's budget the compiler cannot tell is checked as the program runs: each call of grow gets its own 100 KiB,
 # counted from what is in use when it is called, and a return gives the budget back.

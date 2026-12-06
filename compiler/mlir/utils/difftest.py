@@ -12,7 +12,8 @@ the column, the source line and the calls that led there, which the native runti
 A program nova-compile does not lower yet (strings, classes, containers, ...) is counted, with the reason, but is
 not a failure: the report says how much of the language the native path covers. A program the front end rejects is
 skipped (both paths share the front end). A quantum program, which the interpreter does not run, is counted as
-native only. Exit status 1 if any compiled program differs.
+native only. A program whose comment header has a "# difftest: skip (reason)" line tests what only the compiler does
+(memory budgets) and is skipped. Exit status 1 if any compiled program differs.
 """
 import argparse
 import collections
@@ -55,6 +56,18 @@ def run(cmd, stdin_path, timeout):
             return "timeout", b"", b""
 
 
+# A program whose comment header has "# difftest: skip (why)": it tests something only the compiler does, such as
+# a memory budget, so the interpreter's behaviour is not the reference
+def opts_out(src):
+    with open(src, encoding="utf-8") as f:
+        for line in f:
+            if not line.startswith("#"):
+                return False
+            if line.startswith("# difftest: skip"):
+                return True
+    return False
+
+
 def programs(paths):
     for path in paths:
         if os.path.isdir(path):
@@ -86,6 +99,11 @@ def main():
             base = src[: -len(".nova")]
             if os.path.exists(base + ".args"):  # a test of a compiler flag (--dump-tree, ...), not of the program
                 skipped.append(src)
+                continue
+            if opts_out(src):  # a test of what only the compiler does (budgets), marked "# difftest: skip"
+                skipped.append(src)
+                if args.verbose:
+                    print(f"  skipped       {os.path.basename(src)}")
                 continue
             stdin_path = base + ".input" if os.path.exists(base + ".input") else None
             c = subprocess.run([compile_tool, src, "-o", exe], capture_output=True, text=True)
@@ -129,7 +147,7 @@ def main():
     print(f"\n{total} programs: {len(match) + len(differ)} compiled natively, {len(match)} same as the interpreter, "
           f"{len(differ)} different; {len(unlowered)} not lowered yet; {len(rejected)} rejected by the front end"
           + (f"; {len(native_only)} quantum, native only" if native_only else "")
-          + (f"; {len(skipped)} flag tests skipped" if skipped else ""))
+          + (f"; {len(skipped)} flag and compiler-only tests skipped" if skipped else ""))
     if reasons:
         print("Not lowered yet, by first reason:")
         for reason, count in reasons.most_common():
