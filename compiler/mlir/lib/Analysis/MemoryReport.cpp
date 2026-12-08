@@ -276,6 +276,15 @@ namespace
                     return shapes[op->getOperand(0)];  // the tensor's shape
                 }
                 if (isa<nova::SumToOp>(op)) return shapes[op->getOperand(1)];  // the shape it is summed to
+                if (isa<nova::MatmulGradLhsOp>(op)) return shapes[op->getOperand(1)];  // the left operand's shape
+                if (isa<nova::MatmulGradRhsOp>(op)) return shapes[op->getOperand(2)];  // the right operand's
+                if (isa<nova::TransposeOp>(op))  // (r, c) is (c, r); a row of n, (n), is an n x 1 column
+                {
+                    Shape a = shapes[op->getOperand(0)];
+                    if (!a || a->empty() || a->size() > 2) return std::nullopt;
+                    if (a->size() == 1) return Dims{a->front(), SizeExpr::constant(1)};
+                    return Dims{(*a)[1], (*a)[0]};
+                }
                 if (!isa<nova::MatmulOp, nova::AddOp, nova::SubOp, nova::MulOp, nova::DivOp>(op)) return std::nullopt;
                 Shape a = shapes[op->getOperand(0)], b = shapes[op->getOperand(1)];
                 if (!a || !b) return std::nullopt;

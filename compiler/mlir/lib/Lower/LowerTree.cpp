@@ -728,6 +728,14 @@ mlir::Value Lowerer::expr(uint32_t n)
             llvm::SmallVector<mlir::Value> got = call(n);
             return got.empty() ? nullptr : got[0];
         }
+        case NodeKind::Member:       // t.T, a tensor's transpose (its other members, and fields, are not lowered yet)
+        {
+            if (tree.spelling(n) != "T") return fail(n, "'." + std::string(tree.spelling(n)) + "'");
+            mlir::Value t = expr(tree.children(n)[0]);
+            if (!t) return nullptr;
+            if (!llvm::isa<nova::TensorType>(t.getType())) return fail(n, "'.T' of a value that is not a tensor");
+            return builder.create<nova::TransposeOp>(loc(n), t.getType(), t);
+        }
         default:                     return fail(n, "this expression");
     }
 }
@@ -1049,9 +1057,9 @@ llvm::SmallVector<mlir::Value> Lowerer::quantum(uint32_t n, llvm::StringRef gate
 }
 
 // The built-ins the nova dialect has ops for: print and tensor_print, zeros and ones (tensor_zeros, tensor_ones),
-// matmul, tensor_add, _sub, _mul, _div and _scale, tensor_get and tensor_set, and autograd's requires_grad, backward,
-// tensor_grad, zero_grad and grad_step. The check pass has checked their arguments' number and types; the rest of the
-// built-ins come with their ops.
+// matmul, tensor_T, tensor_add, _sub, _mul, _div and _scale, tensor_get and tensor_set, and autograd's requires_grad,
+// backward, tensor_grad, zero_grad and grad_step. The check pass has checked their arguments' number and types; the
+// rest of the built-ins come with their ops.
 llvm::SmallVector<mlir::Value> Lowerer::builtin(uint32_t n, llvm::StringRef name, const std::vector<uint32_t>& args)
 {
     llvm::SmallVector<mlir::Value> vals;
@@ -1077,6 +1085,7 @@ llvm::SmallVector<mlir::Value> Lowerer::builtin(uint32_t n, llvm::StringRef name
         return {builder.create<nova::OnesOp>(loc(n), t, sizes)};
     }
     if (name == "matmul") return {builder.create<nova::MatmulOp>(loc(n), vals[0].getType(), vals[0], vals[1])};
+    if (name == "tensor_T") return {builder.create<nova::TransposeOp>(loc(n), vals[0].getType(), vals[0])};
     if (name == "tensor_add" || name == "tensor_sub" || name == "tensor_mul" || name == "tensor_div" ||
         name == "tensor_scale")  // the operators' ops: tensor_add(a, b) is a + b, tensor_scale(t, k) is t * k
     {

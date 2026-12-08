@@ -585,6 +585,9 @@ struct ConvertNovaToRuntime : mlir::PassWrapper<ConvertNovaToRuntime, mlir::Oper
         patterns.add<CallLowering<nova::GradOp>>(converter, context, "nova_grad", true);
         patterns.add<CallLowering<nova::OnesLikeOp>>(converter, context, "nova_ones_like", true);
         patterns.add<CallLowering<nova::SumToOp>>(converter, context, "nova_sum_to", true);
+        patterns.add<CallLowering<nova::MatmulGradLhsOp>>(converter, context, "nova_matmul_grad_lhs", true);
+        patterns.add<CallLowering<nova::MatmulGradRhsOp>>(converter, context, "nova_matmul_grad_rhs", true);
+        patterns.add<CallLowering<nova::TransposeOp>>(converter, context, "nova_transpose", true);
         patterns.add<CallLowering<nova::ZeroGradOp>>(converter, context, "nova_zero_grad", false);
         patterns.add<CallLowering<nova::GradStepOp>>(converter, context, "nova_grad_step", false);
         patterns.add<CountLowering<nova::RetainOp>>(converter, context, "nova_retain");

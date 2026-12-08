@@ -44,3 +44,35 @@ func.func @bias(%x: !nova.tensor<f64>, %b: !nova.tensor<f64>) {
     nova.backward %y : !nova.tensor<f64>
     return
 }
+
+// Through @ and .T: a matmul's operands get matmul_grad_lhs and _rhs of its gradient, a transpose's the gradient
+// transposed. x is not marked, so it gets none.
+// CHECK-LABEL: func.func @layer
+// CHECK: %[[T:.*]] = nova.transpose %arg0
+// CHECK-NEXT: %[[Y:.*]] = nova.matmul %arg1, %[[T]]
+// CHECK-NEXT: %[[G:.*]] = nova.ones_like %[[Y]]
+// CHECK-NEXT: %[[GT:.*]] = nova.matmul_grad_rhs %[[G]], %arg1, %[[T]]
+// CHECK-NEXT: %[[D:.*]] = nova.transpose %[[GT]]
+// CHECK-NEXT: nova.accumulate_grad %arg0, %[[D]]
+// CHECK-NEXT: return
+func.func @layer(%w: !nova.tensor<f64>, %x: !nova.tensor<f64>) {
+    nova.requires_grad %w : !nova.tensor<f64>
+    %t = nova.transpose %w : !nova.tensor<f64>
+    %y = nova.matmul %x, %t : !nova.tensor<f64>
+    nova.backward %y : !nova.tensor<f64>
+    return
+}
+
+// One tensor on both sides: the left side's gradient is added first, as the interpreter adds it
+// CHECK-LABEL: func.func @both
+// CHECK: %[[G:.*]] = nova.ones_like
+// CHECK-NEXT: %[[L:.*]] = nova.matmul_grad_lhs %[[G]], %arg0, %arg0
+// CHECK-NEXT: nova.accumulate_grad %arg0, %[[L]]
+// CHECK-NEXT: %[[R:.*]] = nova.matmul_grad_rhs %[[G]], %arg0, %arg0
+// CHECK-NEXT: nova.accumulate_grad %arg0, %[[R]]
+func.func @both(%w: !nova.tensor<f64>) {
+    nova.requires_grad %w : !nova.tensor<f64>
+    %y = nova.matmul %w, %w : !nova.tensor<f64>
+    nova.backward %y : !nova.tensor<f64>
+    return
+}

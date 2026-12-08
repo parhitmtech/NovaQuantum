@@ -16,10 +16,13 @@
 //   div a, b         a: g / b; b: (-g * a) / (b * b)
 //   scale t, k       t: g * k
 //   add_scalar t, k  t: g
+//   matmul a , b     a: g @ b^T; b : a^T @ g, each summed over the batch into the matrix a broadcast operand gave
+//                    (nova.matmul_grad_lhs and _rhs: the interpreter's loops, so no batch-sized temporary)
+//   transpose t      t: g^T
 // The loss's own gradient is ones (nova.ones_like). An intermediate used twice gets the sum of its gradients; a marked
 // tensor gets each one added as it comes, in the interpreter's order.
 //
-// What is not differentiated yet: a gradient that would pass through anything else (matmul, an if, a loop, a call, a
+// What is not differentiated yet: a gradient that would pass through anything else (an if, a loop, a call, a
 // tensor from another block or from before the previous backward) is an error, never a wrong number. To tell, the
 // module's tensors that a marked tensor may have influenced are found first, through calls too (an activity analysis,
 // as Enzyme's): a value backward reaches that is influenced but not differentiable here stops the pass. The rest are constants, as
@@ -41,7 +44,8 @@ namespace
 
     bool differentiable(Operation* op)
     {
-        return isa<nova::AddOp, nova::SubOp, nova::MulOp, nova::DivOp, nova::ScaleOp, nova::AddScalarOp>(op);
+        return isa<nova::AddOp, nova::SubOp, nova::MulOp, nova::DivOp, nova::ScaleOp, nova::AddScalarOp, nova::MatmulOp,
+                   nova::TransposeOp>(op);
     }
 
     bool marks(func::FuncOp f)
@@ -220,8 +224,8 @@ namespace
                         else error << "'" << def->getName() << "'";
                     }
                     else error << "a loop's or a function's argument";
-                    error << " in compiled code yet: the compiler differentiates +, -, *, / and their tensor-and-number "
-                             "forms within one block";
+                    error << " in compiled code yet: the compiler differentiates +, -, *, /, their tensor-and-number "
+                             "forms, @ and .T within one block";
                     error.attachNote(v.getLoc()) << "the gradient would pass through this value";
                     stopped = true;
                 }
@@ -279,6 +283,16 @@ namespace
                 else if (auto shift = dyn_cast<nova::AddScalarOp>(op))
                 {
                     give(shift.getTensor(), g, op);
+                }
+                else if (auto matmul = dyn_cast<nova::MatmulOp>(op))
+                {
+                    Value l = matmul.getLhs(), r = matmul.getRhs();
+                    if (wants(l, op)) give(l, b.create<nova::MatmulGradLhsOp>(loc, t, g, l, r), op);
+                    if (wants(r, op)) give(r, b.create<nova::MatmulGradRhsOp>(loc, t, g, l, r), op);
+                }
+                else if (auto transpose = dyn_cast<nova::TransposeOp>(op))
+                {
+                    give(transpose.getTensor(), b.create<nova::TransposeOp>(loc, t, g), op);
                 }
             }
             if (stopped) return failure();

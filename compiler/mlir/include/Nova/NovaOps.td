@@ -66,6 +66,32 @@ def Nova_MatmulOp : Nova_Op<"matmul", [AllTypesMatch<["lhs", "rhs", "result"]>, 
     let hasVerifier = 1;  // MatmulOp::verify in NovaOps.cpp
 }
 
+// %t = nova.transpose %a : !nova.tensor<f64>   (Nova's a.T and tensor_T(a): rows and columns swapped; rank 1 or 2,
+// or a runtime error, as in the interpreter)
+def Nova_TransposeOp : Nova_Op<"transpose", [AllTypesMatch<["tensor", "result"]>, CanFail]> {
+    let summary = "a matrix's transpose";
+    let arguments = (ins Arg<Nova_TensorType, "", [MemRead]>:$tensor);
+    let results = (outs Res<Nova_TensorType, "a new tensor", [MemAlloc]>:$result);
+    let assemblyFormat = "$tensor attr-dict `:` qualified(type($result))";
+}
+
+// The gradients of c = a @ b that --nova-autodiff writes, given c's gradient g: a's (g @ b^T) and b's (a^T @ g), each
+// summed over the batch into the matrix a broadcast operand gave, as the interpreter does, without a batch-sized
+// temporary
+//   %ga = nova.matmul_grad_lhs %g, %a, %b      a tensor of a's shape
+//   %gb = nova.matmul_grad_rhs %g, %a, %b      a tensor of b's shape
+class Nova_MatmulGradOp<string mnemonic, string which>
+    : Nova_Op<mnemonic, [AllTypesMatch<["grad", "lhs", "rhs", "result"]>]> {
+    let summary = "the gradient of a matmul's " # which # " operand";
+    let arguments = (ins Arg<Nova_TensorType, "", [MemRead]>:$grad, Arg<Nova_TensorType, "", [MemRead]>:$lhs,
+                         Arg<Nova_TensorType, "", [MemRead]>:$rhs);
+    let results = (outs Res<Nova_TensorType, "a new tensor", [MemAlloc]>:$result);
+    let assemblyFormat = "$grad `,` $lhs `,` $rhs attr-dict `:` qualified(type($result))";
+}
+
+def Nova_MatmulGradLhsOp : Nova_MatmulGradOp<"matmul_grad_lhs", "left">;
+def Nova_MatmulGradRhsOp : Nova_MatmulGradOp<"matmul_grad_rhs", "right">;
+
 // The type of a tensor's elements, for TypesMatchWith: $_self is the tensor's type
 defvar ElementType = "::llvm::cast<::nova::TensorType>($_self).getElementType()";
 
