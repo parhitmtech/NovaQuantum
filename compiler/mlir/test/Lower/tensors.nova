@@ -23,6 +23,16 @@ def mm(Tensor a, Tensor b) -> Tensor:
 def transposes(Tensor a) -> Tensor:
     return tensor_T(a.T)
 
+# relu, sigmoid, tanh_t, tensor_sum_rows and mse_loss are ops of their own
+# CHECK-LABEL: func.func @activations
+# CHECK: %[[R:.*]] = nova.relu %arg0
+# CHECK: %[[S:.*]] = nova.sigmoid %[[R]]
+# CHECK: %[[T:.*]] = nova.tanh %[[S]]
+# CHECK: %[[U:.*]] = nova.sum_rows %[[T]]
+# CHECK: nova.mse_loss %[[U]], %arg1
+def activations(Tensor a, Tensor b) -> Tensor:
+    return mse_loss(tensor_sum_rows(tanh_t(sigmoid(relu(a)))), b)
+
 # CHECK-LABEL: func.func @main()
 # FOLD-LABEL: func.func @main()
 ignite:

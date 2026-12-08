@@ -19,6 +19,12 @@
 //   matmul a , b     a: g @ b^T; b : a^T @ g, each summed over the batch into the matrix a broadcast operand gave
 //                    (nova.matmul_grad_lhs and _rhs: the interpreter's loops, so no batch-sized temporary)
 //   transpose t      t: g^T
+//   relu x           x: g where x > 0, else 0 (nova.relu_grad)
+//   sigmoid x        x: g * y * (1 - y), y the sigmoid's own result (nova.sigmoid_grad)
+//   tanh x           x: g * (1 - y * y), likewise (nova.tanh_grad)
+//   sum_rows a       a: g, the 1 x cols row, in each of a's rows (nova.broadcast_rows)
+//   mse_loss p, t    p: 2 / size * g * (p - t) (nova.mse_loss_grad); t: none, as in the interpreter, which treats the
+//                    target as data even when it has a gradient
 // The loss's own gradient is ones (nova.ones_like). An intermediate used twice gets the sum of its gradients; a marked
 // tensor gets each one added as it comes, in the interpreter's order.
 //
@@ -36,6 +42,8 @@
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Pass/Pass.h"
 
+#include <functional>
+
 using namespace mlir;
 
 namespace
@@ -45,7 +53,8 @@ namespace
     bool differentiable(Operation* op)
     {
         return isa<nova::AddOp, nova::SubOp, nova::MulOp, nova::DivOp, nova::ScaleOp, nova::AddScalarOp, nova::MatmulOp,
-                   nova::TransposeOp>(op);
+                   nova::TransposeOp, nova::ReluOp, nova::SigmoidOp, nova::TanhOp, nova::SumRowsOp,
+                   nova::MseLossOp>(op);
     }
 
     bool marks(func::FuncOp f)
@@ -170,6 +179,23 @@ namespace
                 });
             };
 
+            // Whether v may carry a gradient where at uses it: it is marked before at, or made from a value that may
+            // carry one where its op uses it. The module-wide influence is not ordered (a tensor marked further on is
+            // in it here too, where it is still a constant), so it is narrowed here, op by op; through a block's
+            // argument, a call or an op with regions it is taken as it is.
+            llvm::DenseMap<std::pair<Value, Operation*>, bool> carried;
+            std::function<bool(Value, Operation*)> carries = [&](Value v, Operation* at) -> bool {
+                if (marked(v, at)) return true;
+                if (!reached.contains(v)) return false;
+                Operation* def = v.getDefiningOp();
+                if (!def || def->getNumRegions() > 0 || isa<func::CallOp>(def)) return true;
+                auto [it, fresh] = carried.try_emplace({v, at}, false);
+                if (!fresh) return it->second;
+                bool any = llvm::any_of(def->getOperands(), [&](Value o) { return isTensor(o) && carries(o, def); });
+                carried[{v, at}] = any;
+                return any;
+            };
+
             // The window, last op first, and the values active in it
             SmallVector<Operation*> window;
             for (Operation* op = backward->getPrevNode(); op && !isa<nova::BackwardOp>(op); op = op->getPrevNode())
@@ -202,7 +228,7 @@ namespace
                     auto [it, first] = grads.try_emplace(v, g);
                     if (!first) it->second = b.create<nova::AddOp>(loc, g.getType(), it->second, g);
                 }
-                else if (!marked(v, at) && reached.contains(v) && !stopped)
+                else if (!marked(v, at) && carries(v, at) && !stopped)
                 {
                     // Where the gradient stops: up the chain of ops in the window that are not active, to the first
                     // value that is not one of theirs
@@ -210,7 +236,7 @@ namespace
                     {
                         if (!differentiable(def) || !inWindow.contains(def)) break;
                         auto next = llvm::find_if(def->getOperands(), [&](Value o) {
-                            return reached.contains(o) && !marked(o, def);
+                            return carries(o, def) && !marked(o, def);
                         });
                         if (next == def->operand_end()) break;
                         v = *next;
@@ -225,13 +251,13 @@ namespace
                     }
                     else error << "a loop's or a function's argument";
                     error << " in compiled code yet: the compiler differentiates +, -, *, /, their tensor-and-number "
-                             "forms, @ and .T within one block";
+                             "forms, @, .T, relu, sigmoid, tanh_t, tensor_sum_rows and mse_loss within one block";
                     error.attachNote(v.getLoc()) << "the gradient would pass through this value";
                     stopped = true;
                 }
             };
             // Whether v needs its gradient from its use in at
-            auto wants = [&](Value v, Operation* at) { return marked(v, at) || active.contains(v) || reached.contains(v); };
+            auto wants = [&](Value v, Operation* at) { return marked(v, at) || active.contains(v) || carries(v, at); };
 
             Value loss = backward.getLoss();
             if (wants(loss, backward)) give(loss, b.create<nova::OnesLikeOp>(loc, loss.getType(), loss), backward);
@@ -293,6 +319,27 @@ namespace
                 else if (auto transpose = dyn_cast<nova::TransposeOp>(op))
                 {
                     give(transpose.getTensor(), b.create<nova::TransposeOp>(loc, t, g), op);
+                }
+                else if (auto relu = dyn_cast<nova::ReluOp>(op))
+                {
+                    give(relu.getTensor(), b.create<nova::ReluGradOp>(loc, t, g, relu.getTensor()), op);
+                }
+                else if (auto sigmoid = dyn_cast<nova::SigmoidOp>(op))
+                {
+                    give(sigmoid.getTensor(), b.create<nova::SigmoidGradOp>(loc, t, g, sigmoid.getResult()), op);
+                }
+                else if (auto tanh = dyn_cast<nova::TanhOp>(op))
+                {
+                    give(tanh.getTensor(), b.create<nova::TanhGradOp>(loc, t, g, tanh.getResult()), op);
+                }
+                else if (auto sum = dyn_cast<nova::SumRowsOp>(op))
+                {
+                    give(sum.getTensor(), b.create<nova::BroadcastRowsOp>(loc, t, g, sum.getTensor()), op);
+                }
+                else if (auto mse = dyn_cast<nova::MseLossOp>(op))
+                {
+                    Value p = mse.getPred();
+                    if (wants(p, op)) give(p, b.create<nova::MseLossGradOp>(loc, t, g, p, mse.getTarget()), op);
                 }
             }
             if (stopped) return failure();

@@ -92,6 +92,35 @@ class Nova_MatmulGradOp<string mnemonic, string which>
 def Nova_MatmulGradLhsOp : Nova_MatmulGradOp<"matmul_grad_lhs", "left">;
 def Nova_MatmulGradRhsOp : Nova_MatmulGradOp<"matmul_grad_rhs", "right">;
 
+// Activations, element by element: %y = nova.relu %x : !nova.tensor<f64>   (Nova's relu(x), sigmoid(x), tanh_t(x))
+class Nova_ActivationOp<string mnemonic, string what> : Nova_Op<mnemonic, [AllTypesMatch<["tensor", "result"]>]> {
+    let summary = what # " of each element";
+    let arguments = (ins Arg<Nova_TensorType, "", [MemRead]>:$tensor);
+    let results = (outs Res<Nova_TensorType, "a new tensor", [MemAlloc]>:$result);
+    let assemblyFormat = "$tensor attr-dict `:` qualified(type($result))";
+}
+
+def Nova_ReluOp : Nova_ActivationOp<"relu", "max(0, x)">;
+def Nova_SigmoidOp : Nova_ActivationOp<"sigmoid", "1 / (1 + e^-x)">;
+def Nova_TanhOp : Nova_ActivationOp<"tanh", "tanh(x)">;
+
+// %s = nova.sum_rows %a : !nova.tensor<f64>   (Nova's tensor_sum_rows(a): the 1 x cols row of a's column sums)
+def Nova_SumRowsOp : Nova_Op<"sum_rows", [AllTypesMatch<["tensor", "result"]>]> {
+    let summary = "the sum of a tensor's rows";
+    let arguments = (ins Arg<Nova_TensorType, "", [MemRead]>:$tensor);
+    let results = (outs Res<Nova_TensorType, "a new 1 x cols tensor", [MemAlloc]>:$result);
+    let assemblyFormat = "$tensor attr-dict `:` qualified(type($result))";
+}
+
+// %l = nova.mse_loss %pred, %target : !nova.tensor<f64>   (Nova's mse_loss: the mean squared difference, a 1 x 1
+// tensor; a runtime error if the two have different numbers of elements)
+def Nova_MseLossOp : Nova_Op<"mse_loss", [AllTypesMatch<["pred", "target", "result"]>, CanFail]> {
+    let summary = "the mean squared error";
+    let arguments = (ins Arg<Nova_TensorType, "", [MemRead]>:$pred, Arg<Nova_TensorType, "", [MemRead]>:$target);
+    let results = (outs Res<Nova_TensorType, "a new 1 x 1 tensor", [MemAlloc]>:$result);
+    let assemblyFormat = "$pred `,` $target attr-dict `:` qualified(type($result))";
+}
+
 // The type of a tensor's elements, for TypesMatchWith: $_self is the tensor's type
 defvar ElementType = "::llvm::cast<::nova::TensorType>($_self).getElementType()";
 
@@ -243,6 +272,34 @@ def Nova_SumToOp : Nova_Op<"sum_to", [AllTypesMatch<["grad", "like", "result"]>]
     let assemblyFormat = "$grad `,` $like attr-dict `:` qualified(type($result))";
 }
 
+// The gradients of the ops above that --nova-autodiff writes, given the result's gradient g:
+//   %d = nova.relu_grad %g, %x        g where x > 0, else 0 (x: relu's input)
+//   %d = nova.sigmoid_grad %g, %y     g * y * (1 - y)       (y: sigmoid's output, as the interpreter reuses it)
+//   %d = nova.tanh_grad %g, %y        g * (1 - y * y)       (y: tanh's output)
+//   %d = nova.broadcast_rows %g, %a   the 1 x cols row g in every row of a tensor of a's shape (sum_rows's)
+//   %d = nova.mse_loss_grad %g, %p, %t  2 / size * g * (p - t), for pred only (the target gets none, as in the
+//                                       interpreter)
+class Nova_ElementwiseGradOp<string mnemonic, string what>
+    : Nova_Op<mnemonic, [AllTypesMatch<["grad", "value", "result"]>]> {
+    let summary = what;
+    let arguments = (ins Arg<Nova_TensorType, "", [MemRead]>:$grad, Arg<Nova_TensorType, "", [MemRead]>:$value);
+    let results = (outs Res<Nova_TensorType, "a new tensor", [MemAlloc]>:$result);
+    let assemblyFormat = "$grad `,` $value attr-dict `:` qualified(type($result))";
+}
+
+def Nova_ReluGradOp : Nova_ElementwiseGradOp<"relu_grad", "relu's gradient">;
+def Nova_SigmoidGradOp : Nova_ElementwiseGradOp<"sigmoid_grad", "sigmoid's gradient">;
+def Nova_TanhGradOp : Nova_ElementwiseGradOp<"tanh_grad", "tanh's gradient">;
+def Nova_BroadcastRowsOp : Nova_ElementwiseGradOp<"broadcast_rows", "a row repeated to a tensor's shape">;
+
+def Nova_MseLossGradOp : Nova_Op<"mse_loss_grad", [AllTypesMatch<["grad", "pred", "target", "result"]>]> {
+    let summary = "mse_loss's gradient for its prediction";
+    let arguments = (ins Arg<Nova_TensorType, "", [MemRead]>:$grad, Arg<Nova_TensorType, "", [MemRead]>:$pred,
+                         Arg<Nova_TensorType, "", [MemRead]>:$target);
+    let results = (outs Res<Nova_TensorType, "a new tensor", [MemAlloc]>:$result);
+    let assemblyFormat = "$grad `,` $pred `,` $target attr-dict `:` qualified(type($result))";
+}
+
 // nova.print %t : !nova.tensor<f64>   (Nova's print and tensor_print: writes, so not Pure)
 def Nova_PrintOp : Nova_Op<"print"> {
     let summary = "print a value";
@@ -253,6 +310,14 @@ def Nova_PrintOp : Nova_Op<"print"> {
     }];
     let arguments = (ins AnyType:$value, UnitAttr:$continues);
     let assemblyFormat = "$value attr-dict `:` type($value)";
+}
+
+// nova.print_text "PASS" : a string literal of print, as written (Nova has no escapes), then a newline (with
+// continues, a space, as nova.print's)
+def Nova_PrintTextOp : Nova_Op<"print_text"> {
+    let summary = "print a string literal";
+    let arguments = (ins StrAttr:$text, UnitAttr:$continues);
+    let assemblyFormat = "$text attr-dict";
 }
 
 def Nova_NewlineOp : Nova_Op<"newline"> {

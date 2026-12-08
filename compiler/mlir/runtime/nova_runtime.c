@@ -9,6 +9,7 @@
 // so subscripts and sizes come as a count and up to NOVA_MAX_RANK i64 values (unused ones 0): one entry point per
 // op, with no arrays to build in the caller. A function that can fail takes the Nova line number first, for the
 // error message. --nova-free-tensors adds the nova_retain and nova_release calls that free tensors.
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,6 +46,10 @@ void nova_print_f32_sp(float x) { printf("%f ", x); }
 void nova_print_f64_sp(double x) { printf("%lf ", x); }
 
 void nova_print_newline(void) { printf("\n"); }
+
+// A string literal of print: its text, then a newline, or a space before print's next value
+void nova_print_text(const char* s) { printf("%s\n", s); }
+void nova_print_text_sp(const char* s) { printf("%s ", s); }
 
 // ─── Errors ─────────────────────────────────────────────────────────────────
 
@@ -617,6 +622,111 @@ NovaTensor* nova_transpose(int32_t line, const NovaTensor* a)
         for (int64_t j = 0; j < a->cols; j++) c->data[j * a->rows + i] = a->data[i * a->cols + j];
     }
     return c;
+}
+
+// ─── Activations, sums and losses ───────────────────────────────────────────
+
+// relu, sigmoid and tanh_t, element by element, with the interpreter's formulas (so the same numbers): relu(x) is
+// max(0, x), which is 0 for -0.0 and NaN too
+NovaTensor* nova_relu(int32_t line, const NovaTensor* a)
+{
+    NovaTensor* c = allocate_like(line, a);
+    for (int64_t i = 0; i < a->size; i++) c->data[i] = a->data[i] > 0.0 ? a->data[i] : 0.0;
+    return c;
+}
+
+NovaTensor* nova_sigmoid(int32_t line, const NovaTensor* a)
+{
+    NovaTensor* c = allocate_like(line, a);
+    for (int64_t i = 0; i < a->size; i++) c->data[i] = 1.0 / (1.0 + exp(-a->data[i]));
+    return c;
+}
+
+NovaTensor* nova_tanh(int32_t line, const NovaTensor* a)
+{
+    NovaTensor* c = allocate_like(line, a);
+    for (int64_t i = 0; i < a->size; i++) c->data[i] = tanh(a->data[i]);
+    return c;
+}
+
+// Their gradients, given the result's gradient g. relu's needs its input x; sigmoid's and tanh's need their output y,
+// as the interpreter reuses it: g * y * (1 - y) and g * (1 - y^2).
+NovaTensor* nova_relu_grad(int32_t line, const NovaTensor* g, const NovaTensor* x)
+{
+    NovaTensor* d = allocate_like(line, x);
+    for (int64_t i = 0; i < x->size; i++) d->data[i] = x->data[i] > 0.0 ? g->data[i] : 0.0;
+    return d;
+}
+
+NovaTensor* nova_sigmoid_grad(int32_t line, const NovaTensor* g, const NovaTensor* y)
+{
+    NovaTensor* d = allocate_like(line, y);
+    for (int64_t i = 0; i < y->size; i++) d->data[i] = g->data[i] * y->data[i] * (1.0 - y->data[i]);
+    return d;
+}
+
+NovaTensor* nova_tanh_grad(int32_t line, const NovaTensor* g, const NovaTensor* y)
+{
+    NovaTensor* d = allocate_like(line, y);
+    for (int64_t i = 0; i < y->size; i++) d->data[i] = g->data[i] * (1.0 - y->data[i] * y->data[i]);
+    return d;
+}
+
+// tensor_sum_rows(a): the 1 x cols row of a's column sums (a's rows are all its dimensions but the last), each summed
+// from the first row down, as the interpreter sums
+NovaTensor* nova_sum_rows(int32_t line, const NovaTensor* a)
+{
+    int64_t shape[2] = {1, a->cols};
+    NovaTensor* c = allocate(line, 2, shape);
+    for (int64_t j = 0; j < a->cols; j++)
+    {
+        double s = 0.0;
+        for (int64_t i = 0; i < a->rows; i++) s += a->data[i * a->cols + j];
+        c->data[j] = s;
+    }
+    return c;
+}
+
+// Its gradient: the row g copied into every row of a tensor of like's shape (what sum_to undoes for a bias row)
+NovaTensor* nova_broadcast_rows(int32_t line, const NovaTensor* g, const NovaTensor* like)
+{
+    NovaTensor* d = allocate_like(line, like);
+    size_t row = (size_t)like->cols * sizeof(double);
+    for (int64_t i = 0; i < like->rows; i++) memcpy(d->data + i * like->cols, g->data, row);
+    return d;
+}
+
+// mse_loss(pred, target): the mean of the squared differences, as a 1 x 1 tensor (so backward can start from it). The
+// two must have as many elements: the interpreter reads past the end of a smaller target, which is never right.
+NovaTensor* nova_mse_loss(int32_t line, const NovaTensor* p, const NovaTensor* t)
+{
+    if (p->size != t->size)
+    {
+        char message[160];
+        snprintf(message, sizeof message, "mse_loss needs tensors of the same size (got %lld and %lld elements)",
+                 (long long)p->size, (long long)t->size);
+        nova_error(line, "R0003", message);
+    }
+    double sum = 0.0;
+    for (int64_t i = 0; i < p->size; i++)
+    {
+        double d = p->data[i] - t->data[i];
+        sum += d * d;
+    }
+    int64_t shape[2] = {1, 1};
+    NovaTensor* c = allocate(line, 2, shape);
+    c->data[0] = sum / (double)p->size;
+    return c;
+}
+
+// Its gradient for pred, given the loss's gradient g (1 x 1): 2 / size * g times each difference. As in the
+// interpreter, the target gets none: it is what pred is fitted to.
+NovaTensor* nova_mse_loss_grad(int32_t line, const NovaTensor* g, const NovaTensor* p, const NovaTensor* t)
+{
+    NovaTensor* d = allocate_like(line, p);
+    double scale = 2.0 / (double)p->size * g->data[0];
+    for (int64_t i = 0; i < p->size; i++) d->data[i] = scale * (p->data[i] - t->data[i]);
+    return d;
 }
 
 // ─── Printing ───────────────────────────────────────────────────────────────

@@ -33,6 +33,21 @@ func.func @gradients(%n: index, %k: index) {
     return
 }
 
+// An activation keeps its operand's shape; a sum of rows is 1 x cols, and a loss 1 x 1
+// CHECK-LABEL: nova-memory @activations: 4 tensors allocated
+func.func @activations(%n: index, %k: index) {
+    // CHECK-NEXT: line [[@LINE+1]]: nova.zeros: 8*%arg0*%arg1 bytes
+    %a = nova.zeros %n, %k : !nova.tensor<f64>
+    // CHECK-NEXT: line [[@LINE+1]]: nova.sigmoid: 8*%arg0*%arg1 bytes
+    %s = nova.sigmoid %a : !nova.tensor<f64>
+    // CHECK-NEXT: line [[@LINE+1]]: nova.sum_rows: 8*%arg1 bytes
+    %r = nova.sum_rows %s : !nova.tensor<f64>
+    // CHECK-NEXT: line [[@LINE+1]]: nova.mse_loss: 8 bytes
+    %l = nova.mse_loss %r, %r : !nova.tensor<f64>
+    nova.print %l : !nova.tensor<f64>
+    return
+}
+
 // CHECK-NOT: nova-memory @reads
 func.func @reads(%t: !nova.tensor<f64>, %i: index, %x: f64) -> f64 {
     nova.set %x, %t[%i] : !nova.tensor<f64>

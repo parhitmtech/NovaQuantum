@@ -48,6 +48,7 @@
 
 #include "check.h"  // the front end: the parse tree and the check pass's result
 #include "diagnostics.h"
+#include "interner.h"  // names: a string literal's text
 #include "lexer.h"  // token kinds
 
 #include "Nova/NovaOps.h"
@@ -1057,23 +1058,34 @@ llvm::SmallVector<mlir::Value> Lowerer::quantum(uint32_t n, llvm::StringRef gate
 }
 
 // The built-ins the nova dialect has ops for: print and tensor_print, zeros and ones (tensor_zeros, tensor_ones),
-// matmul, tensor_T, tensor_add, _sub, _mul, _div and _scale, tensor_get and tensor_set, and autograd's requires_grad,
-// backward, tensor_grad, zero_grad and grad_step. The check pass has checked their arguments' number and types; the
-// rest of the built-ins come with their ops.
+// matmul, tensor_T, relu, sigmoid, tanh_t, tensor_sum_rows, mse_loss, tensor_add, _sub, _mul, _div and _scale,
+// tensor_get and tensor_set, and autograd's requires_grad, backward, tensor_grad, zero_grad and grad_step. The check
+// pass has checked their arguments' number and types; the rest of the built-ins come with their ops.
 llvm::SmallVector<mlir::Value> Lowerer::builtin(uint32_t n, llvm::StringRef name, const std::vector<uint32_t>& args)
 {
-    llvm::SmallVector<mlir::Value> vals;
-    for (uint32_t a : args) vals.push_back(expr(a));
-    if (!ok()) return {};
     if (name == "print" || name == "tensor_print")
     {
         // print(a, b, ...), as Python's: a nova.print per value, each but the last followed by a space (continues);
-        // print() prints an empty line
-        if (vals.empty()) builder.create<nova::NewlineOp>(loc(n));
-        for (size_t k = 0; k < vals.size(); k++)
-            builder.create<nova::PrintOp>(loc(n), vals[k], /*continues=*/k + 1 < vals.size());
+        // a string literal is nova.print_text, its text as written (Nova has no escapes); print() prints an empty line
+        if (args.empty()) builder.create<nova::NewlineOp>(loc(n));
+        for (size_t k = 0; k < args.size(); k++)
+        {
+            bool continues = k + 1 < args.size();
+            if (tree.kind(args[k]) == NodeKind::StringLiteral)
+            {
+                std::string text(names.text(tree.token(args[k]).symbol));
+                builder.create<nova::PrintTextOp>(loc(n), builder.getStringAttr(text), continues);
+                continue;
+            }
+            mlir::Value v = expr(args[k]);
+            if (!ok()) return {};
+            builder.create<nova::PrintOp>(loc(n), v, continues);
+        }
         return {};  // print gives nothing
     }
+    llvm::SmallVector<mlir::Value> vals;
+    for (uint32_t a : args) vals.push_back(expr(a));
+    if (!ok()) return {};
     bool zeros = name == "zeros" || name == "tensor_zeros";
     if (zeros || name == "ones" || name == "tensor_ones")  // zeros(rows, cols), or one size per dimension
     {
@@ -1086,6 +1098,12 @@ llvm::SmallVector<mlir::Value> Lowerer::builtin(uint32_t n, llvm::StringRef name
     }
     if (name == "matmul") return {builder.create<nova::MatmulOp>(loc(n), vals[0].getType(), vals[0], vals[1])};
     if (name == "tensor_T") return {builder.create<nova::TransposeOp>(loc(n), vals[0].getType(), vals[0])};
+    mlir::Type type = vals.empty() ? mlir::Type() : vals[0].getType();
+    if (name == "relu") return {builder.create<nova::ReluOp>(loc(n), type, vals[0])};
+    if (name == "sigmoid") return {builder.create<nova::SigmoidOp>(loc(n), type, vals[0])};
+    if (name == "tanh_t") return {builder.create<nova::TanhOp>(loc(n), type, vals[0])};
+    if (name == "tensor_sum_rows") return {builder.create<nova::SumRowsOp>(loc(n), type, vals[0])};
+    if (name == "mse_loss") return {builder.create<nova::MseLossOp>(loc(n), type, vals[0], vals[1])};
     if (name == "tensor_add" || name == "tensor_sub" || name == "tensor_mul" || name == "tensor_div" ||
         name == "tensor_scale")  // the operators' ops: tensor_add(a, b) is a + b, tensor_scale(t, k) is t * k
     {
