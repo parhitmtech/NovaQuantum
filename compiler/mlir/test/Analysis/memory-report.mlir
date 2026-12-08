@@ -15,6 +15,39 @@ func.func @product(%n: index) {
     return
 }
 
+// A transpose swaps its two dimensions; a matmul's gradients take the shapes of the operands they are for
+// CHECK-LABEL: nova-memory @gradients: 5 tensors allocated
+func.func @gradients(%n: index, %k: index) {
+    // CHECK-NEXT: line [[@LINE+1]]: nova.zeros: 8*%arg0*%arg1 bytes
+    %a = nova.zeros %n, %k : !nova.tensor<f64>
+    // CHECK-NEXT: line [[@LINE+1]]: nova.transpose: 8*%arg0*%arg1 bytes
+    %t = nova.transpose %a : !nova.tensor<f64>
+    // CHECK-NEXT: line [[@LINE+1]]: nova.matmul: 8*%arg0^2 bytes
+    %c = nova.matmul %a, %t : !nova.tensor<f64>
+    // CHECK-NEXT: line [[@LINE+1]]: nova.matmul_grad_lhs: 8*%arg0*%arg1 bytes
+    %ga = nova.matmul_grad_lhs %c, %a, %t : !nova.tensor<f64>
+    // CHECK-NEXT: line [[@LINE+1]]: nova.matmul_grad_rhs: 8*%arg0*%arg1 bytes
+    %gt = nova.matmul_grad_rhs %c, %a, %t : !nova.tensor<f64>
+    nova.print %ga : !nova.tensor<f64>
+    nova.print %gt : !nova.tensor<f64>
+    return
+}
+
+// An activation keeps its operand's shape; a sum of rows is 1 x cols, and a loss 1 x 1
+// CHECK-LABEL: nova-memory @activations: 4 tensors allocated
+func.func @activations(%n: index, %k: index) {
+    // CHECK-NEXT: line [[@LINE+1]]: nova.zeros: 8*%arg0*%arg1 bytes
+    %a = nova.zeros %n, %k : !nova.tensor<f64>
+    // CHECK-NEXT: line [[@LINE+1]]: nova.sigmoid: 8*%arg0*%arg1 bytes
+    %s = nova.sigmoid %a : !nova.tensor<f64>
+    // CHECK-NEXT: line [[@LINE+1]]: nova.sum_rows: 8*%arg1 bytes
+    %r = nova.sum_rows %s : !nova.tensor<f64>
+    // CHECK-NEXT: line [[@LINE+1]]: nova.mse_loss: 8 bytes
+    %l = nova.mse_loss %r, %r : !nova.tensor<f64>
+    nova.print %l : !nova.tensor<f64>
+    return
+}
+
 // CHECK-NOT: nova-memory @reads
 func.func @reads(%t: !nova.tensor<f64>, %i: index, %x: f64) -> f64 {
     nova.set %x, %t[%i] : !nova.tensor<f64>

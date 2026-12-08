@@ -271,11 +271,33 @@ namespace
                     }
                     return dims;
                 }
-                if (isa<nova::ScaleOp, nova::AddScalarOp, nova::GradOp, nova::OnesLikeOp>(op))
+                if (isa<nova::ScaleOp, nova::AddScalarOp, nova::GradOp, nova::OnesLikeOp, nova::ReluOp, nova::SigmoidOp,
+                        nova::TanhOp>(op))
                 {
                     return shapes[op->getOperand(0)];  // the tensor's shape
                 }
                 if (isa<nova::SumToOp>(op)) return shapes[op->getOperand(1)];  // the shape it is summed to
+                if (isa<nova::ReluGradOp, nova::SigmoidGradOp, nova::TanhGradOp, nova::BroadcastRowsOp,
+                        nova::MseLossGradOp>(op))
+                {
+                    return shapes[op->getOperand(1)];  // the shape of what the gradient is for
+                }
+                if (isa<nova::MseLossOp>(op)) return Dims{SizeExpr::constant(1), SizeExpr::constant(1)};
+                if (isa<nova::SumRowsOp>(op))  // 1 x the last dimension
+                {
+                    Shape a = shapes[op->getOperand(0)];
+                    if (!a || a->empty()) return std::nullopt;
+                    return Dims{SizeExpr::constant(1), a->back()};
+                }
+                if (isa<nova::MatmulGradLhsOp>(op)) return shapes[op->getOperand(1)];  // the left operand's shape
+                if (isa<nova::MatmulGradRhsOp>(op)) return shapes[op->getOperand(2)];  // the right operand's
+                if (isa<nova::TransposeOp>(op))  // (r, c) is (c, r); a row of n, (n), is an n x 1 column
+                {
+                    Shape a = shapes[op->getOperand(0)];
+                    if (!a || a->empty() || a->size() > 2) return std::nullopt;
+                    if (a->size() == 1) return Dims{a->front(), SizeExpr::constant(1)};
+                    return Dims{(*a)[1], (*a)[0]};
+                }
                 if (!isa<nova::MatmulOp, nova::AddOp, nova::SubOp, nova::MulOp, nova::DivOp>(op)) return std::nullopt;
                 Shape a = shapes[op->getOperand(0)], b = shapes[op->getOperand(1)];
                 if (!a || !b) return std::nullopt;

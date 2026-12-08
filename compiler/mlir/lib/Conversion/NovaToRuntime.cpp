@@ -131,6 +131,28 @@ struct PrintLowering : mlir::OpConversionPattern<nova::PrintOp>
     }
 };
 
+// nova.print_text "s" is func.call @nova_print_text(@nova_text_k), the text a constant C string, its own global
+// (nova_print_text_sp with continues)
+struct PrintTextLowering : mlir::OpConversionPattern<nova::PrintTextOp>
+{
+    using OpConversionPattern::OpConversionPattern;
+
+    mlir::LogicalResult matchAndRewrite(nova::PrintTextOp op, OpAdaptor,
+                                        mlir::ConversionPatternRewriter& rewriter) const override
+    {
+        auto module = op->getParentOfType<mlir::ModuleOp>();
+        std::string name;
+        for (int k = 0; name.empty() || module.lookupSymbol(name); k++) name = "nova_text_" + std::to_string(k);
+        std::string text = op.getText().str();
+        text.push_back('\0');
+        mlir::Value s =
+            mlir::LLVM::createGlobalString(op.getLoc(), rewriter, name, text, mlir::LLVM::Linkage::Internal);
+        call_runtime(rewriter, op, op.getContinues() ? "nova_print_text_sp" : "nova_print_text", {}, s);
+        rewriter.eraseOp(op);
+        return mlir::success();
+    }
+};
+
 // nova.newline (print()) is func.call @nova_print_newline()
 struct NewlineLowering : mlir::OpConversionPattern<nova::NewlineOp>
 {
@@ -579,12 +601,25 @@ struct ConvertNovaToRuntime : mlir::PassWrapper<ConvertNovaToRuntime, mlir::Oper
 
         mlir::RewritePatternSet patterns(context);
         patterns.add<PrintLowering, NewlineLowering, GetLowering, SetLowering, PoisonLowering, CheckDivisorLowering,
-                     SelectLowering>(converter, context);
+                     SelectLowering, PrintTextLowering>(converter, context);
         patterns.add<RequiresGradLowering>(converter, context);
         patterns.add<CallLowering<nova::AccumulateGradOp>>(converter, context, "nova_accumulate_grad", true);
         patterns.add<CallLowering<nova::GradOp>>(converter, context, "nova_grad", true);
         patterns.add<CallLowering<nova::OnesLikeOp>>(converter, context, "nova_ones_like", true);
         patterns.add<CallLowering<nova::SumToOp>>(converter, context, "nova_sum_to", true);
+        patterns.add<CallLowering<nova::MatmulGradLhsOp>>(converter, context, "nova_matmul_grad_lhs", true);
+        patterns.add<CallLowering<nova::MatmulGradRhsOp>>(converter, context, "nova_matmul_grad_rhs", true);
+        patterns.add<CallLowering<nova::TransposeOp>>(converter, context, "nova_transpose", true);
+        patterns.add<CallLowering<nova::ReluOp>>(converter, context, "nova_relu", true);
+        patterns.add<CallLowering<nova::SigmoidOp>>(converter, context, "nova_sigmoid", true);
+        patterns.add<CallLowering<nova::TanhOp>>(converter, context, "nova_tanh", true);
+        patterns.add<CallLowering<nova::SumRowsOp>>(converter, context, "nova_sum_rows", true);
+        patterns.add<CallLowering<nova::MseLossOp>>(converter, context, "nova_mse_loss", true);
+        patterns.add<CallLowering<nova::ReluGradOp>>(converter, context, "nova_relu_grad", true);
+        patterns.add<CallLowering<nova::SigmoidGradOp>>(converter, context, "nova_sigmoid_grad", true);
+        patterns.add<CallLowering<nova::TanhGradOp>>(converter, context, "nova_tanh_grad", true);
+        patterns.add<CallLowering<nova::BroadcastRowsOp>>(converter, context, "nova_broadcast_rows", true);
+        patterns.add<CallLowering<nova::MseLossGradOp>>(converter, context, "nova_mse_loss_grad", true);
         patterns.add<CallLowering<nova::ZeroGradOp>>(converter, context, "nova_zero_grad", false);
         patterns.add<CallLowering<nova::GradStepOp>>(converter, context, "nova_grad_step", false);
         patterns.add<CountLowering<nova::RetainOp>>(converter, context, "nova_retain");

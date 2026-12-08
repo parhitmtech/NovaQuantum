@@ -9,6 +9,7 @@
 // so subscripts and sizes come as a count and up to NOVA_MAX_RANK i64 values (unused ones 0): one entry point per
 // op, with no arrays to build in the caller. A function that can fail takes the Nova line number first, for the
 // error message. --nova-free-tensors adds the nova_retain and nova_release calls that free tensors.
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,6 +46,10 @@ void nova_print_f32_sp(float x) { printf("%f ", x); }
 void nova_print_f64_sp(double x) { printf("%lf ", x); }
 
 void nova_print_newline(void) { printf("\n"); }
+
+// A string literal of print: its text, then a newline, or a space before print's next value
+void nova_print_text(const char* s) { printf("%s\n", s); }
+void nova_print_text_sp(const char* s) { printf("%s ", s); }
 
 // ─── Errors ─────────────────────────────────────────────────────────────────
 
@@ -430,15 +435,22 @@ NovaTensor* nova_sum_to(int32_t line, const NovaTensor* g, const NovaTensor* lik
 
 // The interpreter's matmul_plan: a right side of rank 1 or 2 is one (k x m) matrix every row of the left side
 // meets, (..., n, k) @ (k, m); a right side of rank 3 or more is a batched matmul, (b..., n, k) @ (b..., k, m), the
-// batch dimensions broadcast as NumPy's do. The products are summed in the same order (i, then t, then j).
-NovaTensor* nova_matmul(int32_t line, NovaTensor* a, NovaTensor* b)
+// batch dimensions broadcast as NumPy's do. The product and its two gradients share it, so they agree on which of a's
+// and b's matrices each product q takes.
+typedef struct MatmulPlan 
+{
+    int64_t n, k, m, batches;
+    int32_t batch;                                                          // batch dimensions, 0 for one product
+    int64_t aDims[NOVA_MAX_RANK], bDims[NOVA_MAX_RANK], out[NOVA_MAX_RANK]; // lined up from the right
+    int32_t rank;                                                           // the product's shape
+    int64_t shape[NOVA_MAX_RANK];       
+} MatmulPlan;
+
+static void plan_matmul(int32_t line, const NovaTensor* a, const NovaTensor* b, MatmulPlan* p)
 {
     char message[160];
-    int64_t n, k, m, batches = 1;
-    int64_t shape[NOVA_MAX_RANK];
-    int32_t rank;
-    int64_t aDims[NOVA_MAX_RANK], bDims[NOVA_MAX_RANK], out[NOVA_MAX_RANK];
-    int32_t batch = 0;
+    p->batches = 1;
+    p->batch = 0;
     if (b->rank <= 2)
     {
         if (a->cols != b->rows)
@@ -447,80 +459,274 @@ NovaTensor* nova_matmul(int32_t line, NovaTensor* a, NovaTensor* b)
                      (long long)b->rows);
             nova_error(line, "R0003", message);
         }
-        n = a->rows;
-        k = a->cols;
-        m = b->cols;
+        p->n = a->rows;
+        p->k = a->cols;
+        p->m = b->cols;
         if (a->rank > 2)
         {
-            rank = a->rank;
-            memcpy(shape, a->shape, sizeof shape);
+            p->rank = a->rank;
+            memcpy(p->shape, a->shape, sizeof p->shape);
         }
         else
         {
-            rank = 2;
-            shape[0] = a->rows;
+            p->rank = 2;
+            p->shape[0] = a->rows;
         }
-        shape[rank - 1] = b->cols;
+        p->shape[p->rank - 1] = b->cols;
+        return;
     }
-    else
+    if (a->rank < 2) nova_error(line, "R0003", "matmul: a batched matmul needs a left side of rank 2 or more (got rank 1)");
+    int32_t aBatch = a->rank - 2, bBatch = b->rank - 2;
+    p->batch = aBatch > bBatch ? aBatch : bBatch;
+    for (int32_t d = 0; d < p->batch; d++) p->aDims[d] = p->bDims[d] = 1;
+    for (int32_t d = 0; d < aBatch; d++) p->aDims[p->batch - aBatch + d] = a->shape[d];
+    for (int32_t d = 0; d < bBatch; d++) p->bDims[p->batch - bBatch + d] = b->shape[d];
+    for (int32_t d = 0; d < p->batch; d++)
     {
-        if (a->rank < 2) nova_error(line, "R0003", "matmul: a batched matmul needs a left side of rank 2 or more (got rank 1)");
-        int32_t aBatch = a->rank - 2, bBatch = b->rank - 2;
-        batch = aBatch > bBatch ? aBatch : bBatch;
-        for (int32_t d = 0; d < batch; d++) aDims[d] = bDims[d] = 1;  // lined up from the right
-        for (int32_t d = 0; d < aBatch; d++) aDims[batch - aBatch + d] = a->shape[d];
-        for (int32_t d = 0; d < bBatch; d++) bDims[batch - bBatch + d] = b->shape[d];
-        for (int32_t d = 0; d < batch; d++)
+        if (p->aDims[d] != p->bDims[d] && p->aDims[d] != 1 && p->bDims[d] != 1)
         {
-            if (aDims[d] != bDims[d] && aDims[d] != 1 && bDims[d] != 1)
-            {
-                snprintf(message, sizeof message, "matmul: batch dimension %d differs (%lld vs %lld)", d,
-                         (long long)aDims[d], (long long)bDims[d]);
-                nova_error(line, "R0003", message);
-            }
-            out[d] = aDims[d] > bDims[d] ? aDims[d] : bDims[d];
-            batches *= out[d];
-        }
-        int64_t inner = b->shape[b->rank - 2];
-        if (a->cols != inner)
-        {
-            snprintf(message, sizeof message, "matmul: inner dimensions differ (%lld vs %lld)", (long long)a->cols,
-                     (long long)inner);
+            snprintf(message, sizeof message, "matmul: batch dimension %d differs (%lld vs %lld)", d,
+                     (long long)p->aDims[d], (long long)p->bDims[d]);
             nova_error(line, "R0003", message);
         }
-        n = a->shape[a->rank - 2];
-        k = a->cols;
-        m = b->cols;
-        rank = batch + 2;
-        for (int32_t d = 0; d < batch; d++) shape[d] = out[d];
-        shape[batch] = n;
-        shape[batch + 1] = m;
+        p->out[d] = p->aDims[d] > p->bDims[d] ? p->aDims[d] : p->bDims[d];
+        p->batches *= p->out[d];
     }
-    NovaTensor* c = allocate(line, rank, shape);
-    for (int64_t p = 0; p < batches; p++)
+    int64_t inner = b->shape[b->rank - 2];
+    if (a->cols != inner)
     {
-        int64_t ai = 0, bi = 0;
-        if (batch > 0)  // which of a's and b's matrices product p uses; a stretched dimension stays at 0
-        {
-            int64_t rest = p, aStride = 1, bStride = 1;
-            for (int32_t d = batch - 1; d >= 0; d--)
-            {
-                int64_t idx = rest % out[d];
-                rest /= out[d];
-                if (aDims[d] > 1) ai += idx * aStride;
-                if (bDims[d] > 1) bi += idx * bStride;
-                aStride *= aDims[d];
-                bStride *= bDims[d];
-            }
-        }
+        snprintf(message, sizeof message, "matmul: inner dimensions differ (%lld vs %lld)", (long long)a->cols,
+                 (long long)inner);
+        nova_error(line, "R0003", message);
+    }
+    p->n = a->shape[a->rank - 2];
+    p->k = a->cols;
+    p->m = b->cols;
+    p->rank = p->batch + 2;
+    for (int32_t d = 0; d < p->batch; d++) p->shape[d] = p->out[d];
+    p->shape[p->batch] = p->n;
+    p->shape[p->batch + 1] = p->m;
+}
+
+// Which of a's and b's matrices product q takes: q counts through the batch, the last dimension fastest, and a 
+// stretched dimension (size 1) stays at 0
+static void plan_matrices(const MatmulPlan* p, int64_t q, int64_t* ai, int64_t* bi)
+{
+    *ai = *bi = 0;
+    int64_t rest = q, aStride = 1, bStride = 1;
+    for (int32_t d = p->batch - 1; d >= 0; d--)
+    {
+        int64_t idx = rest % p->out[d];
+        rest /= p->out[d];
+        if (p->aDims[d] > 1) *ai += idx * aStride;
+        if (p->bDims[d] > 1) *bi += idx * bStride;
+        aStride *= p->aDims[d];
+        bStride *= p->bDims[d];
+    }
+}
+
+// The products are summed in the interpreter's order (i, then t, then j), so the numbers are the same
+NovaTensor* nova_matmul(int32_t line, NovaTensor* a, NovaTensor* b)
+{
+    MatmulPlan p;
+    plan_matmul(line, a, b, &p);
+    NovaTensor* c = allocate(line, p.rank, p.shape);
+    int64_t n = p.n, k = p.k, m = p.m;
+    for (int64_t q = 0; q < p.batches; q++)
+    {
+        int64_t ai, bi;
+        plan_matrices(&p, q, &ai, &bi);
         const double* A = a->data + ai * n * k;
         const double* B = b->data + bi * k * m;
-        double* C = c->data + p * n * m;
+        double* C = c->data + q * n * m;
         for (int64_t i = 0; i < n; i++)
+        {
             for (int64_t t = 0; t < k; t++)
+            {
                 for (int64_t j = 0; j < m; j++) C[i * m + j] += A[i * k + t] * B[t * m + j];
+            }
+        }
     }
     return c;
+}
+
+// The gradients of c = a @ b, given c's gradient g, as the interpreter's ag_matmul works them out: a's is g @ b^T and 
+// b's is a^T @ g, product by product, into the matrix each product took. So a matrix broadcast over the batch gets the 
+// sum of its products' gradients, added in the interpreter's order, and no batch-sized temporary is made (written as
+// matmul, transpose and a sum over the batch, one would be).
+NovaTensor* nova_matmul_grad_lhs(int32_t line, const NovaTensor* g, const NovaTensor* a, const NovaTensor* b)
+{
+    MatmulPlan p;
+    plan_matmul(line, a, b, &p);
+    NovaTensor* d = allocate_like(line, a);
+    int64_t n = p.n, k = p.k, m = p.m;
+    for (int64_t q = 0; q < p.batches; q++)
+    {
+        int64_t ai, bi;
+        plan_matrices(&p, q, &ai, &bi);
+        const double* G = g->data + q * n * m;
+        const double* B = b->data + bi * k * m;
+        double* D = d->data + ai * n * k;
+        for (int64_t i = 0; i < n; i++)
+        {
+            for (int64_t j = 0; j < m; j++)
+            {
+                for (int64_t t = 0; t < k; t++) D[i * k + t] += G[i * m + j] * B[t * m + j];
+            }
+        }
+    }
+    return d;
+}
+
+NovaTensor* nova_matmul_grad_rhs(int32_t line, const NovaTensor* g, const NovaTensor* a, const NovaTensor* b)
+{
+    MatmulPlan p;
+    plan_matmul(line, a, b, &p);
+    NovaTensor* d = allocate_like(line, b);
+    int64_t n = p.n, k = p.k, m = p.m;
+    for (int64_t q = 0; q < p.batches; q++)
+    {
+        int64_t ai, bi;
+        plan_matrices(&p, q, &ai, &bi);
+        const double* G = g->data + q * n * m;
+        const double* A = a->data + ai * n * k;
+        double* D = d->data + bi * k * m;
+        for (int64_t t = 0; t < k; t++)
+        {
+            for (int64_t i = 0; i < n; i++)
+            {
+                for (int64_t j = 0; j < m; j++) D[t * m + j] += A[i * k + t] * G[i * m + j];
+            }
+        }
+    }
+    return d;
+}
+
+// ─── Transpose ──────────────────────────────────────────────────────────────
+
+// Nova's t.T and tensor_T(t): rows and columns swapped. As the interpreter's, only for a tensor of rank 1 or 2: a row
+// of n elements becomes an nx1 column.
+NovaTensor* nova_transpose(int32_t line, const NovaTensor* a)
+{
+    if (a->rank > 2)
+    {
+        char message[160];
+        snprintf(message, sizeof message,
+                 "tensor_T supports 1-D and 2-D tensors only (got rank %d); use tensor_reshape first", a->rank);
+        nova_error(line, "R0003", message);
+    }
+    int64_t shape[2] = {a->cols, a->rows};
+    NovaTensor* c = allocate(line, 2, shape);
+    for (int64_t i = 0; i < a->rows; i++)
+    {
+        for (int64_t j = 0; j < a->cols; j++) c->data[j * a->rows + i] = a->data[i * a->cols + j];
+    }
+    return c;
+}
+
+// ─── Activations, sums and losses ───────────────────────────────────────────
+
+// relu, sigmoid and tanh_t, element by element, with the interpreter's formulas (so the same numbers): relu(x) is
+// max(0, x), which is 0 for -0.0 and NaN too
+NovaTensor* nova_relu(int32_t line, const NovaTensor* a)
+{
+    NovaTensor* c = allocate_like(line, a);
+    for (int64_t i = 0; i < a->size; i++) c->data[i] = a->data[i] > 0.0 ? a->data[i] : 0.0;
+    return c;
+}
+
+NovaTensor* nova_sigmoid(int32_t line, const NovaTensor* a)
+{
+    NovaTensor* c = allocate_like(line, a);
+    for (int64_t i = 0; i < a->size; i++) c->data[i] = 1.0 / (1.0 + exp(-a->data[i]));
+    return c;
+}
+
+NovaTensor* nova_tanh(int32_t line, const NovaTensor* a)
+{
+    NovaTensor* c = allocate_like(line, a);
+    for (int64_t i = 0; i < a->size; i++) c->data[i] = tanh(a->data[i]);
+    return c;
+}
+
+// Their gradients, given the result's gradient g. relu's needs its input x; sigmoid's and tanh's need their output y,
+// as the interpreter reuses it: g * y * (1 - y) and g * (1 - y^2).
+NovaTensor* nova_relu_grad(int32_t line, const NovaTensor* g, const NovaTensor* x)
+{
+    NovaTensor* d = allocate_like(line, x);
+    for (int64_t i = 0; i < x->size; i++) d->data[i] = x->data[i] > 0.0 ? g->data[i] : 0.0;
+    return d;
+}
+
+NovaTensor* nova_sigmoid_grad(int32_t line, const NovaTensor* g, const NovaTensor* y)
+{
+    NovaTensor* d = allocate_like(line, y);
+    for (int64_t i = 0; i < y->size; i++) d->data[i] = g->data[i] * y->data[i] * (1.0 - y->data[i]);
+    return d;
+}
+
+NovaTensor* nova_tanh_grad(int32_t line, const NovaTensor* g, const NovaTensor* y)
+{
+    NovaTensor* d = allocate_like(line, y);
+    for (int64_t i = 0; i < y->size; i++) d->data[i] = g->data[i] * (1.0 - y->data[i] * y->data[i]);
+    return d;
+}
+
+// tensor_sum_rows(a): the 1 x cols row of a's column sums (a's rows are all its dimensions but the last), each summed
+// from the first row down, as the interpreter sums
+NovaTensor* nova_sum_rows(int32_t line, const NovaTensor* a)
+{
+    int64_t shape[2] = {1, a->cols};
+    NovaTensor* c = allocate(line, 2, shape);
+    for (int64_t j = 0; j < a->cols; j++)
+    {
+        double s = 0.0;
+        for (int64_t i = 0; i < a->rows; i++) s += a->data[i * a->cols + j];
+        c->data[j] = s;
+    }
+    return c;
+}
+
+// Its gradient: the row g copied into every row of a tensor of like's shape (what sum_to undoes for a bias row)
+NovaTensor* nova_broadcast_rows(int32_t line, const NovaTensor* g, const NovaTensor* like)
+{
+    NovaTensor* d = allocate_like(line, like);
+    size_t row = (size_t)like->cols * sizeof(double);
+    for (int64_t i = 0; i < like->rows; i++) memcpy(d->data + i * like->cols, g->data, row);
+    return d;
+}
+
+// mse_loss(pred, target): the mean of the squared differences, as a 1 x 1 tensor (so backward can start from it). The
+// two must have as many elements: the interpreter reads past the end of a smaller target, which is never right.
+NovaTensor* nova_mse_loss(int32_t line, const NovaTensor* p, const NovaTensor* t)
+{
+    if (p->size != t->size)
+    {
+        char message[160];
+        snprintf(message, sizeof message, "mse_loss needs tensors of the same size (got %lld and %lld elements)",
+                 (long long)p->size, (long long)t->size);
+        nova_error(line, "R0003", message);
+    }
+    double sum = 0.0;
+    for (int64_t i = 0; i < p->size; i++)
+    {
+        double d = p->data[i] - t->data[i];
+        sum += d * d;
+    }
+    int64_t shape[2] = {1, 1};
+    NovaTensor* c = allocate(line, 2, shape);
+    c->data[0] = sum / (double)p->size;
+    return c;
+}
+
+// Its gradient for pred, given the loss's gradient g (1 x 1): 2 / size * g times each difference. As in the
+// interpreter, the target gets none: it is what pred is fitted to.
+NovaTensor* nova_mse_loss_grad(int32_t line, const NovaTensor* g, const NovaTensor* p, const NovaTensor* t)
+{
+    NovaTensor* d = allocate_like(line, p);
+    double scale = 2.0 / (double)p->size * g->data[0];
+    for (int64_t i = 0; i < p->size; i++) d->data[i] = scale * (p->data[i] - t->data[i]);
+    return d;
 }
 
 // ─── Printing ───────────────────────────────────────────────────────────────
