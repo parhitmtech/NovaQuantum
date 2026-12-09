@@ -248,6 +248,25 @@ Tensor built-ins lose the `tensor_` prefix: `zeros`, `ones`, `randn`, `xavier`, 
 `backward`, ... Method forms are also available: `t.sum(0)`, `t.reshape(6, -1)`, `t.grad`.
 `hf.*` and `sol.*` stay as they are.
 
+The vector database, NovaDB (`compiler/third_party/NovaDB`), for retrieval: an index is an `int` handle, and a vector
+or a query is a tensor of `dim` elements.
+
+```
+int db = vdb_hnsw(384, "cosine")       # or vdb_flat(dim, metric): exact; metrics "l2", "ip", "cosine"
+int id = vdb_add(db, embedding)         # its id: the number of vectors before it
+Tensor hits = vdb_search(db, q, 10)     # 10 x 2: each row an id and its distance, nearest first
+Tensor more = vdb_search(db, q, 10, 200)  # ef, HNSW's beam while searching (64 unless given): recall for speed
+vdb_save(db, "docs.nvdb")               # one file, replaced atomically
+int file = vdb_open("docs.nvdb")        # mapped read-only: opened in milliseconds, searched in place
+int again = vdb_load("docs.nvdb")       # read into memory, to add to
+print(vdb_len(db))
+vdb_free(db)
+```
+
+A failure (an unknown metric, a vector of the wrong size, a missing or damaged file, a freed handle) stops the program
+with R0013. NovaDB is built in when the compiler is built with Rust's cargo installed; without it, every `vdb_*` call
+stops with R0013 saying so.
+
 ## 10. Modules
 
 One keyword, `orbit`, for both the standard library and your own files:

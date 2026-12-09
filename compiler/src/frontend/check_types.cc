@@ -1334,6 +1334,7 @@ namespace {
             case TEN_GET:                                   lo = 2; hi = R + 1; break;
             case TEN_SET:                                   lo = 3; hi = R + 2; break;
             case TEN_RESHAPE:                               lo = 2; hi = R + 1; break;
+            case TEN_VDB_SEARCH:                            lo = 3; hi = 4; break;  // ef optional
             default: break;
         }
         if (lo >= 0 && ((int)types.size() < lo || (int)types.size() > hi))

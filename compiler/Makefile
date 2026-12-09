@@ -5,6 +5,8 @@
 ##   make CXX=clang++ CXXFLAGS="-O1 -g -fsanitize=address,undefined"   any compiler/flags
 ## libssh2 is optional: SOL/SSH support is enabled only when pkg-config finds it
 ## (apt-get install libssh2-1-dev).
+## NovaDB (the vdb_* built-ins) is built in from the third_party/NovaDB submodule when cargo is installed
+## (git submodule update --init; NOVADB=0 leaves it out).
 
 CXXFLAGS ?= -O2
 CPPFLAGS += -std=c++17 -Iinclude -pthread $(shell pkg-config --cflags libssh2 2>/dev/null)  # -pthread: the debugger's reader thread
@@ -28,12 +30,30 @@ SRCS := src/driver/main.cc src/driver/repl.cc src/driver/debugger.cc \
         src/regalloc/liveness.cc \
         src/ir/dump.cc \
         src/integrations/sol.cc src/integrations/hf.cc \
-        src/runtime/autograd.cc
+        src/runtime/autograd.cc src/runtime/vdb.cc
 HDRS := $(wildcard include/*.h src/*/*.h)
 
 BUILD  := build
 BIN    := $(BUILD)/nova$(EXE)
 LSP    := $(BUILD)/nova-lsp$(EXE)
+
+# NovaDB, the vector database behind the vdb_* built-ins: the third_party/NovaDB submodule, a Rust crate that cargo
+# builds into a static library. Linked in when the submodule is checked out and cargo is installed (not on Windows yet:
+# its MinGW build would need Rust's GNU target). Otherwise Nova builds without it, and a vdb_* call stops the program
+# with R0013, saying so. NOVADB=0 leaves it out on purpose.
+NOVADB_DIR := third_party/NovaDB
+NOVADB_LIB := $(BUILD)/novadb/release/libnovadb.a
+ifneq ($(NOVADB),0)
+ifneq ($(OS),Windows_NT)
+ifneq ($(wildcard $(NOVADB_DIR)/Cargo.toml),)
+ifneq ($(shell command -v cargo 2>/dev/null),)
+WITH_NOVADB := 1
+CPPFLAGS += -DNOVA_WITH_NOVADB -I$(NOVADB_DIR)/include
+NOVADB_LINK := $(NOVADB_LIB) -ldl -lm
+endif
+endif
+endif
+endif
 
 # The language server: the front end (no interpreter) and lsp/
 LSP_SRCS := lsp/server.cc lsp/analysis.cc lsp/json.cc \
@@ -58,9 +78,12 @@ $(LSP): $(LSP_SRCS) $(HDRS) $(wildcard lsp/*.h)
 	@mkdir -p $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -o $@ $(LSP_SRCS)
 
-$(BIN): $(SRCS) $(HDRS)
+$(BIN): $(SRCS) $(HDRS) $(if $(WITH_NOVADB),$(NOVADB_LIB))
 	@mkdir -p $(BUILD)
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -o $@ $(SRCS) $(LDLIBS)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -o $@ $(SRCS) $(NOVADB_LINK) $(LDLIBS)
+
+$(NOVADB_LIB): $(NOVADB_DIR)/Cargo.toml $(wildcard $(NOVADB_DIR)/src/*.rs $(NOVADB_DIR)/src/*/*.rs)
+	+cargo build --release --lib --quiet --manifest-path $(NOVADB_DIR)/Cargo.toml --target-dir $(BUILD)/novadb
 
 test: build
 	NOVA_COMPILER_PATH=$(CURDIR)/$(BIN) node tests/run.js $(FILTER)
