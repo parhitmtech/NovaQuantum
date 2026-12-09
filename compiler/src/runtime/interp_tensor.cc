@@ -31,6 +31,7 @@
 #include "runtime.h"
 #include "tensor_ops.h"
 #include "interp_internal.h"
+#include "vdb.h"
 
 using namespace std;
 
@@ -448,6 +449,34 @@ InstructionNode* exec_tensor_call(InstructionNode* pc)
                     }
                     break;
                 }
+                // NovaDB (vdb.cc): a string argument is its index in strMem; a number may be any number type
+                case TEN_VDB_FLAT:
+                case TEN_VDB_HNSW:
+                    res = vdb_new(tc.op == TEN_VDB_HNSW, (int)getScalar(0), strMem[mem[a[1]]], pc->line_no);
+                    break;
+                case TEN_VDB_OPEN:
+                case TEN_VDB_LOAD:
+                    res = vdb_open(strMem[mem[a[0]]], tc.op == TEN_VDB_LOAD, pc->line_no);
+                    break;
+                case TEN_VDB_ADD:
+                    res = vdb_add((int)getScalar(0), mem[a[1]], pc->line_no);
+                    break;
+                case TEN_VDB_SEARCH:  // ef 64 unless given (at least k): HNSW's beam while searching
+                {
+                    int k = (int)getScalar(2);
+                    res = vdb_search((int)getScalar(0), mem[a[1]], k, tc.num_args > 3 ? (int)getScalar(3) : std::max(k, 64),
+                                     pc->line_no);
+                    break;
+                }
+                case TEN_VDB_SAVE:
+                    vdb_save((int)getScalar(0), strMem[mem[a[1]]], pc->line_no);
+                    break;
+                case TEN_VDB_LEN:
+                    res = vdb_len((int)getScalar(0), pc->line_no);
+                    break;
+                case TEN_VDB_FREE:
+                    vdb_free((int)getScalar(0), pc->line_no);
+                    break;
                 // progress_bar(total, width) -> handle; progress_update(bar, step, loss); progress_done(bar)
                 case TEN_PROGRESS_BAR:
                     res = ten_progress_bar(mem[a[0]], tc.num_args > 1 ? mem[a[1]] : 40);

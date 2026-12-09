@@ -60,6 +60,16 @@ extern const map<string, TensorOp> TENSOR_OP_MAP = {
     {"tensor_rank", TEN_RANK},
     {"tensor_dim", TEN_DIM},
     {"tensor_reshape", TEN_RESHAPE},
+    // NovaDB: an index is an int handle (src/runtime/vdb.cc)
+    {"vdb_flat", TEN_VDB_FLAT},
+    {"vdb_hnsw", TEN_VDB_HNSW},
+    {"vdb_open", TEN_VDB_OPEN},
+    {"vdb_load", TEN_VDB_LOAD},
+    {"vdb_add", TEN_VDB_ADD},
+    {"vdb_search", TEN_VDB_SEARCH},
+    {"vdb_save", TEN_VDB_SAVE},
+    {"vdb_len", TEN_VDB_LEN},
+    {"vdb_free", TEN_VDB_FREE},
     // short names
     {"zeros", TEN_ZEROS},
     {"ones", TEN_ONES},
@@ -73,7 +83,8 @@ extern const set<TensorOp> TENSOR_VOID_OPS = {
     TEN_SET, TEN_PRINT, TEN_SET_ROW, 
     TEN_PROGRESS_UPDATE, TEN_PROGRESS_DONE,
     TEN_REQUIRES_GRAD, TEN_BACKWARD, TEN_ZERO_GRAD,
-    TEN_GRAD_STEP  // updates the tensor in place; used as a statement
+    TEN_GRAD_STEP,  // updates the tensor in place; used as a statement
+    TEN_VDB_SAVE, TEN_VDB_FREE
 };
 
 // ops that return a plain int (a size, a random int, a progress-bar id), not a tensor handle.
@@ -81,7 +92,8 @@ extern const set<TensorOp> TENSOR_VOID_OPS = {
 // number 4 as if it were handle 4.
 extern const set<TensorOp> TENSOR_INT_OPS = {
     TEN_ROWS, TEN_COLS, TEN_RAND_INT, TEN_PROGRESS_BAR, TEN_LIVE_COUNT,
-    TEN_RANK, TEN_DIM
+    TEN_RANK, TEN_DIM,
+    TEN_VDB_FLAT, TEN_VDB_HNSW, TEN_VDB_OPEN, TEN_VDB_LOAD, TEN_VDB_ADD, TEN_VDB_LEN  // a NovaDB handle, an id, a count
 };
 
 // ops that return a scalar double (pushed to dmem, result is a dslot index), as opposed to a 
@@ -114,6 +126,12 @@ const char* tensor_op_signature(TensorOp op)
         case TEN_PROGRESS_UPDATE:                                 return "nnn";
         case TEN_PROGRESS_DONE:                                   return "n";
         case TEN_LIVE_COUNT:                                      return "";
+        case TEN_VDB_FLAT: case TEN_VDB_HNSW:                     return "ns";
+        case TEN_VDB_OPEN: case TEN_VDB_LOAD:                     return "s";
+        case TEN_VDB_ADD:                                         return "nT";
+        case TEN_VDB_SEARCH:                                      return "nTn*";  // k, then ef if given
+        case TEN_VDB_SAVE:                                        return "ns";
+        case TEN_VDB_LEN: case TEN_VDB_FREE:                      return "n";
         case CON_VEC_NEW: case CON_MAP_NEW: case CON_PUSH: case CON_POP: case CON_POP_D: case CON_GET:
         case CON_GET_D: case CON_SET: case CON_SIZE: case CON_HAS: case CON_REMOVE: case CON_CLEAR:
         case CON_SORT: case CON_REVERSE: case CON_CONTAINS: case CON_INDEX_OF: case CON_BSEARCH: case CON_MIN: case CON_MIN_D: case CON_MAX: case CON_MAX_D: case CON_SUM: case CON_SUM_D:

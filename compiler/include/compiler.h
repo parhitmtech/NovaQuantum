@@ -116,6 +116,16 @@ enum TensorOp {
     TEN_RESHAPE,  // tensor_reshape(t, d0, d1, ...) -> handle; one dimension may be -1 (inferred)
     TEN_ADD_SCALAR, // t + k: k added to every element (also t - k, k + t, k - t via the parser)
     TEN_DIV,   // a / b element-wise, same shape
+    // NovaDB, the vector database (src/runtime/vdb.cc). An index is an int handle.
+    TEN_VDB_FLAT,    // vdb_flat(dim, metric) -> handle: an exact index; metric "l2", "ip" or "cosine"
+    TEN_VDB_HNSW,    // vdb_hnsw(dim, metric) -> handle: an HNSW index
+    TEN_VDB_OPEN,    // vdb_open(path) -> handle: an index file, mapped read-only
+    TEN_VDB_LOAD,    // vdb_load(path) -> handle: an index file read into memory, to add to
+    TEN_VDB_ADD,     // vdb_add(db, v) -> int: v's id
+    TEN_VDB_SEARCH,  // vdb_search(db, q, k[, ef]) -> k x 2 tensor: each row an id and its distance, nearest first
+    TEN_VDB_SAVE,    // vdb_save(db, path) -> void
+    TEN_VDB_LEN,     // vdb_len(db) -> int
+    TEN_VDB_FREE,    // vdb_free(db) -> void
     // Built-in containers (src/runtime/interp_containers.cc). Argument 0 is the container handle.
     CON_VEC_NEW,  // vector<T>(): args T -> handle
     CON_MAP_NEW,  // map<K, V>(): args K, V -> handle

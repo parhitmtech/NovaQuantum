@@ -63,6 +63,8 @@ jobs:
         working-directory: compiler
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: true  # NovaDB, for the vdb_* built-ins
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
@@ -89,6 +91,8 @@ jobs:
         working-directory: compiler
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: true  # NovaDB, for the vdb_* built-ins
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc

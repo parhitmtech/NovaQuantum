@@ -439,6 +439,17 @@ Only compiled programs raise it, and only with a budget: the program's, from `no
 
 The program stops at the tensor's line, before the tensor is made. The compiler checks every size it can tell before the program runs. This error covers the sizes it could not tell, the ones it warned about.
 
+### R0013: vector database operation failed
+
+A `vdb_*` call (NovaDB, the vector database) could not do what it was asked. The message names the call and the reason:
+
+- **The handle:** a number that is not an index's handle, because it was never made or was freed with `vdb_free`.
+- **The vectors:** a vector or query without the index's number of elements, or with a NaN or an infinity.
+- **The arguments:** an unknown metric (use `"l2"`, `"ip"` or `"cosine"`), or a negative `k` or `ef`.
+- **The file:** one that does not exist, is not an index file, or is damaged. The message says which part failed its check.
+- **Writing:** adding to or saving an index opened with `vdb_open`, which is read-only; `vdb_load` it to add to it.
+- **The build:** a Nova built without NovaDB (built without Rust's cargo installed). Every `vdb_*` call says so.
+
 ## Warnings
 
 ### W0001: unused variable
