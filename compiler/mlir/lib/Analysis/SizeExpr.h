@@ -101,6 +101,25 @@ namespace nova
                 return std::nullopt;
             }
 
+            // The number it is when each symbol has its value in values; none when it has a symbol values does not
+            std::optional<int64_t> evaluate(const std::map<int, int64_t>& values) const
+            {
+                int64_t total = 0;
+                for (const auto& [term, c] : terms)
+                {
+                    int64_t product = c;
+                    for (int id : term)
+                    {
+                        auto it = values.find(id);
+                        if (it == values.end()) return std::nullopt;
+                        product = multiply(product, it->second);
+                    }
+                    int64_t sum;
+                    total = llvm::AddOverflow(total, product, sum) ? (product > 0 ? INT64_MAX : -INT64_MAX) : sum;
+                }
+                return total;
+            }
+
             // 16*%arg0^2 + 8*%arg1 - 4: higher-degree terms first, the constant last
             void print(llvm::raw_ostream& os, const Symbols& symbols) const 
             {

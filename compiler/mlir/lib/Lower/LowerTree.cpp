@@ -1058,9 +1058,10 @@ llvm::SmallVector<mlir::Value> Lowerer::quantum(uint32_t n, llvm::StringRef gate
 }
 
 // The built-ins the nova dialect has ops for: print and tensor_print, zeros and ones (tensor_zeros, tensor_ones),
-// matmul, tensor_T, relu, sigmoid, tanh_t, tensor_sum_rows, mse_loss, tensor_add, _sub, _mul, _div and _scale,
-// tensor_get and tensor_set, and autograd's requires_grad, backward, tensor_grad, zero_grad and grad_step. The check
-// pass has checked their arguments' number and types; the rest of the built-ins come with their ops.
+// matmul, tensor_T, relu, sigmoid, tanh_t, tensor_sum_rows, tensor_slice_rows, mse_loss, tensor_add, _sub, _mul,
+// _div and _scale, tensor_get and tensor_set, and autograd's requires_grad, backward, tensor_grad, zero_grad and
+// grad_step. The check pass has checked their arguments' number and types; the rest of the built-ins come with their
+// ops.
 llvm::SmallVector<mlir::Value> Lowerer::builtin(uint32_t n, llvm::StringRef name, const std::vector<uint32_t>& args)
 {
     if (name == "print" || name == "tensor_print")
@@ -1104,6 +1105,12 @@ llvm::SmallVector<mlir::Value> Lowerer::builtin(uint32_t n, llvm::StringRef name
     if (name == "tanh_t") return {builder.create<nova::TanhOp>(loc(n), type, vals[0])};
     if (name == "tensor_sum_rows") return {builder.create<nova::SumRowsOp>(loc(n), type, vals[0])};
     if (name == "mse_loss") return {builder.create<nova::MseLossOp>(loc(n), type, vals[0], vals[1])};
+    if (name == "tensor_slice_rows")  // tensor_slice_rows(t, start, end): rows start to end - 1
+    {
+        mlir::Value start = to_index(args[1], vals[1]), end = to_index(args[2], vals[2]);
+        if (!ok()) return {};
+        return {builder.create<nova::SliceRowsOp>(loc(n), type, vals[0], start, end)};
+    }
     if (name == "tensor_add" || name == "tensor_sub" || name == "tensor_mul" || name == "tensor_div" ||
         name == "tensor_scale")  // the operators' ops: tensor_add(a, b) is a + b, tensor_scale(t, k) is t * k
     {

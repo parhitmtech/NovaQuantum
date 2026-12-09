@@ -112,6 +112,15 @@ def Nova_SumRowsOp : Nova_Op<"sum_rows", [AllTypesMatch<["tensor", "result"]>]> 
     let assemblyFormat = "$tensor attr-dict `:` qualified(type($result))";
 }
 
+// %s = nova.slice_rows %a, %start, %end : !nova.tensor<f64>   (Nova's tensor_slice_rows(a, start, end): a copy of a
+// matrix's rows start to end - 1; a runtime error out of range). Micro-batches are made of it (M2 part 9).
+def Nova_SliceRowsOp : Nova_Op<"slice_rows", [AllTypesMatch<["tensor", "result"]>, CanFail]> {
+    let summary = "a copy of some of a matrix's rows";
+    let arguments = (ins Arg<Nova_TensorType, "", [MemRead]>:$tensor, Index:$start, Index:$end);
+    let results = (outs Res<Nova_TensorType, "a new tensor", [MemAlloc]>:$result);
+    let assemblyFormat = "$tensor `,` $start `,` $end attr-dict `:` qualified(type($result))";
+}
+
 // %l = nova.mse_loss %pred, %target : !nova.tensor<f64>   (Nova's mse_loss: the mean squared difference, a 1 x 1
 // tensor; a runtime error if the two have different numbers of elements)
 def Nova_MseLossOp : Nova_Op<"mse_loss", [AllTypesMatch<["pred", "target", "result"]>, CanFail]> {

@@ -614,6 +614,7 @@ struct ConvertNovaToRuntime : mlir::PassWrapper<ConvertNovaToRuntime, mlir::Oper
         patterns.add<CallLowering<nova::SigmoidOp>>(converter, context, "nova_sigmoid", true);
         patterns.add<CallLowering<nova::TanhOp>>(converter, context, "nova_tanh", true);
         patterns.add<CallLowering<nova::SumRowsOp>>(converter, context, "nova_sum_rows", true);
+        patterns.add<CallLowering<nova::SliceRowsOp>>(converter, context, "nova_slice_rows", true);  // index is i64
         patterns.add<CallLowering<nova::MseLossOp>>(converter, context, "nova_mse_loss", true);
         patterns.add<CallLowering<nova::ReluGradOp>>(converter, context, "nova_relu_grad", true);
         patterns.add<CallLowering<nova::SigmoidGradOp>>(converter, context, "nova_sigmoid_grad", true);
