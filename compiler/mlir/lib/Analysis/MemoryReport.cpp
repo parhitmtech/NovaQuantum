@@ -638,6 +638,199 @@ namespace
         int64_t budget;
     };
 
+    // Making a program fit its budget by making tensors again instead of holding them (docs/MEMORY_BUDGETS.md, 5.5; M2
+    // part 8). A tensor held across a point over the budget, and not used there, is split in two: the tensor is released
+    // after its last use before the point, and the op that made it runs again just before its first use after it. Or,
+    // when nothing uses it before the point, its op simply moves down to that use. No point then holds more than before,
+    // and the point over the budget holds the tensor's bytes less.
+    //
+    // A second run makes the same tensor only if what the op reads is the same, so:
+    //  - the op makes its result from its operands alone (recomputable, below);
+    //  - each tensor it reads still has its reference where it runs again, and nothing writes to it in between;
+    //  - nothing writes to the tensor itself, shares it (a select or a retain) or reads its gradient.
+    //
+    // Greedy, one split at a time: at the first point over the budget, a move (it costs nothing) before a recomputation,
+    // then the largest tensor. Each split lowers the points it spans and raises none, so the rounds end. What still does
+    // not fit is left as it is, for the budget's error.
+
+    // Whether op's result depends only on its operands, so running it again makes the same tensor
+    bool recomputable(Operation* op)
+    {
+        return isa<nova::ZerosOp, nova::OnesOp, nova::AddOp, nova::SubOp, nova::MulOp, nova::DivOp, nova::ScaleOp,
+                   nova::AddScalarOp, nova::MatmulOp, nova::TransposeOp, nova::ReluOp, nova::SigmoidOp, nova::TanhOp,
+                   nova::SumRowsOp>(op);
+    }
+
+    // Whether op, or an op inside it, may change what tensor v holds. An op that says nothing of its effects, such as a
+    // call, may.
+    bool writes(Operation* op, Value v)
+    {
+        WalkResult result = op->walk([&](Operation* inner) {
+            if (!llvm::is_contained(inner->getOperands(), v)) return WalkResult::advance();
+            if (isa<nova::RetainOp, nova::ReleaseOp, nova::PrintOp>(inner)) return WalkResult::advance();
+            auto effects = dyn_cast<MemoryEffectOpInterface>(inner);
+            if (!effects) return WalkResult::interrupt();
+            SmallVector<MemoryEffects::EffectInstance> list;
+            effects.getEffectsOnValue(v, list);
+            bool write = llvm::any_of(list, [](MemoryEffects::EffectInstance& e) {
+                return isa<MemoryEffects::Write>(e.getEffect());
+            });
+            return write ? WalkResult::interrupt() : WalkResult::advance();
+        });
+        return result.wasInterrupted();
+    }
+
+    // Whether tensor v still has its reference where op runs: nothing that gives it up (a release, or handing it over)
+    // comes before op in op's block. A function's arguments are never given up.
+    bool alive(Value v, Operation* op)
+    {
+        for (Operation* user : v.getUsers())
+        {
+            if (isa<arith::SelectOp>(user)) return false;  // shared: a write through the other name is not seen here
+            if (!isa<nova::ReleaseOp, func::ReturnOp, scf::YieldOp, scf::ConditionOp, scf::WhileOp, scf::ForOp>(user))
+            {
+                continue;
+            }
+            Operation* in = op->getBlock()->findAncestorOpInBlock(*user);
+            if (in && in->isBeforeInBlock(op)) return false;
+        }
+        return true;
+    }
+
+    // One tensor split in two
+    struct Split
+    {
+        Operation* def;         // the op that makes it
+        Operation* lastBefore;  // its last use before the point, in def's block; none when the op moves instead
+        Operation* firstAfter;  // its first use after the point
+        Operation* point;       // the point, or the op in def's block that holds it
+        int64_t bytes;
+    };
+
+    // How h, held at at, can be split, if it can
+    std::optional<Split> splitAt(const Held& h, Operation* at)
+    {
+        Value v = h.tensor;
+        Operation* def = v.getDefiningOp();
+        std::optional<int64_t> bytes = h.bytes.value();
+        if (!def || !bytes || !recomputable(def)) return std::nullopt;
+        Block* block = def->getBlock();
+        Operation* point = block->findAncestorOpInBlock(*at);
+        if (!point || !def->isBeforeInBlock(point)) return std::nullopt;
+
+        Split s{def, nullptr, nullptr, point, *bytes};
+        int releases = 0;
+        for (Operation* user : v.getUsers())
+        {
+            if (isa<nova::RetainOp, arith::SelectOp, nova::GradOp>(user) || writes(user, v)) return std::nullopt;
+            if (isa<nova::ReleaseOp>(user) && user->getBlock() == block)
+            {
+                releases++;
+                continue;
+            }
+            Operation* in = block->findAncestorOpInBlock(*user);
+            if (!in || in == point) return std::nullopt;  // used at the point: it has to be held there
+            if (in->isBeforeInBlock(point))
+            {
+                if (!s.lastBefore || s.lastBefore->isBeforeInBlock(in)) s.lastBefore = in;
+            }
+            else if (!s.firstAfter || in->isBeforeInBlock(s.firstAfter))
+            {
+                s.firstAfter = in;
+            }
+        }
+        if (releases != 1 || !s.firstAfter) return std::nullopt;
+
+        // What def reads, the same where it runs again
+        for (Value operand : def->getOperands())
+        {
+            if (!isTensor(operand)) continue;
+            if (!alive(operand, s.firstAfter)) return std::nullopt;
+            for (Operation* op = def->getNextNode(); op != s.firstAfter; op = op->getNextNode())
+            {
+                if (writes(op, operand)) return std::nullopt;
+            }
+        }
+        return s;
+    }
+
+    // Of two splits, the one to make first: a move costs nothing; then the larger tensor; then a cheap op over a matmul
+    bool better(const Split& a, const Split& b)
+    {
+        if (!a.lastBefore != !b.lastBefore) return !a.lastBefore;
+        if (a.bytes != b.bytes) return a.bytes > b.bytes;
+        return !isa<nova::MatmulOp>(a.def) && isa<nova::MatmulOp>(b.def);
+    }
+
+    struct Recompute : PassWrapper<Recompute, OperationPass<ModuleOp>>
+    {
+        MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(Recompute)
+
+        Recompute() = default;
+        Recompute(const Recompute& other) : PassWrapper(other) {}
+        explicit Recompute(int64_t bytes) { budget = bytes; }
+
+        StringRef getArgument() const override { return "nova-recompute"; }
+        StringRef getDescription() const override
+        {
+            return "Make tensors again instead of holding them, where the program can need more than its budget";
+        }
+
+        void runOnOperation() override
+        {
+            auto main = getOperation().lookupSymbol<func::FuncOp>("main");
+            if (!main || main.isExternal() || budget < 0) return;
+            while (true)
+            {
+                nova::Symbols symbols(main);
+                Shapes shapes(main, {}, &symbols, nullptr);
+                Peak peak = PeakFinder().run(shapes);
+                std::optional<Split> best;
+                for (Point& p : peak.points)
+                {
+                    std::optional<int64_t> bytes = p.bytes.value();
+                    if (!bytes || *bytes <= budget) continue;
+                    for (const Held& h : p.live)
+                    {
+                        std::optional<Split> s = splitAt(h, p.at);
+                        if (s && (!best || better(*s, *best))) best = s;
+                    }
+                    if (best) break;
+                }
+                if (!best) return;
+                apply(*best);
+            }
+        }
+
+        // Splits the tensor, and says where it is made again
+        void apply(const Split& s)
+        {
+            Value v = s.def->getResult(0);
+            std::string what = where(s.def->getLoc()) + ", " + amount(s.bytes) + ",";
+            if (!s.lastBefore)
+            {
+                s.def->moveBefore(s.firstAfter);
+                emitRemark(s.firstAfter->getLoc()) << "the tensor of " << what << " is made here, where it is first used, "
+                                                   << "so it is not held at " << where(s.point->getLoc());
+                return;
+            }
+            OpBuilder builder(s.firstAfter);
+            Operation* copy = builder.clone(*s.def);
+            Block* block = s.def->getBlock();
+            v.replaceUsesWithIf(copy->getResult(0), [&](OpOperand& use) {
+                Operation* in = block->findAncestorOpInBlock(*use.getOwner());
+                return in && !in->isBeforeInBlock(s.firstAfter);
+            });
+            builder.setInsertionPointAfter(s.lastBefore);
+            builder.create<nova::ReleaseOp>(v.getLoc(), v);
+            emitRemark(s.firstAfter->getLoc()) << "the tensor of " << what << " is made again here, so it is not "
+                                               << "held at " << where(s.point->getLoc());
+        }
+
+        Option<int64_t> budget{*this, "budget", llvm::cl::desc("The most bytes the program's tensors may need"),
+                               llvm::cl::init(-1)};
+    };
+
     // Each function's own budget, @memory(80 GiB) (docs/MEMORY_BUDGETS.md, 5.4): the most memory it may make while it
     // runs. Its tensor arguments are its caller's memory, not its own, as in its peak. A function is checked at each call
     // main makes of it, directly or through other functions, with that call's sizes; one main never calls (main itself,
@@ -735,6 +928,8 @@ std::unique_ptr<Pass> nova::createMemoryBudgetPass(int64_t budget) { return std:
 
 std::unique_ptr<Pass> nova::createFunctionBudgetsPass() { return std::make_unique<FunctionBudgets>(); }
 
+std::unique_ptr<Pass> nova::createRecomputePass(int64_t budget) { return std::make_unique<Recompute>(budget); }
+
 // The analyses read the program as it will run: cleaned up as --nova-to-llvm does, then with the reference counting that 
 // frees its tensors
 void nova::prepareForMemoryPasses(OpPassManager& pm)
@@ -747,6 +942,7 @@ void nova::prepareForMemoryPasses(OpPassManager& pm)
 
 void nova::registerAnalysisPasses()
 {
+    PassRegistration<Recompute>();  // on its own, after --nova-free-tensors: --nova-recompute=budget=320000
     PassPipelineRegistration<>("nova-memory-report", "Print each function's tensors, their sizes and its peak memory",
                                [](OpPassManager& pm) {
                                 prepareForMemoryPasses(pm);
