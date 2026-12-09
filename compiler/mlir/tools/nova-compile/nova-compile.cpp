@@ -182,6 +182,16 @@ int main(int argc, char** argv)
         return 0;
     }
 
+    // A program over its budget made to fit where it can, by making tensors again instead of holding them. On the module
+    // itself, since the program that runs is the one changed; --nova-to-llvm below finds its reference counting done.
+    if (budget && *budget > state)
+    {
+        mlir::PassManager fit(&context, mlir::ModuleOp::getOperationName());
+        nova::prepareForMemoryPasses(fit);
+        fit.addPass(nova::createRecomputePass(*budget - state));
+        if (mlir::failed(fit.run(*module))) return 1;
+    }
+
     // The tensors' report and budgets, on a copy (these passes change the module), after the circuit's pipeline: the
     // program runs with its clean-up too. A function's own budget, @memory(80 GiB), is always checked.
     bool functionBudgets = llvm::any_of(module->getOps<mlir::func::FuncOp>(),
