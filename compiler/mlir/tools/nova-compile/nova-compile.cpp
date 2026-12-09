@@ -182,11 +182,13 @@ int main(int argc, char** argv)
         return 0;
     }
 
-    // A program over its budget made to fit where it can, by making tensors again instead of holding them. On the module
-    // itself, since the program that runs is the one changed; --nova-to-llvm below finds its reference counting done.
+    // A program over its budget made to fit where it can: first by running training steps on micro-batches (no
+    // arithmetic added), then by making tensors again instead of holding them. On the module itself, since the program
+    // that runs is the one changed; --nova-to-llvm below finds its reference counting done.
     if (budget && *budget > state)
     {
         mlir::PassManager fit(&context, mlir::ModuleOp::getOperationName());
+        fit.addPass(nova::createMicroBatchPass(*budget - state));
         nova::prepareForMemoryPasses(fit);
         fit.addPass(nova::createRecomputePass(*budget - state));
         if (mlir::failed(fit.run(*module))) return 1;

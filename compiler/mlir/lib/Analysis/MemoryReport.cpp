@@ -24,6 +24,8 @@
 #include "Nova/NovaOps.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/IRMapping.h"
+#include "mlir/IR/OwningOpRef.h"
 #include "mlir/Interfaces/LoopLikeInterface.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Pass/Pass.h"
@@ -135,6 +137,13 @@ namespace
                 SizeExpr total = SizeExpr::constant(8);
                 for (const SizeExpr& d : *it->second) total = total * d;
                 return total;
+            }
+
+            // A tensor's shape, as far as it is known
+            Shape shape(Value t) const
+            {
+                auto it = shapes.find(t);
+                return it == shapes.end() ? Shape() : it->second;
             }
 
             // The analysis of the function call calls, for that call; null if it cannot be followed
@@ -288,6 +297,13 @@ namespace
                     Shape a = shapes[op->getOperand(0)];
                     if (!a || a->empty()) return std::nullopt;
                     return Dims{SizeExpr::constant(1), a->back()};
+                }
+                if (auto slice = dyn_cast<nova::SliceRowsOp>(op))  // end - start rows of a matrix
+                {
+                    Shape a = shapes[slice.getTensor()];
+                    std::optional<SizeExpr> start = integer(slice.getStart()), end = integer(slice.getEnd());
+                    if (!a || a->size() != 2 || !start || !end) return std::nullopt;
+                    return Dims{*end - *start, (*a)[1]};
                 }
                 if (isa<nova::MatmulGradLhsOp>(op)) return shapes[op->getOperand(1)];  // the left operand's shape
                 if (isa<nova::MatmulGradRhsOp>(op)) return shapes[op->getOperand(2)];  // the right operand's
@@ -658,7 +674,7 @@ namespace
     {
         return isa<nova::ZerosOp, nova::OnesOp, nova::AddOp, nova::SubOp, nova::MulOp, nova::DivOp, nova::ScaleOp,
                    nova::AddScalarOp, nova::MatmulOp, nova::TransposeOp, nova::ReluOp, nova::SigmoidOp, nova::TanhOp,
-                   nova::SumRowsOp>(op);
+                   nova::SumRowsOp, nova::SliceRowsOp>(op);
     }
 
     // Whether op, or an op inside it, may change what tensor v holds. An op that says nothing of its effects, such as a
@@ -831,6 +847,380 @@ namespace
                                llvm::cl::init(-1)};
     };
 
+    // Micro-batching (docs/MEMORY_BUDGETS.md, 5.5; M2 part 9). A training step whose loss adds up its batch's rows
+    // has the same gradients when the rows are taken a few at a time: each micro-batch runs forward and backward on its
+    // own rows, and backward adds its gradients to those before. Only one micro-batch's tensors are alive at once, so a
+    // step too big for its budget can fit, with no arithmetic added but the ops on the weights alone, which run again
+    // for each micro-batch. It is loop tiling, the tile read off the peak's formula:
+    //  - on a copy, each step that can be split is split into micro-batches of b rows, b a symbol of its own, so the
+    //    peak is a formula in the b's; the largest b's that fit the budget are read off it;
+    //  - the program is then split with those: a loop over the micro-batches of b rows, and a smaller last one when b
+    //    does not divide the rows.
+    //
+    // A step can be split when its rows stay apart all the way to the loss, so that its gradient is their gradients'
+    // sum:
+    //  - its data are the tensors it reads with a row per example, none of them marked by requires_grad;
+    //  - each op from the data to the loss keeps the rows apart: a matmul with the data on its left, + - * / with
+    //    other data or a 1 x n row, a number, an activation. A transpose, or data on a matmul's right, mixes them;
+    //  - the loss is a tensor of rows, its rows' sum (tensor_sum_rows) or their mean (mse_loss), whose micro-batches
+    //    are weighted by their share of the rows. Only a mean may be used after backward: the weighted sum is it;
+    //  - nothing writes to what the step reads before its backward, and no backward comes after it in its block (the
+    //    interpreter's next one would take in ops from before this one).
+
+    // One training step that can be split
+    struct Step
+    {
+        nova::BackwardOp backward;
+        SmallVector<Operation*> ops;  // the ops its loss is made by, in order
+        llvm::SetVector<Value> data;  // the tensors with a row per example
+        int64_t rows;                 // the batch's
+        bool mean;                    // the loss is mse_loss
+    };
+
+    // The training step that ends at backward, if it can be split
+    std::optional<Step> splittable(nova::BackwardOp backward, const Shapes& shapes)
+    {
+        Block* block = backward->getBlock();
+        for (Operation* op = backward->getNextNode(); op; op = op->getNextNode())
+        {
+            bool later = op->walk([](nova::BackwardOp) { return WalkResult::interrupt(); }).wasInterrupted();
+            if (later) return std::nullopt;
+        }
+        Operation* first = &block->front();  // the step's first op: the one after the backward before
+        for (Operation* op = backward->getPrevNode(); op; op = op->getPrevNode())
+        {
+            if (!isa<nova::BackwardOp>(op)) continue;
+            first = op->getNextNode();
+            break;
+        }
+
+        // The ops the loss is made by, back to the tensors made before the step, or by ops that are not differentiated
+        Value loss = backward.getLoss();
+        llvm::SmallPtrSet<Operation*, 16> in;
+        llvm::SetVector<Value> leaves;
+        SmallVector<Value> work{loss};
+        while (!work.empty())
+        {
+            Value v = work.pop_back_val();
+            Operation* def = v.getDefiningOp();
+            bool inStep = def && def->getBlock() == block && !def->isBeforeInBlock(first);
+            if (!inStep || !isa<nova::AddOp, nova::SubOp, nova::MulOp, nova::DivOp, nova::ScaleOp, nova::AddScalarOp,
+                                nova::MatmulOp, nova::TransposeOp, nova::ReluOp, nova::SigmoidOp, nova::TanhOp,
+                                nova::SumRowsOp, nova::MseLossOp>(def))
+            {
+                leaves.insert(v);
+                continue;
+            }
+            if (!in.insert(def).second) continue;
+            for (Value o : def->getOperands())
+            {
+                if (isTensor(o)) work.push_back(o);
+            }
+        }
+        Operation* def = loss.getDefiningOp();
+        if (!in.contains(def)) return std::nullopt;
+        Step step{backward, {}, {}, 0, isa<nova::MseLossOp>(def)};
+        for (Operation* op = first; op != backward.getOperation(); op = op->getNextNode())
+        {
+            if (in.contains(op)) step.ops.push_back(op);
+        }
+
+        // Its tensors are used by it alone; the loss also by backward, and after it if it is a mean
+        for (Operation* op : step.ops)
+        {
+            for (Operation* user : op->getResult(0).getUsers())
+            {
+                if (in.contains(user) || user == backward.getOperation()) continue;
+                Operation* at = block->findAncestorOpInBlock(*user);
+                if (op != def || !step.mean || !at || !backward->isBeforeInBlock(at)) return std::nullopt;
+            }
+        }
+
+        // The batch's rows: the loss's, or those of what it sums or averages
+        auto rowsOf = [&](Value v) -> std::optional<int64_t> {
+            Shape s = shapes.shape(v);
+            if (!s || s->size() != 2) return std::nullopt;
+            return (*s)[0].value();
+        };
+        std::optional<int64_t> rows = rowsOf(isa<nova::SumRowsOp, nova::MseLossOp>(def) ? def->getOperand(0) : loss);
+        if (!rows || *rows < 2) return std::nullopt;
+        step.rows = *rows;
+
+        // Which tensors have a row per example: the data, and what the ops make of them
+        llvm::DenseSet<Value> batched;
+        for (Value leaf : leaves)
+        {
+            if (rowsOf(leaf) != step.rows) continue;
+            if (llvm::any_of(leaf.getUsers(), [](Operation* u) { return isa<nova::RequiresGradOp>(u); }))
+            {
+                return std::nullopt;  // a weight with a row per example
+            }
+            batched.insert(leaf);
+            step.data.insert(leaf);
+        }
+        for (Operation* op : step.ops)
+        {
+            auto has = [&](Value v) { return batched.contains(v); };
+            bool rowwise = false;
+            if (isa<nova::MatmulOp>(op))
+            {
+                if (has(op->getOperand(1))) return std::nullopt;
+                rowwise = has(op->getOperand(0));
+            }
+            else if (isa<nova::AddOp, nova::SubOp, nova::MulOp, nova::DivOp>(op))
+            {
+                rowwise = has(op->getOperand(0)) || has(op->getOperand(1));
+                for (Value v : op->getOperands())
+                {
+                    if (rowwise && !has(v) && rowsOf(v) != 1) return std::nullopt;
+                }
+            }
+            else if (isa<nova::TransposeOp, nova::SumRowsOp, nova::MseLossOp>(op))
+            {
+                bool any = llvm::any_of(op->getOperands(), has);
+                if (any && op != def) return std::nullopt;  // they mix the rows, unless they make the loss
+            }
+            else
+            {
+                rowwise = has(op->getOperand(0));  // a number's ops, activations
+            }
+            if (!rowwise) continue;
+            if (rowsOf(op->getResult(0)) != step.rows) return std::nullopt;
+            batched.insert(op->getResult(0));
+        }
+        if (isa<nova::TransposeOp>(def)) return std::nullopt;
+        if (!llvm::all_of(isa<nova::SumRowsOp, nova::MseLossOp>(def) ? def->getOperands() : ValueRange(loss),
+                          [&](Value v) { return batched.contains(v); }))
+        {
+            return std::nullopt;
+        }
+
+        // What it reads is the same at its backward
+        for (Operation* op = step.ops.front(); op != backward.getOperation(); op = op->getNextNode())
+        {
+            if (in.contains(op)) continue;
+            if (llvm::any_of(leaves, [&](Value leaf) { return writes(op, leaf); })) return std::nullopt;
+        }
+        return step;
+    }
+
+    // Splits step into micro-batches of size rows: a loop over them up to row end, then, when tail, one of the rows
+    // from end on. A loss used after backward is the micro-batches' losses, added up.
+    void split(const Step& step, Value size, Value end, bool tail)
+    {
+        nova::BackwardOp backward = step.backward;
+        Value loss = backward.getLoss();
+        Location loc = backward.getLoc();
+        Type type = loss.getType(), element = cast<nova::TensorType>(type).getElementType();
+        OpBuilder b(backward);
+        auto index = [&](int64_t i) { return b.create<arith::ConstantIndexOp>(loc, i).getResult(); };
+        Value total;
+        if (llvm::any_of(loss.getUsers(), [&](Operation* u) { return u != backward.getOperation(); }))
+        {
+            total = b.create<nova::ZerosOp>(loc, type, ValueRange{index(1), index(1)});
+        }
+
+        // One micro-batch: rows from to to of each data tensor, the step's ops on them, and backward
+        auto micro = [&](Value from, Value to) {
+            IRMapping map;
+            for (Value d : step.data) map.map(d, b.create<nova::SliceRowsOp>(loc, type, d, from, to).getResult());
+            for (Operation* op : step.ops) b.clone(*op, map);
+            Value part = map.lookup(loss);
+            if (step.mean)  // the mean of all the rows is the micro-batches' means, each times its share of the rows
+            {
+                Value count = b.create<arith::IndexCastOp>(loc, b.getI64Type(), b.create<arith::SubIOp>(loc, to, from));
+                Value all = b.create<arith::ConstantOp>(loc, b.getFloatAttr(element, double(step.rows)));
+                Value share = b.create<arith::DivFOp>(loc, b.create<arith::SIToFPOp>(loc, element, count), all);
+                part = b.create<nova::ScaleOp>(loc, type, part, share);
+            }
+            b.create<nova::BackwardOp>(loc, part);
+            if (!total) return;
+            Value zero = index(0);
+            Value sum = b.create<arith::AddFOp>(loc, b.create<nova::GetOp>(loc, element, total, ValueRange{zero, zero}),
+                                                b.create<nova::GetOp>(loc, element, part, ValueRange{zero, zero}));
+            b.create<nova::SetOp>(loc, sum, total, ValueRange{zero, zero});
+        };
+        auto loop = b.create<scf::ForOp>(loc, index(0), end, size);
+        {
+            OpBuilder::InsertionGuard inside(b);
+            b.setInsertionPoint(loop.getBody()->getTerminator());
+            Value from = loop.getInductionVar();
+            micro(from, b.create<arith::AddIOp>(loc, from, size));
+        }
+        if (tail) micro(end, index(step.rows));
+        if (total) loss.replaceUsesWithIf(total, [&](OpOperand& use) { return use.getOwner() != backward; });
+        backward.erase();
+        for (Operation* op : llvm::reverse(step.ops)) op->erase();
+    }
+
+    struct MicroBatch : PassWrapper<MicroBatch, OperationPass<ModuleOp>>
+    {
+        MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(MicroBatch)
+
+        MicroBatch() = default;
+        MicroBatch(const MicroBatch& other) : PassWrapper(other) {}
+        explicit MicroBatch(int64_t bytes) { budget = bytes; }
+
+        StringRef getArgument() const override { return "nova-micro-batch"; }
+        StringRef getDescription() const override
+        {
+            return "Split training steps into micro-batches, where the program can need more than its budget";
+        }
+        void getDependentDialects(DialectRegistry& registry) const override
+        {
+            registry.insert<arith::ArithDialect, scf::SCFDialect>();
+        }
+
+        void runOnOperation() override
+        {
+            ModuleOp module = getOperation();
+            auto main = module.lookupSymbol<func::FuncOp>("main");
+            if (!main || main.isExternal() || budget < 0) return;
+
+            // Nothing to do when it fits as it is
+            OwningOpRef<ModuleOp> as = module.clone();
+            if (fits(*as)) return;
+
+            // The steps that can be split, in the program and in a copy
+            SmallVector<nova::BackwardOp> backwards;
+            main.walk([&](nova::BackwardOp b) { backwards.push_back(b); });
+            nova::Symbols symbols(main);
+            Shapes shapes(main, {}, &symbols, nullptr);
+            SmallVector<std::pair<size_t, Step>> steps;
+            for (size_t k = 0; k < backwards.size(); k++)
+            {
+                if (std::optional<Step> s = splittable(backwards[k], shapes)) steps.push_back({k, *s});
+            }
+            if (steps.empty()) return;
+
+            // The copy split into micro-batches of b rows, each step's b an argument of main: a symbol
+            OwningOpRef<ModuleOp> copy = module.clone();
+            auto f = copy->lookupSymbol<func::FuncOp>("main");
+            SmallVector<nova::BackwardOp> copied;
+            f.walk([&](nova::BackwardOp b) { copied.push_back(b); });
+            nova::Symbols copySymbols(f);
+            Shapes copyShapes(f, {}, &copySymbols, nullptr);
+            SmallVector<Step> copySteps;
+            for (auto& [k, s] : steps)
+            {
+                std::optional<Step> c = splittable(copied[k], copyShapes);
+                if (!c) return;
+                copySteps.push_back(*c);
+            }
+            SmallVector<Value> sizes;
+            for (Step& c : copySteps)
+            {
+                unsigned at = f.getNumArguments();
+                (void)f.insertArgument(at, IndexType::get(&getContext()), {}, f.getLoc());
+                OpBuilder b(c.backward);
+                split(c, f.getArgument(at), b.create<arith::ConstantIndexOp>(f.getLoc(), c.rows), false);
+                sizes.push_back(f.getArgument(at));
+            }
+
+            // The largest sizes that fit: at the first point over the budget, the first step whose size matters there
+            // takes the largest that brings it under, or 1; until none is over, or none of the sizes helps
+            std::map<int, int64_t> values;
+            std::vector<SizeExpr> points;
+            if (!peak(*copy, sizes, points)) return;
+            for (size_t k = 0; k < steps.size(); k++) values[symbolOf(k)] = steps[k].second.rows;
+            while (true)
+            {
+                const SizeExpr* over = nullptr;
+                for (const SizeExpr& p : points)
+                {
+                    std::optional<int64_t> bytes = p.evaluate(values);
+                    if (!bytes) return;  // a size other than the micro-batches'
+                    if (*bytes > budget)
+                    {
+                        over = &p;
+                        break;
+                    }
+                }
+                if (!over || !lower(*over, values)) break;
+            }
+
+            // The program split with them
+            for (size_t k = 0; k < steps.size(); k++)
+            {
+                Step& s = steps[k].second;
+                int64_t size = values[symbolOf(k)];
+                if (size >= s.rows) continue;
+                OpBuilder b(s.backward);
+                Location loc = s.backward.getLoc();
+                int64_t whole = s.rows / size * size;
+                int64_t most = 0;
+                for (const SizeExpr& p : points) most = std::max(most, *p.evaluate(values));
+                emitRemark(loc) << "backward runs on micro-batches of " << size << " of the batch's " << s.rows
+                                << " rows, one after another, adding up their gradients, so the program can need "
+                                << amount(most);
+                split(s, b.create<arith::ConstantIndexOp>(loc, size), b.create<arith::ConstantIndexOp>(loc, whole),
+                      whole < s.rows);
+            }
+        }
+
+        // Whether m, prepared as the budget sees it, needs no more than the budget
+        bool fits(ModuleOp m)
+        {
+            std::vector<SizeExpr> points;
+            if (!peak(m, {}, points)) return false;
+            return llvm::all_of(points, [&](const SizeExpr& p) {
+                std::optional<int64_t> bytes = p.value();
+                return bytes && *bytes <= budget;
+            });
+        }
+
+        // The bytes at each point of m's peak, after the passes the budget runs first, with the symbols the arguments
+        // sizes are (symbols, in order); false if the peak cannot be told
+        bool peak(ModuleOp m, ArrayRef<Value> sizes, std::vector<SizeExpr>& points)
+        {
+            ScopedDiagnosticHandler quiet(&getContext(), [](Diagnostic&) { return success(); });  // a copy's errors
+            PassManager pm(&getContext(), ModuleOp::getOperationName());
+            nova::prepareForMemoryPasses(pm);
+            if (failed(pm.run(m))) return false;
+            auto f = m.lookupSymbol<func::FuncOp>("main");
+            nova::Symbols symbols(f);
+            Shapes shapes(f, {}, &symbols, nullptr);
+            Peak found = PeakFinder().run(shapes);
+            if (!found.unknown.empty()) return false;
+            ids.clear();
+            for (Value v : sizes) ids.push_back(symbols.id(v));
+            for (const Point& p : found.points) points.push_back(p.bytes);
+            return true;
+        }
+
+        int symbolOf(size_t k) const { return ids[k]; }
+
+        // Lowers a size that over depends on, to the largest that brings it within the budget, or to 1; false if none
+        // of them changes it
+        bool lower(const SizeExpr& over, std::map<int, int64_t>& values)
+        {
+            for (int id : ids)
+            {
+                int64_t& size = values[id];
+                auto at = [&](int64_t b) {
+                    std::map<int, int64_t> with = values;
+                    with[id] = b;
+                    return *over.evaluate(with);
+                };
+                if (size <= 1 || at(1) >= at(size)) continue;
+                int64_t lo = 1, hi = size - 1;  // the bytes grow with the size: the largest within the budget
+                while (lo < hi)
+                {
+                    int64_t mid = lo + (hi - lo + 1) / 2;
+                    if (at(mid) <= budget) lo = mid;
+                    else hi = mid - 1;
+                }
+                size = lo;
+                return true;
+            }
+            return false;
+        }
+
+        std::vector<int> ids;  // each step's size's symbol, in the copy
+        Option<int64_t> budget{*this, "budget", llvm::cl::desc("The most bytes the program's tensors may need"),
+                               llvm::cl::init(-1)};
+    };
+
     // Each function's own budget, @memory(80 GiB) (docs/MEMORY_BUDGETS.md, 5.4): the most memory it may make while it
     // runs. Its tensor arguments are its caller's memory, not its own, as in its peak. A function is checked at each call
     // main makes of it, directly or through other functions, with that call's sizes; one main never calls (main itself,
@@ -929,6 +1319,7 @@ std::unique_ptr<Pass> nova::createMemoryBudgetPass(int64_t budget) { return std:
 std::unique_ptr<Pass> nova::createFunctionBudgetsPass() { return std::make_unique<FunctionBudgets>(); }
 
 std::unique_ptr<Pass> nova::createRecomputePass(int64_t budget) { return std::make_unique<Recompute>(budget); }
+std::unique_ptr<Pass> nova::createMicroBatchPass(int64_t budget) { return std::make_unique<MicroBatch>(budget); }
 
 // The analyses read the program as it will run: cleaned up as --nova-to-llvm does, then with the reference counting that 
 // frees its tensors
@@ -943,6 +1334,7 @@ void nova::prepareForMemoryPasses(OpPassManager& pm)
 void nova::registerAnalysisPasses()
 {
     PassRegistration<Recompute>();  // on its own, after --nova-free-tensors: --nova-recompute=budget=320000
+    PassRegistration<MicroBatch>();  // on its own, before the others: --nova-micro-batch=budget=320000
     PassPipelineRegistration<>("nova-memory-report", "Print each function's tensors, their sizes and its peak memory",
                                [](OpPassManager& pm) {
                                 prepareForMemoryPasses(pm);

@@ -42,7 +42,12 @@ std::unique_ptr<mlir::Pass> createFunctionBudgetsPass();
 // 8), with a remark at each. It runs after --nova-free-tensors too, and unlike the three above it changes the program.
 std::unique_ptr<mlir::Pass> createRecomputePass(int64_t budget);
 
-// Adds the passes the four above need before them
+// Makes the program fit budget bytes of tensors where it can, by running training steps on a few of their rows at a
+// time (M2 part 9), with a remark at each. Unlike the four above, it runs before --nova-autodiff: it splits each
+// nova.backward, and the passes the others need run on copies of its own.
+std::unique_ptr<mlir::Pass> createMicroBatchPass(int64_t budget);
+
+// Adds the passes the first four above need before them
 void prepareForMemoryPasses(mlir::OpPassManager& pm);
 
 // Registers Nova's analyses (lib/Analysis) with nova-opt's command line

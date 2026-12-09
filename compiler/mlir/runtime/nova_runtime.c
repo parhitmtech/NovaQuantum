@@ -624,6 +624,30 @@ NovaTensor* nova_transpose(int32_t line, const NovaTensor* a)
     return c;
 }
 
+// ─── Rows ───────────────────────────────────────────────────────────────────
+
+// Nova's tensor_slice_rows(a, start, end): a copy of rows start to end - 1 of a matrix. The interpreter reads past the
+// end of rows that are not there; here that is an error (R0002), as an index out of range is.
+NovaTensor* nova_slice_rows(int32_t line, const NovaTensor* a, int64_t start, int64_t end)
+{
+    char message[160];
+    if (a->rank != 2)
+    {
+        snprintf(message, sizeof message, "tensor_slice_rows needs a 2-D tensor (got rank %d)", a->rank);
+        nova_error(line, "R0003", message);
+    }
+    if (start < 0 || end < start || end > a->rows)
+    {
+        snprintf(message, sizeof message, "tensor_slice_rows: rows %lld to %lld out of range for a tensor of %lld rows",
+                 (long long)start, (long long)end, (long long)a->rows);
+        nova_error(line, "R0002", message);
+    }
+    int64_t shape[2] = {end - start, a->cols};
+    NovaTensor* c = allocate(line, 2, shape);
+    memcpy(c->data, a->data + start * a->cols, (size_t)((end - start) * a->cols) * sizeof(double));
+    return c;
+}
+
 // ─── Activations, sums and losses ───────────────────────────────────────────
 
 // relu, sigmoid and tanh_t, element by element, with the interpreter's formulas (so the same numbers): relu(x) is
