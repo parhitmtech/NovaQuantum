@@ -2,8 +2,8 @@
 
 A design for the quantum phase of the roadmap, after the memory-budgets work (MEMORY_BUDGETS.md) and the LLM
 infrastructure (NovaLM, NovaDB). It builds on the pipeline QUANTUM.md describes: `qnova` logical gates, native gates,
-`--qnova-schedule` (placement, routing by moves, layers), and `--qnova-to-atom` (timed instructions). Status: QM1 and QM2 built;
-the rest proposed, milestone by milestone below.
+`--qnova-schedule` (placement, routing by moves, layers), and `--qnova-to-atom` (timed instructions). Status: QM1, QM2 and QM3
+built; the rest proposed, milestone by milestone below.
 
 ## 1. Where the model is simple today
 
@@ -72,6 +72,30 @@ zone as memory. Before a cz both atoms must be in the entangling zone; after it 
 atom that is used again soon saves two moves; the zone fills, and something must leave. The classical answer is
 Belady's: evict the atom whose next use is furthest away. The scheduler computes each qubit's next use (the
 circuit is SSA, so it is the next op on the qubit's chain) and allocates slots greedily in program order.
+
+As built (`--qnova-schedule` on a machine with a Rydberg zone and a zone it does not reach): each atom has a home
+site in storage (the zone named `storage`, row by row). A slot is two neighbouring sites in the entangling zone,
+slots farther apart than the blockade radius. Between gates a slot holds at most one atom, its resident: the pulse
+is global, so two atoms left side by side would get a cz nobody asked for. A cz's partner joins a resident; if
+neither atom is resident, a free slot is taken, or the resident whose next cz is furthest away goes home (Belady).
+After the cz the atom used sooner stays and the other goes home. `zone-policy=return` sends both home, the baseline.
+`--qnova-to-atom` rejects a cz outside the Rydberg zone.
+
+On `machines/example-zoned.json` (four slots), after `--qnova-decompose`:
+
+| Circuit | Moves, Belady | Moves, return | Time, Belady | Time, return |
+|---|---|---|---|---|
+| QFT, 8 qubits | 118 | 224 | 8.86 ms | 9.18 ms |
+| GHZ, 12 (one control) | 23 | 44 | 2.79 ms | 2.79 ms |
+| CX chain, 12 | 23 | 44 | 2.79 ms | 2.48 ms |
+| 40 random CX, 10 | 58 | 100 | 4.85 ms | 6.25 ms |
+
+Moves roughly halve, and each move is an error chance (QM4). Time follows less closely: moves run in sweeps, so two
+moves in one sweep cost one; and a joiner must wait for the slot site the last partner leaves (the two cannot share a
+sweep, their rows cross), where the baseline takes a fresh slot. On the chain that makes Belady slower. A slot with a
+site on each side of the resident, the partners alternating, would remove the wait; it is not built. On the default
+machine (one zone the pulse reaches everywhere) the same circuits need 7 to 16 moves: zones cost moves, and buy
+storage that the pulse and its crosstalk do not reach, which QM4's fidelity estimate will price.
 
 ## 6. Fidelity budgets (QM4)
 

@@ -2,11 +2,14 @@
 // RUN: %t.exe | FileCheck %s
 // RUN: nova-compile %s --logical -o %t.logical
 // RUN: %t.logical | FileCheck %s
+// RUN: nova-compile %s --hardware --machine=%S/../QNova/Inputs/zoned.json -o %t.zoned
+// RUN: %t.zoned | FileCheck %s
 //
 // A circuit compiled all the way down, to the neutral-atom machine's timed instructions (--hardware), and run on the
 // simulator by site: a load puts an atom at a site, a move carries it, each pulse acts on the atom at its site. It
 // gives the circuit's probabilities, as written (--logical), so no step from logical gates to hardware instructions
-// changed what the circuit computes. (The GHZ state of a, b, c, then cx(c, a) and cx(a, c), which leave a in |0>; d
+// changed what the circuit computes; and on a zoned machine, its atoms carried between storage and the entangling
+// zone (QUANTUM_MACHINE.md, QM3). (The GHZ state of a, b, c, then cx(c, a) and cx(a, c), which leave a in |0>; d
 // rotated to |1> with probability 0.75.)
 
 // TIME: atom-timing @main: {{[0-9]+}} layers, {{[0-9]+}} instructions
