@@ -332,7 +332,7 @@ Measured on the same A100 (SOL, SmolLM2-135M):
 launch. Small grids run their loops one chunk after another, nothing overlaps from kernel to kernel, and the host
 waits on each token's four bytes.
 
-**One CUDA graph per step** (written, not yet measured). A graph replays its launches with the arguments they were
+**One CUDA graph per step.** A graph replays its launches with the arguments they were
 recorded with, so nothing in a step may come from the host:
 - **The position on the device.** The position and the length after it are a two-float state there. `rope` indexes
   its angle tables by it, `kv_store` finds the block through the block table and the slot, `attend` reads the
@@ -345,9 +345,26 @@ NovaLM's `GpuModel::capture` records one step's 214 launches from its stream (`c
 and `step` then replays it (`cuGraphLaunch`): one launch a token. `gpu-check` generates both ways and requires the
 CPU's tokens from each. `llama_check.py` runs the same state-driven sequence against NovaLM on the CPU.
 
+Measured on the A100 (SOL):
+
+| | Launches a token | Tokens/s | Tokens |
+|---|---:|---:|---|
+| Fused | 214 | 155.3 | the CPU's |
+| Fused, one CUDA graph a step | 1 | 161.5 | the CPU's |
+
+The graph gains 4%, so launch overhead was not what held it back. The time is in the kernels: about 6 ms a token
+over 214 of them, some 28 µs each. A projection is a few dozen programs (36 for 576 rows), each walking the columns
+64 at a time. Every step waits on its load before the next, since Triton's pipeliner stages the loads that feed
+`tt.dot`, not these (0 `cp.async` in every kernel's PTX). So it is memory latency, one load at a time, with most of
+the GPU idle.
+
+The next change follows from that: blocks 1024 columns wide, so a projection of 576 columns is one step and the
+down projection two, and a few rows a program so that many more programs are in flight. A profile (`nsys`) on SOL
+gives each kernel's time to confirm where it goes.
+
 Still to do, by expected payoff:
-- **More work per launch.** The columns of a projection split across programs (split-K), and the next weight
-  chunk's load staged while this one computes.
+- **Shorter latency chains.** Column blocks of 1024 (one or two steps a projection, not 9 to 24) and more programs
+  in flight, then split-K for the widest. The graph showed this, not launches, is the bottleneck.
 - **bf16 weights,** half the bytes, once latency no longer dominates.
 - **Batching:** the L4 scheduler's sequences become `attend`'s grid axis, and the projections `tile.dot` (tensor
   cores).
