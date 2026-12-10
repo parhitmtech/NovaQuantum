@@ -3,6 +3,7 @@
 # compiled to cubins by Triton, then `novalm gpu-check`: every step's logits and next token against NovaLM's CPU
 # forward pass, and both one's tokens per second. From this directory on SOL:
 #   sbatch run_llama_sol.sh PATH/smollm2-135m.nvw
+#   PROFILE=1 sbatch run_llama_sol.sh PATH/smollm2-135m.nvw     also each kernel's GPU time, from NVIDIA's nsys
 # NovaLM's tool is built here with cargo first if it is not yet (Rust: `module load rust`, or rustup in your home).
 # The output lands in nova-llama-<job id>.out here.
 #SBATCH --job-name=nova-llama
@@ -25,3 +26,9 @@ for k in embed norm_matvec matvec_add swiglu_matvec_add rope kv_store attend arg
     "$PYTHON" compile_ttir.py ttir/llama-$k.ttir --arch 80 --out llama-cubins
 done
 "$NOVALM" gpu-check "$MODEL" llama-cubins
+if [ -n "$PROFILE" ]; then
+    command -v nsys >/dev/null || module load cuda 2>/dev/null || true
+    # Each kernel's share of the GPU's time over a short generation: where a token's time goes
+    nsys profile --stats=false -o nova-llama-profile --force-overwrite true "$NOVALM" gpu-check "$MODEL" llama-cubins --tokens 16 >/dev/null
+    nsys stats --report cuda_gpu_kern_sum --format table nova-llama-profile.nsys-rep
+fi

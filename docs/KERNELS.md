@@ -358,13 +358,15 @@ over 214 of them, some 28 µs each. A projection is a few dozen programs (36 for
 `tt.dot`, not these (0 `cp.async` in every kernel's PTX). So it is memory latency, one load at a time, with most of
 the GPU idle.
 
-The next change follows from that: blocks 1024 columns wide, so a projection of 576 columns is one step and the
-down projection two, and a few rows a program so that many more programs are in flight. A profile (`nsys`) on SOL
-gives each kernel's time to confirm where it goes.
+The next change follows from that, and is made (not yet measured): the projections' blocks are 1024 columns wide,
+so a projection of 576 columns is one step (it was 9) and the down projection two (it was 24), and a program takes
+4 rows, so a 576-row projection is 144 programs in flight (it was 36). The 4 x 1024 tiles spill no registers (no
+local loads or stores in the PTX). `PROFILE=1 sbatch run_llama_sol.sh ...` adds each kernel's GPU time from NVIDIA's
+`nsys`, to confirm where a token's time goes.
 
 Still to do, by expected payoff:
-- **Shorter latency chains.** Column blocks of 1024 (one or two steps a projection, not 9 to 24) and more programs
-  in flight, then split-K for the widest. The graph showed this, not launches, is the bottleneck.
+- **Shorter latency chains.** Column blocks of 1024 and 4 rows a program (made, awaiting SOL), then split-K for the
+  widest. The graph showed this, not launches, is the bottleneck.
 - **bf16 weights,** half the bytes, once latency no longer dominates.
 - **Batching:** the L4 scheduler's sequences become `attend`'s grid axis, and the projections `tile.dot` (tensor
   cores).
