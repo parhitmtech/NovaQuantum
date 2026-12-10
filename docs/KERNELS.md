@@ -240,14 +240,17 @@ arithmetic:
 
 | Kernel | Does | Its form |
 |---|---|---|
-| `embed` | the token's row of the embedding table | a load at `token * hidden` |
-| `rmsnorm` | `x / sqrt(mean(x^2) + eps) * w` | two loops over 64 at a time; `tile.sqrt` (`math.sqrt`), new here |
-| `matvec` | every projection, and the output layer: `y = W x` | 64 rows a program, `sum(W * row(x), 1)` over 64 columns at a time |
-| `rope` | each head rotated, `rotate_half` | element i with `i + head_dim / 2`; the angles from NovaLM's formula |
+| `embed` | the token's row of the embedding table | the token read from the device (the last argmax), `int(...)` of a block |
+| `norm_matvec` | `y = W (RMSNorm(x) * w)`: q/k/v (one joined matrix), gate/up (joined), the output layer | each program recomputes the norm (`tile.sqrt`), then 16 rows over 64 columns at a time |
+| `rope` | every head rotated, `rotate_half` | q's heads and k's side by side, one launch; the angles a table indexed by position |
 | `kv_store` | this position's key and value into the paged pool | NovaLM's `kv.rs` layout |
 | `attend` | decode attention over the pool | D4's kernel, for any head dimension up to 64 (masked) |
-| `swiglu` | `silu(gate) * up` | `g / (1 + exp(-g)) * u`, as NovaLM writes it |
-| `residual` | `x += y` | |
+| `matvec_add` | `y += W x`: the output projection into the residual | 16 rows a program |
+| `swiglu_matvec_add` | `y += W (silu(gate) * up)`: the down projection into the residual | SwiGLU computed as the projection reads its input |
+| `argmax` | the next token, on the device | the first index of the largest value, as NovaLM's argmax; one number comes back |
+
+A layer is 7 launches. The first GPU version, with a kernel per operation (`rmsnorm`, `matvec`, `swiglu`,
+`residual`), took 16, and its measurements below are of that version.
 
 The sizes are arguments and blocks are 64 wide and masked, so one file serves any Llama. 
 `compiler/kernels/nova/llama_check.py` runs them in `model.rs`'s order on the CPU, through their Triton IR and the NumPy
@@ -303,13 +306,22 @@ answer on a real model. The speed is overhead, not arithmetic:
 - **Host round trips.** RoPE's angles and the length are copied in every token, and all 49,152 logits copied out
   for the argmax.
 
-Next, by payoff:
-1. **Fewer launches.** Fuse q, k and v into one projection, and gate with up; fold RMSNorm into the projection after
-   it; then one CUDA graph per step.
-2. **Full occupancy.** 16 rows a program in `matvec`, or the columns split across programs.
-3. **Stay on the device.** A RoPE table on the GPU, and the argmax there, so one int comes back per token.
-4. **Batching.** The L4 scheduler's sequences become `attend`'s grid axis, and the projections become `tile.dot`
-   (tensor cores).
+What has been done about it (the fused kernels in the table above, and NovaLM's `gpu.rs` to match):
+1. **Fewer launches.** q, k and v are one projection and gate and up another, their weights joined when NovaLM loads
+   them. RMSNorm, the residual adds and SwiGLU ride with the projections, and RoPE is one launch for q's and k's
+   heads. 483 launches a token become 213 for SmolLM2.
+2. **Occupancy.** 16 rows a program: a 576-row projection is 36 programs, and q/k/v together 60.
+3. **On the device.** RoPE's angles and the lengths are tables indexed by a pointer offset, and the token stays there
+   (argmax writes it, embed reads it). A generated token costs the host four bytes, not 49,152 logits.
+
+`novalm gpu-check` now also generates on the GPU alone, reading back only each chosen token, and requires the
+CPU's tokens. The CPU check (`llama_check.py`, the same fused sequence) matches NovaLM on its tiny model and on
+SmolLM2-135M. The new speed is the next SOL run's to measure.
+
+Still to do:
+- **One CUDA graph per step,** which needs the per-position arguments (block, slot, lengths) read from the device;
+- **Batching:** the L4 scheduler's sequences become `attend`'s grid axis, and the projections `tile.dot` (tensor
+  cores).
 
 ## 8. On the GPU: the first measurements
 

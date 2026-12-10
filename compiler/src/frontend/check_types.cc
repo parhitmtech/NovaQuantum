@@ -1224,6 +1224,8 @@ namespace {
                         return Unknown;
                     }
                     if (types.size() != 1) error(n, DiagCode::InvalidConversion, "'" + text(callee) + "(...)' converts one value");
+                    else if (kind(types[0]) == TypeKind::Block && in_kernel() && t != Double)  // a block, lane by lane
+                        return block_of(t);
                     else if (!is_number(types[0]) && types[0] != Unknown)
                     {
                         error(n, DiagCode::InvalidConversion, "'" + text(callee) + "(...)' converts a number, not " + a_name(types[0]));

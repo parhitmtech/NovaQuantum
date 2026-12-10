@@ -29,11 +29,15 @@ def cdiv(a, b):
 
 
 class Llama:
+    """The fused decode step, in the order NovaLM's src/gpu.rs launches it (and with its buffers): q, k and v's weights
+    joined into one projection and gate and up into another, RoPE's angles and the lengths as tables indexed by
+    position (a pointer offset), and the token kept on the device, written by argmax and read by embed"""
+
     def __init__(self, nova_compile, source, weights_dir):
-        names = ["embed", "rmsnorm", "matvec", "rope", "kv_store", "attend", "swiglu", "residual"]
+        names = ["embed", "norm_matvec", "matvec_add", "swiglu_matvec_add", "rope", "kv_store", "attend", "argmax"]
         self.k = {n: emit(nova_compile, source, n) for n in names}
         self.c = json.load(open(os.path.join(weights_dir, "config.json")))
-        self.w = lambda name: np.load(os.path.join(weights_dir, name + ".npy")).ravel()
+        self.w = lambda name: np.load(os.path.join(weights_dir, name + ".npy")).ravel().astype(F32)
         c = self.c
         self.hidden, self.layers = c["hidden_size"], c["num_hidden_layers"]
         self.heads, self.kv_heads = c["num_attention_heads"], c.get("num_key_value_heads", c["num_attention_heads"])
@@ -41,73 +45,65 @@ class Llama:
         self.mlp, self.vocab = c["intermediate_size"], c["vocab_size"]
         self.eps, self.theta = F32(c.get("rms_norm_eps", 1e-5)), F32(c.get("rope_theta", 10000.0))
         self.tied = c.get("tie_word_embeddings", False)
-        self.weights = {}
-
-    def W(self, name):
-        if name not in self.weights:
-            self.weights[name] = Ptr(self.w(name).astype(F32), None)
-        return self.weights[name]
+        self.launches = 0
+        self.joined = {}
+        for l in range(self.layers):  # as gpu.rs joins them when it loads the model
+            p = "model.layers.%d." % l
+            self.joined[l] = (np.concatenate([self.w(p + "self_attn.%s_proj.weight" % x) for x in "qkv"]),
+                              np.concatenate([self.w(p + "mlp.%s_proj.weight" % x) for x in ("gate", "up")]))
 
     def run(self, name, args, grid):
+        self.launches += 1
         self.k[name].run(args, grid)
 
-    def matvec(self, wname, x, rows, cols):
-        y = np.zeros(rows, F32)
-        self.run("matvec", [self.W(wname), Ptr(x, None), Ptr(y, None), I32(rows), I32(cols)], (cdiv(rows, 64), 1, 1))
-        return y
-
-    def norm(self, x, wname):
-        out = np.zeros_like(x)
-        self.run("rmsnorm", [Ptr(x, None), self.W(wname), Ptr(out, None), I32(x.size), self.eps], (1, 1, 1))
-        return out
-
-    def angles(self, pos):  # NovaLM's rope_angles, in f32
+    def tables(self, positions):  # NovaLM's rope_angles for every position, in f32; and the lengths, p + 1
         half = self.hd // 2
-        i = np.arange(half, dtype=F32)
-        freq = F32(1) / np.power(self.theta, F32(2) * i / F32(self.hd))
-        a = F32(pos) * freq
-        return np.cos(a).astype(F32), np.sin(a).astype(F32)
+        freq = F32(1) / np.power(self.theta, F32(2) * np.arange(half, dtype=F32) / F32(self.hd))
+        a = np.arange(positions, dtype=F32)[:, None] * freq[None, :]
+        return np.cos(a).astype(F32).ravel(), np.sin(a).astype(F32).ravel(), np.arange(1, positions + 1, dtype=I32)
 
     def logits(self, tokens):
-        H, KV, D, L = self.heads, self.kv_heads, self.hd, self.layers
-        kv_dim = KV * D
+        H, KV, D, L, hid = self.heads, self.kv_heads, self.hd, self.layers, self.hidden
+        kv_dim, qkv_rows = KV * D, H * D + 2 * KV * D
         blocks = cdiv(len(tokens), 16) + 2
         pool_k, pool_v = np.zeros(blocks * L * 16 * kv_dim, F32), np.zeros(blocks * L * 16 * kv_dim, F32)
         table = np.random.default_rng(3).permutation(blocks).astype(I32)  # one sequence, its blocks shuffled
-        out = []
-        for pos, token in enumerate(tokens):
-            x = np.zeros(self.hidden, F32)
-            self.run("embed", [self.W("model.embed_tokens.weight"), Ptr(x, None), I32(token), I32(self.hidden)],
-                     (cdiv(self.hidden, 64), 1, 1))
-            cos, sin = self.angles(pos)
+        cos, sin, lens = self.tables(len(tokens))
+        half = D // 2
+        embed = self.w("model.embed_tokens.weight")
+        head = embed if self.tied else self.w("lm_head.weight")
+        token = np.zeros(1, F32)  # the device's token: argmax writes it, embed reads it
+        x, qkv, att = np.zeros(hid, F32), np.zeros(qkv_rows, F32), np.zeros(H * D, F32)
+        gu, logits = np.zeros(2 * self.mlp, F32), np.zeros(self.vocab, F32)
+        P = lambda a: Ptr(a, None)
+        out, argmaxes = [], []
+        for pos, t in enumerate(tokens):
+            token[0] = t  # the host writes the token while it feeds the prompt (here every one: logits are compared)
+            self.run("embed", [P(embed), P(token), P(x), I32(hid)], (cdiv(hid, 64), 1, 1))
             for l in range(L):
                 p = "model.layers.%d." % l
-                h = self.norm(x, p + "input_layernorm.weight")
-                q = self.matvec(p + "self_attn.q_proj.weight", h, H * D, self.hidden)
-                k = self.matvec(p + "self_attn.k_proj.weight", h, kv_dim, self.hidden)
-                v = self.matvec(p + "self_attn.v_proj.weight", h, kv_dim, self.hidden)
-                self.run("rope", [Ptr(q, None), Ptr(cos, None), Ptr(sin, None), I32(D)], (H, 1, 1))
-                self.run("rope", [Ptr(k, None), Ptr(cos, None), Ptr(sin, None), I32(D)], (KV, 1, 1))
-                self.run("kv_store", [Ptr(k, None), Ptr(v, None), Ptr(pool_k, None), Ptr(pool_v, None),
+                wqkv, wgu = self.joined[l]
+                self.run("norm_matvec", [P(x), P(self.w(p + "input_layernorm.weight")), P(wqkv), P(qkv),
+                                         I32(qkv_rows), I32(hid), self.eps], (cdiv(qkv_rows, 16), 1, 1))
+                self.run("rope", [P(qkv), P(cos[pos * half:]), P(sin[pos * half:]), I32(D)], (H + KV, 1, 1))
+                self.run("kv_store", [P(qkv[H * D:]), P(qkv[H * D + kv_dim:]), P(pool_k), P(pool_v),
                                       I32(table[pos // 16]), I32(pos % 16), I32(l), I32(L), I32(kv_dim)],
                          (cdiv(kv_dim, 64), 1, 1))
-                att = np.zeros(H * D, F32)
-                self.run("attend", [Ptr(q, None), Ptr(pool_k, None), Ptr(pool_v, None), Ptr(table, None),
-                                    Ptr(np.array([pos + 1], I32), None), Ptr(att, None), I32(pos + 1), I32(blocks),
-                                    I32(l), I32(L), I32(H), I32(KV), I32(D), F32(1 / math.sqrt(D))], (1, H, 1))
-                o = self.matvec(p + "self_attn.o_proj.weight", att, self.hidden, H * D)
-                self.run("residual", [Ptr(x, None), Ptr(o, None), I32(self.hidden)], (cdiv(self.hidden, 64), 1, 1))
-                h = self.norm(x, p + "post_attention_layernorm.weight")
-                g = self.matvec(p + "mlp.gate_proj.weight", h, self.mlp, self.hidden)
-                u = self.matvec(p + "mlp.up_proj.weight", h, self.mlp, self.hidden)
-                a = np.zeros(self.mlp, F32)
-                self.run("swiglu", [Ptr(g, None), Ptr(u, None), Ptr(a, None), I32(self.mlp)], (cdiv(self.mlp, 64), 1, 1))
-                d = self.matvec(p + "mlp.down_proj.weight", a, self.hidden, self.mlp)
-                self.run("residual", [Ptr(x, None), Ptr(d, None), I32(self.hidden)], (cdiv(self.hidden, 64), 1, 1))
-            h = self.norm(x, "model.norm.weight")
-            head = "model.embed_tokens.weight" if self.tied else "lm_head.weight"
-            out.append(self.matvec(head, h, self.vocab, self.hidden))
-        return out
+                self.run("attend", [P(qkv), P(pool_k), P(pool_v), P(table), P(lens[pos:]), P(att), I32(pos + 1),
+                                    I32(blocks), I32(l), I32(L), I32(H), I32(KV), I32(D), F32(1 / math.sqrt(D))],
+                         (1, H, 1))
+                self.run("matvec_add", [P(self.w(p + "self_attn.o_proj.weight")), P(att), P(x), I32(hid), I32(H * D)],
+                         (cdiv(hid, 16), 1, 1))
+                self.run("norm_matvec", [P(x), P(self.w(p + "post_attention_layernorm.weight")), P(wgu), P(gu),
+                                         I32(2 * self.mlp), I32(hid), self.eps], (cdiv(2 * self.mlp, 16), 1, 1))
+                self.run("swiglu_matvec_add", [P(self.w(p + "mlp.down_proj.weight")), P(gu), P(x), I32(hid),
+                                               I32(self.mlp)], (cdiv(hid, 16), 1, 1))
+            self.run("norm_matvec", [P(x), P(self.w("model.norm.weight")), P(head), P(logits), I32(self.vocab),
+                                     I32(hid), self.eps], (cdiv(self.vocab, 16), 1, 1))
+            self.run("argmax", [P(logits), P(token), I32(self.vocab)], (1, 1, 1))
+            out.append(logits.copy())
+            argmaxes.append(int(token[0]))
+        return out, argmaxes
 
 
 def main():
@@ -131,17 +127,18 @@ def main():
                              capture_output=True, text=True).stdout.split("\n")
         ref = [np.array([float(x) for x in line.split()], F32) for line in ref if line.strip()]
         llama = Llama(a.nova_compile, os.path.join(root, "examples", "kernels", "llama.nova"), dump)
-        got = llama.logits(a.tokens)
+        got, argmaxes = llama.logits(a.tokens)
     worst, same = 0.0, 0
     for pos, (g, r) in enumerate(zip(got, ref)):
         err = float(np.max(np.abs(g - r)) / np.max(np.abs(r)))
         worst = max(worst, err)
-        same += int(np.argmax(g) == np.argmax(r))
+        same += int(np.argmax(g) == np.argmax(r) == argmaxes[pos])  # the device's argmax too
     name = os.path.basename(a.model) if a.model else "NovaLM's tiny model"
     print("%s (%d layers, hidden %d, %d heads on %d KV heads of %d): %d tokens" %
           (name, llama.layers, llama.hidden, llama.heads, llama.kv_heads, llama.hd, len(a.tokens)))
     print("largest difference from NovaLM's logits, relative: %.2e (within %.0e)" % (worst, a.tolerance))
-    print("the same next token at %d of %d positions" % (same, len(a.tokens)))
+    print("the same next token at %d of %d positions (the argmax kernel's too); %d launches a token"
+          % (same, len(a.tokens), llama.launches // len(a.tokens)))
     ok = worst <= a.tolerance and same == len(a.tokens)
     print("ok" if ok else "FAILED")
     return 0 if ok else 1

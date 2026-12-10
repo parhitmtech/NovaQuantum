@@ -21,7 +21,7 @@ if [ ! -x "$NOVALM" ]; then
     cargo build --release --manifest-path ../../third_party/NovaLM/Cargo.toml --bin novalm
 fi
 mkdir -p llama-cubins
-for k in embed rmsnorm matvec rope kv_store attend swiglu residual; do
+for k in embed norm_matvec matvec_add swiglu_matvec_add rope kv_store attend argmax; do
     "$PYTHON" compile_ttir.py ttir/llama-$k.ttir --arch 80 --out llama-cubins
 done
 "$NOVALM" gpu-check "$MODEL" llama-cubins
