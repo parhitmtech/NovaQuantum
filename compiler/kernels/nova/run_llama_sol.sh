@@ -22,7 +22,7 @@ if [ ! -x "$NOVALM" ]; then
     cargo build --release --manifest-path ../../third_party/NovaLM/Cargo.toml --bin novalm
 fi
 mkdir -p llama-cubins
-for k in embed norm_matvec rmsnorm matvec matvec_head matvec_add swiglu_matvec_add rope kv_store attend_split attend_combine argmax_blocks argmax_final advance; do
+for k in embed norm_matvec rmsnorm matvec matvec_head matvec_add swiglu_matvec_add rope_store attend_split attend_combine argmax_blocks argmax_final advance; do
     # The projections at 8 warps, the shape run_sweep.py found fastest on an A100; the rest at 4
     case $k in norm_matvec|matvec|matvec_head|matvec_add|swiglu_matvec_add) warps=8 ;; *) warps=4 ;; esac
     "$PYTHON" compile_ttir.py ttir/llama-$k.ttir --arch 80 --num-warps $warps --out llama-cubins
@@ -37,6 +37,6 @@ if [ -n "$PROFILE" ]; then
     fi
     command -v nsys >/dev/null || { echo "no nsys: set NVHPC_MODULE to an nvhpc module (module avail nvhpc)"; exit 0; }
     # Each kernel's share of the GPU's time over a short generation: where a token's time goes
-    nsys profile --stats=false -o nova-llama-profile --force-overwrite true "$NOVALM" gpu-check "$MODEL" llama-cubins --tokens 16 >/dev/null
+    nsys profile --stats=false -o nova-llama-profile --force-overwrite true "$NOVALM" gpu-check "$MODEL" llama-cubins >/dev/null
     nsys stats --force-export=true --report cuda_gpu_kern_sum --format table nova-llama-profile.nsys-rep
 fi

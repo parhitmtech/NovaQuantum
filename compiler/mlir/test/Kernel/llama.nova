@@ -11,10 +11,8 @@
 # RUN: %compile_ttir %t/matvec_add.ttir --out %t | FileCheck %s --check-prefix=TRITON-MATVEC-ADD
 # RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=swiglu_matvec_add -o %t/swiglu_matvec_add.ttir
 # RUN: %compile_ttir %t/swiglu_matvec_add.ttir --out %t | FileCheck %s --check-prefix=TRITON-SWIGLU-MATVEC-ADD
-# RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=rope -o %t/rope.ttir
-# RUN: %compile_ttir %t/rope.ttir --out %t | FileCheck %s --check-prefix=TRITON-ROPE
-# RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=kv_store -o %t/kv_store.ttir
-# RUN: %compile_ttir %t/kv_store.ttir --out %t | FileCheck %s --check-prefix=TRITON-KV-STORE
+# RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=rope_store -o %t/rope_store.ttir
+# RUN: %compile_ttir %t/rope_store.ttir --out %t | FileCheck %s --check-prefix=TRITON-ROPE-STORE
 # RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=attend_split -o %t/attend_split.ttir
 # RUN: %compile_ttir %t/attend_split.ttir --out %t | FileCheck %s --check-prefix=TRITON-ATTEND
 # RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=attend_combine -o %t/attend_combine.ttir
@@ -28,13 +26,13 @@
 # RUN: ls %t | FileCheck %s --check-prefix=CUBINS
 #
 # NovaLM's decode step as Nova kernels (examples/kernels/llama.nova; docs/KERNELS.md, L7), fused as NovaLM's GPU path
-# launches them (9 a layer: RMSNorm with q/k/v, RoPE, the paged KV write, attention in parts and their sum, the output projection into the
+# launches them (8 a layer: RMSNorm with q/k/v, RoPE with the paged KV write, attention in parts and their sum, the output projection into the
 # residual, RMSNorm once, gate/up, SwiGLU into the down projection), and the argmax on the device, run on the
 # CPU through their Triton IR (compiler/kernels/nova/llama_check.py), each position's logits against NovaLM's own
 # forward pass on its tiny model (head dimension 8, so the 64-wide blocks are masked).
 
 # CHECK: NovaLM's tiny model (2 layers, hidden 32, 4 heads on 2 KV heads of 8): 8 tokens
-# CHECK: the same next token at 8 of 8 positions (the argmax kernel's too); 24 launches a token
+# CHECK: the same next token at 8 of 8 positions (the argmax kernel's too); 22 launches a token
 # CHECK: split attention, 300 of 300 positions in 10 parts
 # CHECK: split attention, 45 of 300 positions in 10 parts
 # CHECK: ok
@@ -44,8 +42,7 @@
 # TRITON-MATVEC-HEAD: sm_80: matvec_head;
 # TRITON-MATVEC-ADD: sm_80: matvec_add;
 # TRITON-SWIGLU-MATVEC-ADD: sm_80: swiglu_matvec_add;
-# TRITON-ROPE: sm_80: rope;
-# TRITON-KV-STORE: sm_80: kv_store;
+# TRITON-ROPE-STORE: sm_80: rope_store;
 # TRITON-ATTEND: sm_80: attend_split;
 # TRITON-COMBINE: sm_80: attend_combine;
 # TRITON-ARGMAX-BLOCKS: sm_80: argmax_blocks;

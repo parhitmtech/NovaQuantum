@@ -2,7 +2,7 @@
 # written as Nova kernels, the layout and arithmetic of NovaLM's model.rs. compiler/kernels/nova/llama_check.py runs
 # them on the CPU (through Triton IR, ttir_interp.py) against NovaLM's logits; NovaLM's src/gpu.rs launches them.
 #
-# Fused, so a layer is 9 launches (the first GPU version took 16): the q/k/v projection takes its RMSNorm with it, a
+# Fused, so a layer is 8 launches (the first GPU version took 16): the q/k/v projection takes its RMSNorm with it, a
 # projection adds into the residual or takes SwiGLU's product as its input; q, k and v are one projection (their
 # weights joined when they are loaded), and gate and up another. Gate/up and the output layer take their input
 # normalized once by rmsnorm instead: with one row (or 8) a program, thousands of programs each recomputing the norm
@@ -13,8 +13,9 @@
 #   rmsnorm             RMSNorm(x) * nw once, one program: the input of gate/up and of the output layer
 #   matvec              y = W x: gate/up, one row a program
 #   matvec_head         the same for the output layer, 8 rows a program
-#   rope                every head rotated by position (q's heads and k's, side by side), rotate_half
-#   kv_store            this position's key and value into NovaLM's paged pool
+#   rope_store          every head rotated by position (q's heads and k's, side by side, rotate_half); the programs
+#                       of k's heads also write the rotated key and its value into NovaLM's paged pool (one kernel,
+#                       where rope and kv_store were two of about 2 us each)
 #   attend_split        decode attention over the pool, split along the sequence as well as by head (flash-decoding):
 #                       program (part, head) takes `chunk` positions, 16 at a time, masked past the length (read
 #                       from the device: a loop's bound cannot be), and leaves its largest score, its sum of
@@ -29,7 +30,7 @@
 #   advance             the position and the length, on the device, one on
 #
 # Nothing in a step depends on the host: the position and length are a state on the device (state[0], state[1]) that
-# rope, kv_store and attend read and advance moves on, and the token is read by embed from where argmax left it. So a
+# rope_store and attend_split read and advance moves on, and the token is read by embed from where argmax left it. So a
 # step's launches are the same from token to token, and NovaLM records them once as a CUDA graph and replays it.
 #
 # Sizes are arguments; blocks are masked, so the same kernels serve NovaLM's tiny model (hidden 32, head dimension 8)
@@ -120,8 +121,9 @@ def swiglu_matvec_add(Tensor w, Tensor gu, Tensor y, int rows, int cols):
     tile.store(y, r, tile.load(y, r, r < rows) + acc, r < rows)
 
 @kernel
-def rope(Tensor x, Tensor cos, Tensor sin, Tensor state, int head_dim):
-    int base = tile.program_id(0) * head_dim
+def rope_store(Tensor x, Tensor cos, Tensor sin, Tensor state, Tensor keys, Tensor values, Tensor tables, int heads, int kv_heads, int head_dim, int layer, int layers):
+    int h = tile.program_id(0)
+    int base = h * head_dim
     int half = head_dim / 2
     Block<int> i = tile.arange(0, 64)
     Block<bool> m = i < half
@@ -130,17 +132,21 @@ def rope(Tensor x, Tensor cos, Tensor sin, Tensor state, int head_dim):
     Block<float> b = tile.load(x, base + half + i, m)
     Block<float> c = tile.load(cos, p * half + i, m)
     Block<float> s = tile.load(sin, p * half + i, m)
-    tile.store(x, base + i, a * c - b * s, m)
-    tile.store(x, base + half + i, b * c + a * s, m)
-
-@kernel
-def kv_store(Tensor k, Tensor v, Tensor keys, Tensor values, Tensor tables, Tensor state, int layer, int layers, int kv_dim):
-    Block<int> i = tile.program_id(0) * 64 + tile.arange(0, 64)
-    Block<int> p = int(tile.load(state, i * 0))
+    Block<float> ra = a * c - b * s
+    Block<float> rb = b * c + a * s
+    tile.store(x, base + i, ra, m)
+    tile.store(x, base + half + i, rb, m)
+    # a program of k's heads (heads .. heads + kv_heads - 1) also writes the rotated key and its value into the pool;
+    # its KV head is h % kv_heads, as heads is a multiple of kv_heads
+    Block<bool> mk = m and (i * 0 + h >= heads)
+    int j = h % kv_heads
     Block<int> block = tile.load_int(tables, p / 16)
-    Block<int> at = ((block * layers + layer) * 16 + p % 16) * kv_dim
-    tile.store(keys, at + i, tile.load(k, i, i < kv_dim), i < kv_dim)
-    tile.store(values, at + i, tile.load(v, i, i < kv_dim), i < kv_dim)
+    Block<int> at = ((block * layers + layer) * 16 + p % 16) * (kv_heads * head_dim) + j * head_dim
+    int vbase = (heads + kv_heads + j) * head_dim
+    tile.store(keys, at + i, ra, mk)
+    tile.store(keys, at + half + i, rb, mk)
+    tile.store(values, at + i, tile.load(x, vbase + i, mk), mk)
+    tile.store(values, at + half + i, tile.load(x, vbase + half + i, mk), mk)
 
 @kernel
 def attend_split(Tensor q, Tensor keys, Tensor values, Tensor tables, Tensor lens, Tensor pm, Tensor pl, Tensor pacc, int chunk, int layer, int layers, int heads, int kv_heads, int head_dim, float scale):
