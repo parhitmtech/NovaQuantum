@@ -237,11 +237,13 @@ faster step by step:
 | Wider blocks of work per kernel, one CUDA graph per token | 384 |
 | Block shapes chosen by a sweep against cuBLAS | 517 |
 | RMSNorm computed once instead of in every program | 629 |
-| Attention split along the sequence as well as by head | **730** |
+| Attention split along the sequence as well as by head | 730 |
+| RoPE and the KV-cache write in one kernel | **742** |
+| The same with bf16 weights | **750** |
 
 Each step was guided by a profile: first launch overhead, then memory latency inside the kernels, then the shape of
-each kernel's work. Reading all the weights once takes about 0.36 ms on an A100, so the limit is about 2,800 tokens
-per second, and there is still room to go.
+each kernel's work. bf16 weights halve the bytes read but gain only 2%: at this model's size each kernel's time is
+mostly a fixed cost of a few microseconds, not memory traffic. Getting much faster needs fewer, larger kernels.
 
 ## Memory budgets, language models and vector search
 
@@ -616,7 +618,7 @@ flowchart TB
   KV cache ([KERNELS.md](docs/KERNELS.md)).
 
 **Now: NovaLM on the GPU (L7).** SmolLM2-135M runs on an A100 with Nova's kernels, gives exactly the CPU's tokens,
-and reaches 730 tokens per second. L7 is finished when it reaches 1,000 tokens per second in FP32, runs with bf16
+and reaches 742 tokens per second (750 with bf16 weights). L7 is finished when it reaches 1,000 tokens per second in FP32, runs with bf16
 weights, and has been measured against a standard library on the same GPU.
 
 **Next.** Serving many requests at once on the GPU (L8), then a Triton backend for a simulated AI accelerator (E).

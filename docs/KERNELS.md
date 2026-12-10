@@ -387,8 +387,12 @@ Measured on the A100 (SOL, SmolLM2-135M), every version giving the CPU's tokens:
 | The same, one CUDA graph a step | 1 | 517.0 |
 | RMSNorm once for gate/up and the output layer | 246 | 532.1 |
 | The same, one CUDA graph a step | 1 | 629.1 |
-| **Attention split along the sequence** | 276 | **588.0** |
-| **The same, one CUDA graph a step** | 1 | **729.6** |
+| Attention split along the sequence | 276 | 588.0 |
+| The same, one CUDA graph a step | 1 | 729.6 |
+| **RoPE and the KV write in one kernel (`rope_store`)** | 246 | **609.9** |
+| **The same, one CUDA graph a step** | 1 | **742.3** |
+| **The same, bf16 matrices** (one job with f32's 597.1 / 738.0) | 246 | **603.4** |
+| **The same, one CUDA graph a step** | 1 | **750.2** |
 | CPU, one thread (the reference) | | 56-58 |
 
 The wide blocks gave 2.4x, where the graph had given 4%: the cost was each program's chain of loads, as the graph's
@@ -495,6 +499,30 @@ Still to do, by expected payoff:
   with, and `gpu-check` runs a bf16 model twice: with f32 matrices, then with bf16. In CI, `llama_check.py --bf16`
   runs the bf16 kernels on NovaLM's tiny model stored in bf16 (`novalm tiny OUT 1 --bf16`) against NovaLM's
   logits, and the interpreter reads bf16 as the upper half of an f32's bits.
+- **Measured** (one job, both precisions, the CPU's tokens in each, logits within 4.0e-6): `rope_store` takes 2.5 µs
+  where `rope` and `kv_store` took 4.4, so 742.3 tokens/s with the graph (from 729.6). bf16 matrices give 750.2
+  against f32's 738.0 in the same job, 2%:
+
+| Kernel | f32 | bf16 | Bytes it reads |
+|---|---:|---:|---|
+| `matvec` (gate/up) | 9.89 µs | 9.58 µs | 7.1 MB, 3.5 MB |
+| `norm_matvec` (q/k/v) | 8.58 µs | 8.59 µs | 2.2 MB, 1.1 MB |
+| `swiglu_matvec_add` (down) | 7.93 µs | 8.08 µs | 3.5 MB, 1.8 MB |
+| `matvec_add` (output projection) | 4.70 µs | 4.56 µs | 1.3 MB, 0.7 MB |
+| `matvec_head` (output layer) | 76.5 µs | 74.7 µs | 113 MB, 57 MB |
+
+  Halving the bytes left the times as they were: gate/up reads 720 GB/s in f32 and 370 GB/s in bf16 in the same
+  time. So at SmolLM2's size the projections are not bound by bandwidth but by a fixed cost a kernel: even
+  `advance`, which does nothing, takes 2 µs, and a projection's thousands of programs run in a few waves, each a
+  short chain of dependent steps (load, multiply, reduce across warps, store). With 246 launches a token those costs
+  are most of the 1.35 ms. The sweep found these shapes at cuBLAS's speed, so per-kernel tuning has little left; what
+  is left is fewer, larger kernels (a layer's attention or MLP block in one), which Triton makes hard without a
+  grid-wide barrier.
+
+  The output layer is the exception: in f32 it reads 113 MB in 76.5 µs, 1.48 TB/s, near the A100's peak, so it is
+  bound by bandwidth and bf16 should halve it. It reads only 760 GB/s in bf16. The likely cause is the block shape,
+  chosen for f32: 1024 columns over 8 warps is 4 elements a thread, a 16-byte load in f32 but an 8-byte one in bf16.
+  The bf16 kernels want their own sweep, with 8 elements a thread (2048 columns, or 4 warps).
 - **Batching:** the L4 scheduler's sequences become `attend`'s grid axis, and the projections `tile.dot` (tensor
   cores).
 
