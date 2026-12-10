@@ -1,5 +1,5 @@
 // RUN: nova-opt %s --atom-fidelity | FileCheck %s
-// RUN: nova-opt %s --atom-fidelity=print -o /dev/null 2>&1 | FileCheck %s --check-prefix=PRINT
+// RUN: nova-opt %s --atom-fidelity=print --mlir-disable-threading -o /dev/null 2>&1 | FileCheck %s --check-prefix=PRINT
 // RUN: not nova-opt %s --atom-fidelity=budget=0.99 --mlir-print-op-on-diagnostic=false -o /dev/null 2>&1 | FileCheck %s --check-prefix=BUDGET
 //
 // A program's estimated fidelity on the default machine (docs/QUANTUM_MACHINE.md, QM4): a product of each

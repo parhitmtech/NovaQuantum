@@ -123,10 +123,11 @@ struct Fidelity : PassWrapper<Fidelity, OperationPass<func::FuncOp>>
         std::stable_sort(terms.begin(), terms.end(), [](const Term& a, const Term& b) { return a.log < b.log; });
         if (print)
         {
-            llvm::errs() << "atom-fidelity @" << f.getSymName() << ": " << llvm::format("%.4f", estimate) << " (";
+            // One write, so functions estimated on other threads do not interleave with it
+            std::string line = "atom-fidelity @" + f.getSymName().str() + ": " + fixed("%.4f", estimate) + " (";
             for (size_t k = 0; k < terms.size(); k++)
-                llvm::errs() << (k ? ", " : "") << terms[k].what << ": x" << llvm::format("%.4f", std::exp(terms[k].log));
-            llvm::errs() << ")\n";
+                line += (k ? ", " : "") + terms[k].what + ": x" + fixed("%.4f", std::exp(terms[k].log));
+            llvm::errs() << line + ")\n";
         }
         if (least > 0 && estimate < least)
         {
