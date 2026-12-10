@@ -206,6 +206,11 @@ struct QNovaToAtom : PassWrapper<QNovaToAtom, OperationPass<func::FuncOp>>
             return signalPassFailure();
         }
         auto pick = [](int64_t option, int64_t fromMachine) { return option >= 0 ? option : fromMachine; };
+        // A gradient run's points are the simulator's (its prefix cache): a machine cannot keep a state
+        f.walk([](qnova::PointOp p) {
+            p.replaceAllUsesWith(p.getIn());
+            p.erase();
+        });
         const int64_t ramanPi = pick(ramanPiNs, loaded->raman_pi_ns), shiftPi = pick(shiftPiNs, loaded->shift_pi_ns);
         const int64_t rydberg = pick(rydbergNs, loaded->rydberg_ns), measure = pick(measureNs, loaded->measure_ns);
         const int64_t moveSite = pick(moveSiteNs, loaded->move_site_ns), pickup = pick(moveOverheadNs, loaded->pickup_ns);

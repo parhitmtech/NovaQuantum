@@ -67,6 +67,15 @@ def QNova_GradientOp : QNova_Op<"gradient", [MemoryEffects<[MemWrite]>]> {
     let assemblyFormat = "$callee `(` $args `)` attr-dict `:` functional-type($args, $value)";
 }
 
+// %qs = qnova.point 3 (%qs0) : a barrier before a gradient run's shiftable gate 3, every live qubit through it, so
+// no gate moves across; the runtime keeps or restores the state there (nova_q_point: the prefix cache, QM5)
+def QNova_PointOp : QNova_Op<"point", [LinearQubits, MemoryEffects<[MemWrite]>]> {
+    let summary = "a point a gradient run's state may be kept at or resumed from";
+    let arguments = (ins I64Attr:$index, Variadic<QNova_QubitType>:$in);
+    let results = (outs Variadic<QNova_QubitType>:$out);
+    let assemblyFormat = "$index (`(` $in^ `)`)? attr-dict (`:` type($out)^)?";
+}
+
 // qnova.probs %a, %b : the probability of each basis state of these qubits, printed (|01>: 0.5000), the qubits'
 // last use. A program's output, as print is.
 def QNova_ProbsOp : QNova_Op<"probs", [MemoryEffects<[MemWrite]>]> {

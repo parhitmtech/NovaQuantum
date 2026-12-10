@@ -14,9 +14,12 @@
 // CHECK: %[[BY0:.*]] = arith.select %[[IS0]], %[[S]], %[[ZERO]]
 // CHECK: %[[A0:.*]] = arith.addf %{{.*}}, %[[BY0]]
 // CHECK: %[[W0:.*]] = arith.select %[[IS0]], %[[T]], %[[ZERO]]
-// CHECK: qnova.ry %{{.*}}, %[[A0]]
+// A barrier before each shiftable gate, its live qubits through it: the runtime keeps or resumes the state there
+// CHECK: %[[P0:.*]] = qnova.point 0(%{{.*}}) : !qnova.qubit
+// CHECK: qnova.ry %[[P0]], %[[A0]]
 // CHECK: %[[IS1:.*]] = arith.cmpi eq, %[[K]], %{{.*}}
 // CHECK: %[[W1:.*]] = arith.select %[[IS1]], %[[ONE]], %[[W0]]
+// CHECK: qnova.point 1
 // CHECK: qnova.rz
 // CHECK: return %{{.*}}, %[[W1]] : f64, f64
 // CHECK-LABEL: func.func @f(
@@ -32,10 +35,13 @@ func.func @f(%x: f64) -> f64 {
 }
 
 // CHECK-LABEL: func.func @main()
+// CHECK: call @nova_q_cache_begin()
 // CHECK: call @nova_q_mark()
+// CHECK: call @nova_q_run(
 // CHECK: call @f.shift(%{{.*}}) {qnova.rewound}
 // CHECK: call @nova_q_rewind(
 // CHECK-COUNT-3: call @f.shift(
+// CHECK: call @nova_q_cache_end()
 // CHECK-NOT: qnova.gradient
 func.func @main() -> f64 {
   %x = arith.constant 0.5 : f64
@@ -60,5 +66,29 @@ func.func @main() -> f64 {
   %x = arith.constant 0.5 : f64
   // expected-error @+1 {{qpu.gradient of 'g': its first argument may reach only gate angles (rx, ry, rz, cp), through + - * and /; here it reaches 'func.return'}}
   %g = qnova.gradient @g(%x) : (f64) -> f64
+  return %g : f64
+}
+
+// -----
+
+// A measurement before the shifted gate: a run resumed past it would not measure, so no points and no cache
+// CHECK-LABEL: func.func private @m.shift(
+// CHECK-NOT: qnova.point
+// CHECK-LABEL: func.func @m(
+func.func @m(%x: f64) -> f64 {
+  %q = qnova.alloc
+  %bit, %q1 = qnova.measure %q
+  %q2 = qnova.ry %q1, %x
+  %e, %q3 = qnova.expect %q2
+  qnova.probs %q3
+  return %e : f64
+}
+
+// CHECK-LABEL: func.func @main()
+// CHECK-NOT: nova_q_cache_begin
+// CHECK: call @m.shift(
+func.func @main() -> f64 {
+  %x = arith.constant 0.5 : f64
+  %g = qnova.gradient @m(%x) : (f64) -> f64
   return %g : f64
 }

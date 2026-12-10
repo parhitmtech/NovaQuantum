@@ -15,6 +15,12 @@
 // only, so the qubits it makes are a product with the rest and are traced out after it, and K runs use f's qubits
 // once (the call is marked qnova.rewound for the qubit count).
 //
+// The runs share their prefixes: everything before gate k is the same in every run k' >= k. When nothing before the
+// last shiftable gate measures, prints, calls or takes an expectation (which a skipped prefix would leave undone),
+// each shiftable gate j gets a qnova.point j before it, every live qubit through it so no gate moves across, and the
+// runs are bracketed by nova_q_cache_begin / _end and each by nova_q_run(k): the runtime keeps the state at points
+// up to k and later runs resume from it (runtime/nova_quantum.c, the prefix cache).
+//
 // Errors rather than wrong numbers: f must return one double and take a double first; x may reach only gate angles,
 // through arithmetic, and only gates in f's body (a gate in a loop or an if would be shifted in every run at once).
 #include "QNova/QNovaPasses.h"
@@ -64,8 +70,47 @@ struct ParameterShift : PassWrapper<ParameterShift, OperationPass<ModuleOp>>
         registry.insert<arith::ArithDialect, func::FuncDialect>();
     }
 
-    // f's copy with a shift, made once per function
+    // f's copy with a shift, made once per function, and whether its runs can share prefixes
     llvm::DenseMap<Operation*, std::pair<func::FuncOp, int64_t>> shifted;
+    llvm::DenseSet<Operation*> cacheable;
+
+    // qnova.point j before each gate, every qubit live there through it; false (and nothing changed) when an op
+    // before the last gate does what a skipped prefix would not (measures, prints, calls, takes an expectation)
+    bool addPoints(Block& body, ArrayRef<Operation*> gates)
+    {
+        if (gates.empty()) return false;
+        bool unsafe = false;
+        for (Operation& op : body)
+        {
+            if (op.isBeforeInBlock(gates.back()) || &op == gates.back())
+                op.walk([&](Operation* o) { unsafe |= isa<MeasureOp, ProbsOp, ExpectOp, func::CallOp>(o); });
+        }
+        if (unsafe) return false;
+        OpBuilder b(body.getParentOp()->getContext());
+        for (auto [j, gate] : llvm::enumerate(gates))
+        {
+            SmallVector<Value> live;
+            for (Operation& op : body)
+            {
+                if (!op.isBeforeInBlock(gate)) break;
+                for (Value r : op.getResults())
+                    if (isa<QubitType>(r.getType()) && llvm::any_of(r.getUsers(), [&](Operation* u) {
+                            Operation* a = body.findAncestorOpInBlock(*u);
+                            return a && !a->isBeforeInBlock(gate);
+                        }))
+                        live.push_back(r);
+            }
+            b.setInsertionPoint(gate);
+            SmallVector<Type> types(live.size(), qubit(b));
+            auto point = b.create<PointOp>(gate->getLoc(), types, b.getI64IntegerAttr(int64_t(j)), live);
+            for (auto [v, out] : llvm::zip(live, point.getOut()))
+                v.replaceUsesWithIf(out, [&](OpOperand& use) {
+                    Operation* a = body.findAncestorOpInBlock(*use.getOwner());
+                    return a && a != point && !a->isBeforeInBlock(point);
+                });
+        }
+        return true;
+    }
 
     // f.shift: the copy of f that shifts its gate 'index' by 'shift' and also returns that gate's dtheta/dx; and K
     FailureOr<std::pair<func::FuncOp, int64_t>> shiftedCopy(func::FuncOp f, Operation* at)
@@ -172,6 +217,7 @@ struct ParameterShift : PassWrapper<ParameterShift, OperationPass<ModuleOp>>
         inputs.append({b.getI64Type(), b.getF64Type()});
         copy.setFunctionType(b.getFunctionType(inputs, {b.getF64Type(), b.getF64Type()}));
         copy->setAttr("qnova.shift_gates", b.getI64IntegerAttr(int64_t(gates.size())));
+        if (addPoints(body, gates)) cacheable.insert(copy);
         return shifted[f] = {copy, int64_t(gates.size())};
     }
 
@@ -193,6 +239,7 @@ struct ParameterShift : PassWrapper<ParameterShift, OperationPass<ModuleOp>>
         OpBuilder b(&getContext());
         func::FuncOp mark = runtime("nova_q_mark", b.getFunctionType({}, {b.getI32Type()}));
         func::FuncOp rewind = runtime("nova_q_rewind", b.getFunctionType({b.getI32Type()}, {}));
+        auto none = b.getFunctionType({}, {});
         for (GradientOp g : gradients)
         {
             auto f = SymbolTable::lookupNearestSymbolFrom<func::FuncOp>(g, g.getCalleeAttr());
@@ -208,6 +255,8 @@ struct ParameterShift : PassWrapper<ParameterShift, OperationPass<ModuleOp>>
             Location loc = g.getLoc();
             Value sum = b.create<arith::ConstantOp>(loc, b.getF64FloatAttr(0));
             Value half = b.create<arith::ConstantOp>(loc, b.getF64FloatAttr(0.5));
+            bool cache = cacheable.contains(shiftFn);
+            if (cache) b.create<func::CallOp>(loc, runtime("nova_q_cache_begin", none), ValueRange{});
             for (int64_t k = 0; k < gates; k++)
             {
                 Value runs[2], weight;
@@ -217,6 +266,12 @@ struct ParameterShift : PassWrapper<ParameterShift, OperationPass<ModuleOp>>
                     args.push_back(b.create<arith::ConstantOp>(loc, b.getI64IntegerAttr(k)));
                     args.push_back(b.create<arith::ConstantOp>(loc, b.getF64FloatAttr(side ? -M_PI / 2 : M_PI / 2)));
                     Value at = b.create<func::CallOp>(loc, mark, ValueRange{}).getResult(0);
+                    if (cache)
+                    {
+                        Value k32 = b.create<arith::ConstantOp>(loc, b.getI32IntegerAttr(int32_t(k)));
+                        b.create<func::CallOp>(loc, runtime("nova_q_run", b.getFunctionType({b.getI32Type()}, {})),
+                                               ValueRange{k32});
+                    }
                     auto run = b.create<func::CallOp>(loc, shiftFn, args);
                     run->setAttr("qnova.rewound", b.getUnitAttr());
                     b.create<func::CallOp>(loc, rewind, ValueRange{at});
@@ -227,6 +282,7 @@ struct ParameterShift : PassWrapper<ParameterShift, OperationPass<ModuleOp>>
                 Value term = b.create<arith::MulFOp>(loc, weight, b.create<arith::MulFOp>(loc, diff, half));
                 sum = b.create<arith::AddFOp>(loc, sum, term);
             }
+            if (cache) b.create<func::CallOp>(loc, runtime("nova_q_cache_end", none), ValueRange{});
             g.replaceAllUsesWith(sum);
             g.erase();
         }
