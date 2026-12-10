@@ -69,7 +69,41 @@ def attention_case(n, kernel):
     }
 
 
-CASES = {"add": add_case, "matmul": matmul_case, "matmul_tf32": matmul_case, "attention": attention_case,
+def decode_case(n, kernel):
+    # 32 sequences of n tokens in a NovaLM-style pool (kv.rs: blocks x layers x 16 x kv_dim), shuffled blocks; 32
+    # query heads on 8 key-value heads of 64, as a 7B model's grouped-query attention
+    seqs, heads, kv_heads, layers, layer, d, bt = 32, 32, 8, 2, 1, 64, 16
+    per = triton.cdiv(n, bt)
+    blocks = seqs * per
+    order = torch.randperm(blocks, device="cuda", dtype=torch.int32)
+    tables = order.view(seqs, per).contiguous()
+    pool_k = torch.randn(blocks, layers, bt, kv_heads * d, device="cuda")
+    pool_v = torch.randn_like(pool_k)
+    lens = torch.full((seqs,), n, device="cuda", dtype=torch.int32)
+    q = torch.randn(seqs, heads, d, device="cuda")
+    out = torch.empty_like(q)
+    scale = d ** -0.5
+
+    def reference():  # gather each sequence's keys and values into place, then attention
+        k = pool_k[tables.long(), layer].reshape(seqs, per * bt, kv_heads, d)[:, :n]
+        v = pool_v[tables.long(), layer].reshape(seqs, per * bt, kv_heads, d)[:, :n]
+        k = k.repeat_interleave(heads // kv_heads, dim=2).transpose(1, 2)
+        v = v.repeat_interleave(heads // kv_heads, dim=2).transpose(1, 2)
+        return torch.nn.functional.scaled_dot_product_attention(q[:, :, None], k, v, scale=scale)[:, :, 0]
+
+    return {
+        "args": (q, pool_k, pool_v, tables, lens, out, n, per, layer, layers, heads, kv_heads, scale),
+        "grid": (seqs, heads, 1),
+        "result": out,
+        "reference": reference,
+        # decoding is memory-bound: the keys and values read, each once per query head that shares them
+        "rate": lambda ms: "%.0f GB/s" % (2 * seqs * n * kv_heads * d * 4 / ms / 1e6),
+        "tolerance": (1e-4, 1e-4),
+        "configs": [(4, 1), (4, 2), (8, 2)],
+    }
+
+
+CASES = {"decode": decode_case, "add": add_case, "matmul": matmul_case, "matmul_tf32": matmul_case, "attention": attention_case,
          "attention_tf32": attention_case}
 
 
@@ -107,6 +141,8 @@ def main():
     a = p.parse_args()
     if a.kernel == "add":
         return run(a.ttir, a.kernel, a.size or 1 << 26)
+    if a.kernel == "decode":  # 32 sequences at 1024 and 8192 tokens of context
+        return run(a.ttir, a.kernel, a.size) if a.size else run(a.ttir, a.kernel, 1024) | run(a.ttir, a.kernel, 8192)
     if a.kernel.startswith("attention"):  # 16 heads of 64 at sequence lengths 1024 and 4096
         if a.size:
             return run(a.ttir, a.kernel, a.size)

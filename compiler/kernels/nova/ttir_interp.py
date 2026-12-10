@@ -114,6 +114,7 @@ class Kernel:
         val = lambda s: env[s.strip()]
         if name == "arith.constant":
             m = re.match(r"(dense<)?([^>: ]+)>? : (\S+)", operands)
+            assert m, operands
             text, t = m.group(2), m.group(3)
             dtype = F32 if "f32" in t else (bool if "i1" in t else I32)
             x = dtype(float(text)) if dtype is F32 else (text == "true" if dtype is bool else I32(int(text)))
@@ -136,6 +137,10 @@ class Kernel:
             v = val(x)
             env[target] = Ptr(v.buf, np.broadcast_to(v.offsets, shape_of(t))) if isinstance(v, Ptr) else \
                 np.broadcast_to(v, shape_of(t)).copy()
+        elif name == "tt.bitcast":  # a pointer read as other elements: the buffer viewed as them
+            x, t = operands.split(" : ")[0], operands.split(" -> ")[1]
+            dtype = I32 if "i32" in t else F32
+            env[target] = Ptr(val(x).buf.view(dtype), val(x).offsets)
         elif name == "tt.addptr":
             p, o = [s.strip() for s in operands.split(" : ")[0].split(",")]
             env[target] = Ptr(val(p).buf, val(p).offsets + val(o).astype(np.int64))
@@ -143,9 +148,9 @@ class Kernel:
             parts = [s.strip() for s in operands.split(" : ")[0].split(",")]
             p = val(parts[0])
             mask = val(parts[1]) if len(parts) > 1 else np.ones(p.offsets.shape, bool)
-            other = val(parts[2]) if len(parts) > 2 else np.zeros(p.offsets.shape, F32)
+            other = val(parts[2]) if len(parts) > 2 else np.zeros(p.offsets.shape, p.buf.dtype)
             safe = np.where(mask, p.offsets, 0)
-            env[target] = np.where(mask, p.buf[safe], other).astype(F32)
+            env[target] = np.where(mask, p.buf[safe], other).astype(p.buf.dtype)
         elif name == "tt.dot":
             a, b, c = [s.strip() for s in operands.split(" : ")[0].split(",")[:3]]
             tf32 = "inputPrecision = tf32" in operands
@@ -243,6 +248,41 @@ def check(nova_compile, examples):
         p = np.exp(s - s.max(axis=2, keepdims=True))
         want = np.einsum("hnm,hmd->hnd", p / p.sum(axis=2, keepdims=True), v)
         report("%s, %d heads x %d x %d" % (kernel, H, N, D), o.reshape(H, N, D), want, tol)
+    # decode over a paged KV cache: each sequence's keys and values made first, then scattered into a pool of blocks
+    # through a shuffled block table, as NovaLM's cache lays them out (kv.rs); the kernel reads them back through the
+    # tables, and is compared with plain attention on the sequences' own keys and values
+    k = emit(nova_compile, os.path.join(examples, "decode.nova"), "decode")
+    lens, heads, kv_heads, layers, layer, D, BT = [5, 70, 130], 4, 2, 2, 1, 64, 16
+    S, max_blocks = len(lens), max((n + BT - 1) // BT for n in lens)
+    blocks = sum((n + BT - 1) // BT for n in lens) + 3  # a few spare
+    kv_dim = kv_heads * D
+    pool_k, pool_v = np.zeros((blocks, layers, BT, kv_dim), F32), np.zeros((blocks, layers, BT, kv_dim), F32)
+    free = list(rng.permutation(blocks))
+    tables = np.zeros((S, max_blocks), I32)
+    seq_k, seq_v = [], []
+    for s, n in enumerate(lens):
+        kk, vv = rng.standard_normal((n, kv_heads, D), F32), rng.standard_normal((n, kv_heads, D), F32)
+        seq_k.append(kk), seq_v.append(vv)
+        for b in range((n + BT - 1) // BT):
+            tables[s, b] = free.pop()
+        for p in range(n):  # every layer holds something; only 'layer' is this one's
+            pool_k[tables[s, p // BT], layer, p % BT] = kk[p].ravel()
+            pool_v[tables[s, p // BT], layer, p % BT] = vv[p].ravel()
+            pool_k[tables[s, p // BT], 1 - layer, p % BT] = 7.0  # the other layer: must not be read
+    q = rng.standard_normal((S, heads, D), F32)
+    out = np.zeros(S * heads * D, F32)
+    scale = F32(1 / np.sqrt(D))
+    k.run([Ptr(q.ravel(), None), Ptr(pool_k.ravel(), None), Ptr(pool_v.ravel(), None), Ptr(tables.ravel(), None),
+           Ptr(np.array(lens, I32), None), Ptr(out, None), I32(max(lens)), I32(max_blocks), I32(layer), I32(layers),
+           I32(heads), I32(kv_heads), scale], (S, heads, 1))
+    want = np.zeros((S, heads, D))
+    for s, n in enumerate(lens):
+        for h in range(heads):
+            kvh = h // (heads // kv_heads)
+            sc = seq_k[s][:, kvh].astype(np.float64) @ q[s, h] * scale
+            p = np.exp(sc - sc.max())
+            want[s, h] = (p / p.sum()) @ seq_v[s][:, kvh]
+    report("decode, paged, lengths 5/70/130", out.reshape(S, heads, D), want, 1e-4)
     return failures
 
 
