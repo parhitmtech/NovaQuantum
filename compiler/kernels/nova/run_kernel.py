@@ -49,7 +49,28 @@ def matmul_case(n, kernel, shape=None):
     }
 
 
-CASES = {"add": add_case, "matmul": matmul_case, "matmul_tf32": matmul_case}
+def attention_case(n, kernel):
+    h, d = 16, 64
+    q, k, v = (torch.randn(h, n, d, device="cuda") for _ in range(3))
+    o = torch.empty_like(q)
+    scale = d ** -0.5
+    tf32 = kernel.endswith("tf32")
+    torch.backends.cuda.matmul.allow_tf32 = tf32
+    ref = lambda: torch.nn.functional.scaled_dot_product_attention(q[None], k[None], v[None], scale=scale)[0]
+    return {
+        "args": (q, k, v, o, n, scale),
+        "grid": (triton.cdiv(n, 64), h, 1),
+        "result": o,
+        "reference": ref,
+        # two products of n x n x d per head; the exponentials not counted, as FlashAttention's papers count
+        "rate": lambda ms: "%.1f TFLOP/s" % (4 * h * n * n * d / ms / 1e9),
+        "tolerance": (2e-2, 2e-2) if tf32 else (1e-4, 1e-4),
+        "configs": [(4, 1), (4, 2), (4, 3), (8, 2)],
+    }
+
+
+CASES = {"add": add_case, "matmul": matmul_case, "matmul_tf32": matmul_case, "attention": attention_case,
+         "attention_tf32": attention_case}
 
 
 def run(path, kernel, size, shape=None):
@@ -86,6 +107,10 @@ def main():
     a = p.parse_args()
     if a.kernel == "add":
         return run(a.ttir, a.kernel, a.size or 1 << 26)
+    if a.kernel.startswith("attention"):  # 16 heads of 64 at sequence lengths 1024 and 4096
+        if a.size:
+            return run(a.ttir, a.kernel, a.size)
+        return run(a.ttir, a.kernel, 1024) | run(a.ttir, a.kernel, 4096)
     if a.size:
         return run(a.ttir, a.kernel, a.size)
     # The step-A table's cases (compiler/kernels/README.md): large, middle, and sides not multiples of the tile

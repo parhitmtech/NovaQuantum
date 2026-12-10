@@ -38,3 +38,5 @@ if triton_python:
     config.available_features.add("triton")
     script = os.path.join(config.test_source_root, "..", "..", "kernels", "nova", "compile_ttir.py")
     config.substitutions.append(("%compile_ttir", triton_python + " -I " + os.path.normpath(script)))
+    interp = os.path.join(config.test_source_root, "..", "..", "kernels", "nova", "ttir_interp.py")
+    config.substitutions.append(("%ttir_interp", triton_python + " -I " + os.path.normpath(interp)))

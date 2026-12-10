@@ -8,8 +8,9 @@ dialect, lowering) and the GPU kernels (`compiler/kernels/`, CUDA and Triton mat
 Status:
 - **D1 built:** vector kernels, with program ids, ranges, masked loads and stores, and elementwise arithmetic.
 - **D2 built:** 2D blocks, `tile.dot`, and loops; the matmul is written in Nova (§4).
-- **Next:** D3 (FlashAttention's forward pass), D4 (paged decode attention over NovaLM's KV blocks), then NovaLM on
-  the GPU.
+- **D3 built:** reductions, `exp`, `maximum` and `where`; FlashAttention's forward pass is written in Nova (§5).
+- **Checked on the CPU:** every kernel's Triton IR runs in a NumPy interpreter against NumPy (§3).
+- **Next:** D4 (paged decode attention over NovaLM's KV blocks), then NovaLM on the GPU.
 
 ## 1. A kernel
 
@@ -84,8 +85,21 @@ Checked locally and in CI:
 - `test/Kernel/errors.nova`: the check pass's errors;
 - `test/Kernel/triton.nova`: Triton 3.2's own compiler takes Nova's IR to a cubin for sm_80 with no GPU. CI
   installs Triton for this; locally it runs when `NOVA_TRITON_PYTHON` names a Python that has Triton.
+- `test/Kernel/semantics.nova`: what the IR computes. `compiler/kernels/nova/ttir_interp.py` reads the forms Nova
+  writes and runs a kernel on the CPU with NumPy, program by program over the launch grid, in f32 and i32. It reads
+  only where a load's mask is true and rounds `tt.dot`'s inputs for TF32. Each example kernel is compared with
+  NumPy, at sizes whose edges are masked:
 
-Not yet checked: running on a GPU. `run_kernel.py` needs SOL, and its numbers will be recorded here once run.
+| Kernel | Problem | Largest difference |
+|---|---|---|
+| `add` | 3000 elements | 0 |
+| `matmul` | 70 x 90 x 45 | 1.7e-6 |
+| `matmul_tf32` | 70 x 90 x 45 | 1.0e-2 (TF32's rounding) |
+| `attention` | 2 heads x 100 rows x 64 | 8.7e-8 |
+| `attention_tf32` | 2 heads x 100 rows x 64 | 3.2e-4 |
+
+So both halves are checked without a GPU: Triton accepts the IR and compiles it, and the IR means the right thing.
+Not checked yet: speed on a GPU. `run_kernel.py` needs SOL, and its numbers will be recorded here once run.
 
 ## 4. The matmul in Nova (D2)
 
@@ -126,7 +140,50 @@ On SOL, `run_kernel.py` compiles each with four launch configurations (4 or 8 wa
 fastest, checks against PyTorch, and sets its rate beside cuBLAS's on step A's cases (4096³, 1024³, 1000 x 999 x
 1001). Those numbers are not measured yet; they go here, next to step A's table, once run.
 
-## 5. Decisions
+## 5. FlashAttention in Nova (D3)
+
+```
+for (int start = 0; start < N; start += 64):
+    Block<int> keys = start + tile.arange(0, 64)
+    Block<float> kt = tile.load(k, head + tile.row(keys) * 64 + tile.column(dims), tile.row(keys) < N)
+    Block<float> s = tile.dot(qb, kt, tile.zeros(64, 64)) * scale
+    s = tile.where(tile.row(keys) < N, s, -1.0e30)
+    Block<float> mnew = tile.maximum(m, tile.max(s, 1))
+    Block<float> p = tile.exp(s - tile.column(mnew))
+    Block<float> alpha = tile.exp(m - mnew)
+    l = l * alpha + tile.sum(p, 1)
+    Block<float> vb = tile.load(v, head + tile.column(keys) * 64 + tile.row(dims), tile.column(keys) < N)
+    acc = tile.dot(p, vb, acc * tile.column(alpha))
+    m = mnew
+```
+
+(`examples/kernels/attention.nova`: the loop of `attention`. `attention_tf32` has both products on tensor cores.)
+Each program takes 64 rows of Q of one head and walks the keys and values 64 at a time. The N x N scores are never
+held. Per row it keeps a running maximum m and a running sum l of the exponentials. When a block of keys raises a
+row's maximum, what came before is scaled by `exp(m_old - m_new)`, the online softmax (Milakov and Gimelshein,
+2018) that FlashAttention (Dao et al., 2022) tiles.
+
+What D3 added for it:
+- **Reductions.** `tile.max(b, axis)` and `tile.sum(b, axis)` are `tt.reduce`, written in its generic form with
+  the combining op (`arith.maxnumf`, `arith.addf`) in its region, as Triton's front end writes it.
+- **Elementwise ops.** `tile.exp` is `math.exp`, `tile.maximum` is `arith.maxnumf`, and `tile.where(mask, a, b)` is
+  `arith.select`.
+- **Broadcasting.** Masks and stored values broadcast to the offsets' shape, so a 64 x 1 mask of rows covers a
+  64 x 64 block.
+- **K transposed by loading.** K^T is loaded with its offsets transposed (`tile.row(keys) * 64 + tile.column(dims)`),
+  so no transpose op is needed.
+
+Triton compiles both (CI): the loop over keys is pipelined (48 `cp.async`), and the TF32 kernel has 128 `mma`
+instructions for its two products. The NumPy interpreter matches exact attention to 8.7e-8 (§3). On SOL,
+`run_kernel.py` sets it beside PyTorch's `scaled_dot_product_attention` (16 heads, sequences of 1024 and 4096). Not
+yet run.
+
+What it leaves out, as FlashAttention's first version did not:
+- causal masking (a `where` on `rows >= keys`, and stopping the loop at the diagonal);
+- fp16 and bf16 inputs (Nova's blocks are f32 for now);
+- a head dimension other than 64.
+
+## 6. Decisions
 
 | Decision | Chosen | Not chosen, and why |
 |---|---|---|
@@ -136,9 +193,7 @@ fastest, checks against PyTorch, and sets its rate beside cuBLAS's on step A's c
 | Block sizes | Fixed at compile time, powers of two | Sizes from arguments: Triton specializes on them anyway (`tl.constexpr`); D2's autotuning picks among compiled sizes |
 | Scalars in kernels | int as i32, float as f32 | i64 and f64, as Nova's host code: GPU indices are 32-bit and f64 is 1/64 of the A100's FP32 rate |
 
-## 6. What comes next
+## 7. What comes next
 
-- **D3:** FlashAttention's forward pass (online softmax: running max and sum, Q against streamed K and V tiles),
-  checked against PyTorch's `scaled_dot_product_attention`.
 - **D4:** decode attention reading keys and values through NovaLM's block tables (paged), the KV layout of L3.
 - **L7:** NovaLM on the GPU with these kernels, token for token against its CPU path.

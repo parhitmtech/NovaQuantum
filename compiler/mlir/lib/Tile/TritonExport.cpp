@@ -106,11 +106,36 @@ class Writer
                 return success();
             }
             if (isa<arith::AddIOp, arith::SubIOp, arith::MulIOp, arith::DivSIOp, arith::RemSIOp, arith::AddFOp,
-                    arith::SubFOp, arith::MulFOp, arith::DivFOp, arith::AndIOp, arith::OrIOp, arith::XOrIOp>(op))
+                    arith::SubFOp, arith::MulFOp, arith::DivFOp, arith::AndIOp, arith::OrIOp, arith::XOrIOp,
+                    arith::MaxNumFOp>(op))
             {
                 std::string a = name(op.getOperand(0)), b = name(op.getOperand(1));
                 out << pad << define(op.getResult(0)) << " = " << op.getName() << " " << a << ", " << b << " : "
                     << type(op.getResult(0).getType()) << "\n";
+                return success();
+            }
+            if (auto s = dyn_cast<arith::SelectOp>(op))  // %r = arith.select %mask, %a, %b : tensor<..xi1>, tensor<..>
+            {
+                std::string c = name(s.getCondition()), a = name(s.getTrueValue()), b = name(s.getFalseValue());
+                out << pad << define(s) << " = arith.select " << c << ", " << a << ", " << b << " : "
+                    << type(s.getCondition().getType()) << ", " << type(s.getType()) << "\n";
+                return success();
+            }
+            if (auto e = dyn_cast<tile::ExpOp>(op))
+            {
+                out << pad << define(e) << " = math.exp " << name(e.getSrc()) << " : " << type(e.getType()) << "\n";
+                return success();
+            }
+            if (auto r = dyn_cast<tile::ReduceOp>(op))  // tt.reduce in its generic form, its region the combining op
+            {
+                std::string src = name(r.getSrc()), a = "%ra" + std::to_string(next), b = "%rb" + std::to_string(next);
+                std::string combined = "%rc" + std::to_string(next++);
+                const char* combine = r.getKind() == "max" ? "arith.maxnumf" : "arith.addf";
+                out << pad << define(r) << " = \"tt.reduce\"(" << src << ") <{axis = " << r.getAxis() << " : i32}> ({\n";
+                out << pad << "^bb0(" << a << ": f32, " << b << ": f32):\n";
+                out << pad << "  " << combined << " = " << combine << " " << a << ", " << b << " : f32\n";
+                out << pad << "  tt.reduce.return " << combined << " : f32\n";
+                out << pad << "}) : (" << type(r.getSrc().getType()) << ") -> " << type(r.getType()) << "\n";
                 return success();
             }
             if (auto c = dyn_cast<arith::CmpIOp>(op))
@@ -215,7 +240,7 @@ class Writer
                     out << " iter_args(";
                     for (size_t i = 0; i < n; i++)
                     {
-                        std::string arg = "%acc" + std::to_string(next++);
+                        std::string arg = "%carried" + std::to_string(next++);
                         names[loop.getRegionIterArgs()[i]] = arg;
                         out << (i ? ", " : "") << arg << " = " << name(loop.getInitArgs()[i]);
                     }

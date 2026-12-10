@@ -254,8 +254,11 @@ D2 is done too: 2D blocks, `tile.dot` (FP32, or TF32 on tensor cores) and loops 
 written in Nova, and Triton software-pipelines it, on tensor cores for TF32. Its GPU timings against cuBLAS await
 a SOL run.
 
-Next: D3 (FlashAttention's forward pass), D4 (paged decode attention over NovaLM's KV blocks), then NovaLM on the
-GPU.
+D3 is done too: reductions, `exp`, `maximum` and `where`, and FlashAttention's forward pass written in Nova (an
+online softmax over keys streamed 64 at a time). A NumPy interpreter of Nova's Triton IR checks every kernel's
+numbers on the CPU in CI: attention matches exact attention to 8.7e-8.
+
+Next: D4 (paged decode attention over NovaLM's KV blocks), then NovaLM on the GPU.
 
 **E. A Triton backend for a simulated accelerator.**
 - A small accelerator defined for the project: a scratchpad memory, a DMA engine between it and main memory, a

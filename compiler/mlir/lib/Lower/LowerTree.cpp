@@ -121,6 +121,7 @@ class Lowerer
         mlir::Type kernel_type(uint32_t n, TypeId t);
         void kernel_loop(uint32_t n);
         mlir::Value kernel_broadcast(uint32_t n, mlir::Value v, mlir::RankedTensorType to);
+        bool kernel_common(uint32_t n, llvm::MutableArrayRef<mlir::Value> vs);  // all broadcast to one shape
 
         void block(uint32_t n);
         void statements(const std::vector<uint32_t>& list, size_t i);
@@ -533,6 +534,38 @@ mlir::Value Lowerer::kernel_broadcast(uint32_t n, mlir::Value v, mlir::RankedTen
     return builder.create<tile::BroadcastOp>(loc(n), target, v);
 }
 
+// Several values broadcast to one block shape, each axis the largest of theirs (1 broadcasts); scalars splat
+bool Lowerer::kernel_common(uint32_t n, llvm::MutableArrayRef<mlir::Value> vs)
+{
+    llvm::SmallVector<int64_t> shape;
+    for (mlir::Value v : vs)
+    {
+        auto t = llvm::dyn_cast<mlir::RankedTensorType>(v.getType());
+        if (!t) continue;
+        if (shape.empty()) shape.assign(t.getShape().begin(), t.getShape().end());
+        else if (int64_t(shape.size()) != t.getRank())
+        {
+            fail(n, "blocks of different ranks (make a 1D block 2D with tile.column or tile.row)");
+            return false;
+        }
+        else
+            for (int64_t i = 0; i < t.getRank(); i++)
+            {
+                int64_t a = shape[i], b = t.getDimSize(i);
+                if (a != b && a != 1 && b != 1)
+                {
+                    fail(n, "blocks whose shapes do not broadcast (" + std::to_string(a) + " and " + std::to_string(b) + ")");
+                    return false;
+                }
+                shape[i] = std::max(a, b);
+            }
+    }
+    if (shape.empty()) return true;
+    auto to = mlir::RankedTensorType::get(shape, builder.getF32Type());
+    for (mlir::Value& v : vs) v = kernel_broadcast(n, v, to);
+    return true;
+}
+
 // Elementwise, a scalar splat to the block's shape and N x 1 with 1 x M broadcast to N x M; int ops are signed
 // (Triton's ints are i32)
 mlir::Value Lowerer::kernel_binary(uint32_t n, TokenType op, mlir::Value l, mlir::Value r)
@@ -651,6 +684,44 @@ mlir::Value Lowerer::kernel_call(uint32_t n)
         }
         return d;
     }
+    if (method == "max" || method == "sum")  // along an axis, which the result loses
+    {
+        mlir::Value b = kernel_expr(args[0]);
+        if (!ok()) return nullptr;
+        auto t = llvm::dyn_cast<mlir::RankedTensorType>(b.getType());
+        int32_t axis = constant(args[1]);
+        if (!t || axis < 0 || axis >= t.getRank()) return fail(n, "tile." + method + " along an axis the block does not have");
+        llvm::SmallVector<int64_t> shape(t.getShape());
+        shape.erase(shape.begin() + axis);
+        auto r = mlir::RankedTensorType::get(shape, t.getElementType());
+        return builder.create<tile::ReduceOp>(at, r, b, builder.getStringAttr(method), builder.getI32IntegerAttr(axis));
+    }
+    if (method == "exp")
+    {
+        mlir::Value b = kernel_expr(args[0]);
+        if (!ok()) return nullptr;
+        if (!llvm::isa<mlir::RankedTensorType>(b.getType())) return fail(n, "tile.exp of a number (it takes a block)");
+        return builder.create<tile::ExpOp>(at, b.getType(), b);
+    }
+    if (method == "maximum" || method == "where")
+    {
+        llvm::SmallVector<mlir::Value> v;
+        for (uint32_t a : args) v.push_back(kernel_expr(a));
+        if (!ok()) return nullptr;
+        if (method == "maximum")
+        {
+            if (!kernel_common(n, v)) return nullptr;
+            return builder.create<mlir::arith::MaxNumFOp>(at, v[0], v[1]);
+        }
+        // where(mask, a, b): the values to one shape, then the mask to theirs
+        llvm::SmallVector<mlir::Value> all = {v[0], v[1], v[2]};
+        if (!kernel_common(n, llvm::MutableArrayRef<mlir::Value>(all).drop_front())) return nullptr;
+        auto shape = llvm::dyn_cast<mlir::RankedTensorType>(all[1].getType());
+        if (!shape) return fail(n, "tile.where of numbers alone (it chooses between blocks)");
+        all[0] = kernel_broadcast(n, all[0], shape);
+        if (!kernel_common(n, all)) return nullptr;
+        return builder.create<mlir::arith::SelectOp>(at, all[0], all[1], all[2]);
+    }
     if (method == "load" || method == "store")
     {
         llvm::SmallVector<mlir::Value> v;
@@ -658,15 +729,26 @@ mlir::Value Lowerer::kernel_call(uint32_t n)
         if (!ok()) return nullptr;
         auto offsets = llvm::dyn_cast<mlir::RankedTensorType>(v[1].getType());
         if (!offsets) return fail(args[1], "offsets that are not a block");
+        // The mask (and a stored value) to the offsets' shape: a 64 x 1 mask of rows covers a 64 x 64 block
+        size_t mask = method == "load" ? 2 : 3;
+        for (size_t i = 2; i < v.size(); i++)
+        {
+            auto t = llvm::dyn_cast<mlir::RankedTensorType>(v[i].getType());
+            if (t && t.getShape() == offsets.getShape()) continue;
+            if (t && t.getRank() != offsets.getRank()) return fail(args[i], "a block of another rank than the offsets");
+            if (t)
+                for (int64_t d = 0; d < t.getRank(); d++)
+                    if (t.getDimSize(d) != 1 && t.getDimSize(d) != offsets.getDimSize(d))
+                        return fail(args[i], "a block that does not broadcast to the offsets' shape");
+            v[i] = kernel_broadcast(n, v[i], offsets);
+        }
+        (void)mask;
         if (method == "load")
         {
             auto t = mlir::RankedTensorType::get(offsets.getShape(), builder.getF32Type());
             return builder.create<tile::LoadOp>(at, t, v[0], v[1], v.size() > 2 ? v[2] : mlir::Value());
         }
-        mlir::Value value = v[2];
-        if (!llvm::isa<mlir::RankedTensorType>(value.getType()))  // a scalar stored in every lane
-            value = builder.create<tile::SplatOp>(at, mlir::RankedTensorType::get(offsets.getShape(), value.getType()), value);
-        builder.create<tile::StoreOp>(at, v[0], v[1], value, v.size() > 3 ? v[3] : mlir::Value());
+        builder.create<tile::StoreOp>(at, v[0], v[1], v[2], v.size() > 3 ? v[3] : mlir::Value());
         return nullptr;
     }
     return fail(n, "tile." + method);
