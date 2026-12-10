@@ -244,7 +244,14 @@ and a richer machine model.
 **D. A tile-level kernel language in Nova.** `kernel` functions that work on blocks of a tensor, as Triton's do:
 a program id, block pointers, masked loads and stores, and a block-level `dot`. They are checked by the check pass
 and lowered to Triton's own dialect (Triton IR), then compiled and run by Triton on SOL's GPUs, next to step A's
-kernels.
+kernels. Progress ([KERNELS.md](KERNELS.md)), D1 is done:
+- `@kernel` functions with a `tile` module (program ids, ranges, masked loads and stores, elementwise block
+  arithmetic, `Block<T>` checked by the check pass);
+- a `tile` MLIR dialect;
+- Triton IR written as text (`nova-compile --emit=ttir`), which Triton's own compiler takes to PTX in CI.
+
+Next: D2 (`dot`, 2D blocks, loops: the matmul in Nova), D3 (FlashAttention's forward pass), D4 (paged decode
+attention over NovaLM's KV blocks), then NovaLM on the GPU.
 
 **E. A Triton backend for a simulated accelerator.**
 - A small accelerator defined for the project: a scratchpad memory, a DMA engine between it and main memory, a

@@ -9,6 +9,8 @@
 //   nova-compile prog.nova --emit=mlir          the program as nova-lower writes it
 //   nova-compile prog.nova --emit=llvm-dialect  after --nova-to-llvm
 //   nova-compile prog.nova --emit=llvm-ir       the LLVM IR clang compiles
+//   nova-compile prog.nova --emit=ttir -o k.ttir  its @kernel functions as Triton IR, for Triton's compiler
+//                                               (docs/KERNELS.md); without it, kernels are left out of the program
 //   --qnova-stats                               print each circuit's gates, moves and depth as compiled
 //   --memory-report                             print each function's tensors, their sizes and its peak memory, as
 //                                               predicted before running
@@ -41,6 +43,8 @@
 #include "QASM/OpenQASM.h"
 #include "Atom/AtomDialect.h"
 #include "Atom/AtomPasses.h"
+#include "Tile/TileDialect.h"
+#include "Tile/TileOps.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
@@ -72,7 +76,7 @@ namespace cl = llvm::cl;
 
 static cl::opt<std::string> input(cl::Positional, cl::desc("<file.nova or file.mlir>"), cl::Required);
 static cl::opt<std::string> output("o", cl::desc("The executable to write"), cl::value_desc("file"), cl::init("a.out"));
-static cl::opt<std::string> emit("emit", cl::desc("Stop early and print: mlir, llvm-dialect or llvm-ir"),
+static cl::opt<std::string> emit("emit", cl::desc("Stop early and print: mlir, llvm-dialect, llvm-ir; or ttir, the kernels"),
                                  cl::init(""));
 static cl::opt<bool> noOptimize("O0", cl::desc("Have clang compile without optimizing"));
 static cl::opt<bool> logical("logical", cl::desc("Run a circuit as written, without compiling it for the machine"));
@@ -113,7 +117,7 @@ int main(int argc, char** argv)
     // parsed as it is
     mlir::DialectRegistry registry;
     registry.insert<nova::NovaDialect, qnova::QNovaDialect, atom::AtomDialect, mlir::arith::ArithDialect,
-                    mlir::func::FuncDialect, mlir::scf::SCFDialect, mlir::ub::UBDialect>();
+                    mlir::func::FuncDialect, mlir::scf::SCFDialect, mlir::ub::UBDialect, tile::TileDialect>();
     mlir::MLIRContext context(registry);
     context.printOpOnDiagnostic(false);  // a pass's error names its line; the op printed after it is noise
     // MLIR's own errors (a circuit that does not import, an op that does not verify) read file:line:col: error: ...,
@@ -156,6 +160,32 @@ int main(int argc, char** argv)
     {
         llvm::errs() << "nova-compile: error: --memory-budget takes a size such as 8GiB, 512MiB or 100KiB\n";
         return 1;
+    }
+
+    // @kernel functions run on a GPU (docs/KERNELS.md): --emit=ttir writes them as Triton IR, for Triton's compiler;
+    // otherwise the program is compiled without them (launching them from Nova comes later)
+    {
+        llvm::SmallVector<mlir::func::FuncOp> kernels;
+        module->walk([&](mlir::func::FuncOp f) {
+            if (f->hasAttr("tile.kernel")) kernels.push_back(f);
+        });
+        if (emit == "ttir")
+        {
+            if (kernels.empty())
+            {
+                llvm::errs() << "nova-compile: error: --emit=ttir writes @kernel functions, and " << input << " has none\n";
+                return 1;
+            }
+            std::error_code ec;
+            llvm::raw_fd_ostream out(output.getNumOccurrences() ? std::string(output) : "-", ec);
+            if (ec)
+            {
+                llvm::errs() << "nova-compile: error: cannot write " << output << ": " << ec.message() << "\n";
+                return 1;
+            }
+            return mlir::failed(tile::exportTritonIR(*module, out)) ? 1 : 0;
+        }
+        for (mlir::func::FuncOp k : kernels) k.erase();
     }
 
     // qpu.gradient written out as runs of its circuit (the parameter-shift rule, QUANTUM_MACHINE.md QM5), first: the
@@ -407,7 +437,7 @@ int main(int argc, char** argv)
     }
     if (!emit.empty())
     {
-        llvm::errs() << "nova-compile: error: --emit takes mlir, llvm-dialect or llvm-ir\n";
+        llvm::errs() << "nova-compile: error: --emit takes mlir, llvm-dialect, llvm-ir or ttir\n";
         return 1;
     }
 

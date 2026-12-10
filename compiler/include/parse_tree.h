@@ -20,13 +20,15 @@ enum class NodeKind : uint8_t
 {
     // the file and its definitions
     File,               // children: the definitions and the ignite block, in order 
-    FunctionDecl,       // token: the name. children: ParamList, ReturnTypes if written, Memory and Fidelity if
+    FunctionDecl,       // token: the name. children: ParamList, ReturnTypes if written, Memory, Kernel and Fidelity if
                         // written, Block
     ParamList,          // token: '('. children: Param...
     Param,              // token: the name, or 'self'. children: its type, if written
     ReturnTypes,        // token: '->'. children: one type per value returned
     Memory,             // @memory(80 GiB), the line before a def: its budget. token: the amount (the unit, if
                         // written, is the token after it). A child of the FunctionDecl, so the parameters stay first
+    Kernel,             // @kernel, the line before a def: a GPU kernel, compiled to Triton IR (docs/KERNELS.md).
+                        // token: 'kernel'
     Fidelity,           // @fidelity(0.9), the line before a def: the least estimated fidelity of its circuit on the
                         // machine. token: the number
     StructDecl,         // token: the name. children: FieldDecl...

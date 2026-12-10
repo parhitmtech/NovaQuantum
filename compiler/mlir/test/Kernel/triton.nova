@@ -1,0 +1,8 @@
+# REQUIRES: triton
+# RUN: nova-compile %S/add.nova --emit=ttir -o %t.ttir
+# RUN: %compile_ttir %t.ttir | FileCheck %s
+#
+# Nova's Triton IR given to Triton's own compiler (docs/KERNELS.md): it parses it with its dialects and takes it to
+# Triton GPU IR, LLVM IR, PTX and a cubin for an A100 (sm_80), no GPU needed. CI installs Triton for this.
+
+# CHECK: triton {{[0-9.]+}}, sm_80: add; stages cubin, llir, ptx, ttgir

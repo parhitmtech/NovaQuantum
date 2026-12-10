@@ -57,6 +57,7 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
+#include "Tile/TileOps.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/Verifier.h"
 #include "llvm/ADT/DenseMap.h"
@@ -109,6 +110,15 @@ class Lowerer
         void find_loops(uint32_t n, uint32_t loop);
 
         void function(uint32_t d, uint32_t body, const std::vector<uint32_t>& params, const Signature& sig);
+
+        // A @kernel (docs/KERNELS.md): the tile dialect, in Triton's types (int i32, float f32, Tensor !tile.ptr<f32>)
+        bool is_kernel(uint32_t d);
+        void kernel(uint32_t d, uint32_t body, const std::vector<uint32_t>& params, const Signature& sig);
+        void kernel_statement(uint32_t n);
+        mlir::Value kernel_expr(uint32_t n);
+        mlir::Value kernel_binary(uint32_t n, TokenType op, mlir::Value l, mlir::Value r);
+        mlir::Value kernel_call(uint32_t n);
+        mlir::Type kernel_type(uint32_t n, TypeId t);
 
         void block(uint32_t n);
         void statements(const std::vector<uint32_t>& list, size_t i);
@@ -259,6 +269,8 @@ mlir::OwningOpRef<mlir::ModuleOp> Lowerer::run(std::string& errorOut)
     {
         std::vector<uint32_t> kids = tree.children(d);
         if (tree.kind(d) == NodeKind::Ignite) function(d, kids[0], {}, Signature{});  // func.func @main()
+        else if (tree.kind(d) == NodeKind::FunctionDecl && is_kernel(d))
+            kernel(d, kids.back(), tree.children(kids[0]), in.signatures.at(d));
         else if (tree.kind(d) == NodeKind::FunctionDecl)  // children: ParamList, ReturnTypes if written, Block
         {
             if (!in.signatures.at(d).generic) function(d, kids.back(), tree.children(kids[0]), in.signatures.at(d));
@@ -314,6 +326,235 @@ void Lowerer::function(uint32_t d, uint32_t body, const std::vector<uint32_t>& p
     llvm::SmallVector<mlir::Value> out;
     for (size_t k = 0; k < results.size(); k++) out.push_back(values[ret_value(k)]);
     builder.create<mlir::func::ReturnOp>(loc(d), out);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// @kernel functions (docs/KERNELS.md). A kernel runs on a GPU, compiled by Triton, so it is lowered in Triton's
+// terms: a func.func marked tile.kernel; Tensor parameters are pointers to their f32 data, int is i32 and float f32
+// (Triton's index and value types; a double literal in a kernel is f32 too). A Block<T> is a builtin tensor of the
+// block's size, which tile.arange fixes; a scalar meeting a block is splat to it. Straight-line code only, for now.
+
+bool Lowerer::is_kernel(uint32_t d)
+{
+    for (uint32_t k : tree.children(d))
+        if (tree.kind(k) == NodeKind::Kernel) return true;
+    return false;
+}
+
+mlir::Type Lowerer::kernel_type(uint32_t n, TypeId t)
+{
+    const Type& ty = in.types[t];
+    switch (ty.kind)
+    {
+        case TypeKind::Int:     return builder.getI32Type();
+        case TypeKind::Float:
+        case TypeKind::Double:  return builder.getF32Type();
+        case TypeKind::Bool:    return builder.getI1Type();
+        case TypeKind::Tensor:  return tile::PtrType::get(builder.getContext(), builder.getF32Type());
+        default:                fail(n, "a value of type " + type_name(in, t) + " in a kernel"); return nullptr;
+    }
+}
+
+void Lowerer::kernel(uint32_t d, uint32_t body, const std::vector<uint32_t>& params, const Signature& sig)
+{
+    llvm::SmallVector<mlir::Type> ins;
+    for (size_t k = 0; k < sig.params.size(); k++)
+    {
+        mlir::Type t = kernel_type(params[k], sig.params[k]);
+        if (!t) return;
+        ins.push_back(t);
+    }
+    auto f = builder.create<mlir::func::FuncOp>(loc(d), symbol(d, NoInstance), builder.getFunctionType(ins, {}));
+    f->setAttr("tile.kernel", builder.getUnitAttr());
+    mlir::Block* entry = f.addEntryBlock();
+    builder.setInsertionPointToStart(entry);
+    values.clear();
+    for (size_t k = 0; k < params.size(); k++) values[in.refs[params[k]]] = entry->getArgument(k);
+    for (uint32_t s : tree.children(body))
+    {
+        kernel_statement(s);
+        if (!ok()) return;
+    }
+    builder.create<mlir::func::ReturnOp>(loc(d));
+}
+
+void Lowerer::kernel_statement(uint32_t n)
+{
+    std::vector<uint32_t> kids = tree.children(n);
+    switch (tree.kind(n))
+    {
+        case NodeKind::VarDecl:  // Block<int> offsets = ...: a value, as any variable
+        {
+            if (kids.size() != 2)
+            {
+                fail(n, "a kernel variable without a value");
+                return;
+            }
+            mlir::Value v = kernel_expr(kids[1]);
+            if (ok()) values[in.refs[n]] = v;
+            return;
+        }
+        case NodeKind::Assign:
+            if (tree.kind(kids[0]) != NodeKind::Name)
+            {
+                fail(n, "this assignment in a kernel");
+                return;
+            }
+            if (mlir::Value v = kernel_expr(kids[1]); ok()) values[in.refs[kids[0]]] = v;
+            return;
+        case NodeKind::ExprStatement:
+            kernel_expr(kids[0]);
+            return;
+        case NodeKind::Pass:
+            return;
+        default:
+            fail(n, "this statement in a kernel (straight-line code only, for now)");
+            return;
+    }
+}
+
+mlir::Value Lowerer::kernel_expr(uint32_t n)
+{
+    if (!ok()) return nullptr;
+    std::vector<uint32_t> kids = tree.children(n);
+    std::string text(tree.spelling(n));
+    switch (tree.kind(n))
+    {
+        case NodeKind::IntLiteral:
+            return builder.create<mlir::arith::ConstantOp>(loc(n), builder.getI32IntegerAttr(int32_t(std::strtoll(text.c_str(), nullptr, 10))));
+        case NodeKind::FloatLiteral:
+            return builder.create<mlir::arith::ConstantOp>(loc(n), builder.getF32FloatAttr(float(std::strtod(text.c_str(), nullptr))));
+        case NodeKind::BoolLiteral:
+            return builder.create<mlir::arith::ConstantOp>(loc(n), builder.getBoolAttr(tree.token(n).kind == TRUE));
+        case NodeKind::Name:
+        {
+            auto v = values.find(in.refs[n]);
+            if (v == values.end()) return fail(n, "'" + text + "' here");
+            return v->second;
+        }
+        case NodeKind::Paren:
+            return kernel_expr(kids[0]);
+        case NodeKind::Unary:
+        {
+            mlir::Value x = kernel_expr(kids[0]);
+            if (!ok()) return nullptr;
+            if (tree.token(n).kind == NOT) return fail(n, "'not' in a kernel");
+            mlir::Type e = mlir::getElementTypeOrSelf(x.getType());
+            if (e.isF32()) return builder.create<mlir::arith::NegFOp>(loc(n), x);
+            mlir::Value zero = builder.create<mlir::arith::ConstantOp>(loc(n), builder.getI32IntegerAttr(0));
+            return kernel_binary(n, MINUS, zero, x);
+        }
+        case NodeKind::Binary:
+        {
+            mlir::Value l = kernel_expr(kids[0]);
+            mlir::Value r = kernel_expr(kids[1]);
+            if (!ok()) return nullptr;
+            return kernel_binary(n, tree.token(n).kind, l, r);
+        }
+        case NodeKind::Call:
+            return kernel_call(n);
+        default:
+            return fail(n, "this expression in a kernel");
+    }
+}
+
+// Elementwise, a scalar splat to the block's shape; int ops are signed (Triton's ints are i32)
+mlir::Value Lowerer::kernel_binary(uint32_t n, TokenType op, mlir::Value l, mlir::Value r)
+{
+    auto shape = llvm::dyn_cast<mlir::RankedTensorType>(l.getType());
+    if (!shape) shape = llvm::dyn_cast<mlir::RankedTensorType>(r.getType());
+    auto block = [&](mlir::Value v) -> mlir::Value {
+        if (!shape || llvm::isa<mlir::RankedTensorType>(v.getType())) return v;
+        auto t = mlir::RankedTensorType::get(shape.getShape(), v.getType());
+        return builder.create<tile::SplatOp>(loc(n), t, v);
+    };
+    auto lb = llvm::dyn_cast<mlir::RankedTensorType>(l.getType()), rb = llvm::dyn_cast<mlir::RankedTensorType>(r.getType());
+    if (lb && rb && lb.getShape() != rb.getShape()) return fail(n, "blocks of different sizes");
+    l = block(l);
+    r = block(r);
+    mlir::Location at = loc(n);
+    bool f = mlir::getElementTypeOrSelf(l.getType()).isF32();
+    using namespace mlir::arith;
+    switch (op)
+    {
+        case PLUS:  return f ? (mlir::Value)builder.create<AddFOp>(at, l, r) : builder.create<AddIOp>(at, l, r);
+        case MINUS: return f ? (mlir::Value)builder.create<SubFOp>(at, l, r) : builder.create<SubIOp>(at, l, r);
+        case MULT:  return f ? (mlir::Value)builder.create<MulFOp>(at, l, r) : builder.create<MulIOp>(at, l, r);
+        case DIV:   return f ? (mlir::Value)builder.create<DivFOp>(at, l, r) : builder.create<DivSIOp>(at, l, r);
+        case MOD:   return builder.create<RemSIOp>(at, l, r);
+        case AND:   return builder.create<AndIOp>(at, l, r);
+        case OR:    return builder.create<OrIOp>(at, l, r);
+        case EQEQ: case NOTEQUAL: case LESS: case GREATER: case LESSEQ: case GREATEREQ:
+        {
+            if (f)
+            {
+                CmpFPredicate p = op == EQEQ ? CmpFPredicate::OEQ : op == NOTEQUAL ? CmpFPredicate::UNE :
+                                  op == LESS ? CmpFPredicate::OLT : op == GREATER ? CmpFPredicate::OGT :
+                                  op == LESSEQ ? CmpFPredicate::OLE : CmpFPredicate::OGE;
+                return builder.create<CmpFOp>(at, p, l, r);
+            }
+            CmpIPredicate p = op == EQEQ ? CmpIPredicate::eq : op == NOTEQUAL ? CmpIPredicate::ne :
+                              op == LESS ? CmpIPredicate::slt : op == GREATER ? CmpIPredicate::sgt :
+                              op == LESSEQ ? CmpIPredicate::sle : CmpIPredicate::sge;
+            return builder.create<CmpIOp>(at, p, l, r);
+        }
+        default:    return fail(n, "this operator in a kernel");
+    }
+}
+
+// tile.program_id, tile.arange, tile.load, tile.store; and float(x), int(x)
+mlir::Value Lowerer::kernel_call(uint32_t n)
+{
+    std::vector<uint32_t> kids = tree.children(n);
+    uint32_t callee = kids[0];
+    std::vector<uint32_t> args(kids.begin() + 1, kids.end());
+    mlir::Location at = loc(n);
+    if (tree.kind(callee) == NodeKind::TypeName && args.size() == 1)  // float(i), int(x)
+    {
+        mlir::Value x = kernel_expr(args[0]);
+        if (!ok()) return nullptr;
+        bool toFloat = tree.token(callee).kind == FLOAT_TYPE || tree.token(callee).kind == DOUBLE_TYPE;
+        mlir::Type e = mlir::getElementTypeOrSelf(x.getType());
+        mlir::Type to = toFloat ? (mlir::Type)builder.getF32Type() : builder.getI32Type();
+        if (e == to) return x;
+        if (auto b = llvm::dyn_cast<mlir::RankedTensorType>(x.getType())) to = mlir::RankedTensorType::get(b.getShape(), to);
+        if (toFloat) return builder.create<mlir::arith::SIToFPOp>(at, to, x);
+        return builder.create<mlir::arith::FPToSIOp>(at, to, x);
+    }
+    if (tree.kind(callee) != NodeKind::Member || tree.spelling(tree.children(callee)[0]) != "tile")
+        return fail(n, "this call in a kernel (tile.* and conversions only, for now)");
+    std::string method(tree.spelling(callee));
+    auto constant = [&](uint32_t a) { return int32_t(std::strtoll(std::string(tree.spelling(a)).c_str(), nullptr, 10)); };
+    if (method == "program_id")
+        return builder.create<tile::ProgramIdOp>(at, builder.getI32Type(), builder.getI32IntegerAttr(constant(args[0])));
+    if (method == "arange")
+    {
+        int32_t start = constant(args[0]), end = constant(args[1]);
+        int64_t size = int64_t(end) - start;
+        if (size <= 0 || (size & (size - 1)) != 0)
+            return fail(n, "a block of " + std::to_string(size) + " (tile.arange's size is a power of two, as Triton's)");
+        auto t = mlir::RankedTensorType::get({size}, builder.getI32Type());
+        return builder.create<tile::ArangeOp>(at, t, builder.getI32IntegerAttr(start), builder.getI32IntegerAttr(end));
+    }
+    if (method == "load" || method == "store")
+    {
+        llvm::SmallVector<mlir::Value> v;
+        for (uint32_t a : args) v.push_back(kernel_expr(a));
+        if (!ok()) return nullptr;
+        auto offsets = llvm::dyn_cast<mlir::RankedTensorType>(v[1].getType());
+        if (!offsets) return fail(args[1], "offsets that are not a block");
+        if (method == "load")
+        {
+            auto t = mlir::RankedTensorType::get(offsets.getShape(), builder.getF32Type());
+            return builder.create<tile::LoadOp>(at, t, v[0], v[1], v.size() > 2 ? v[2] : mlir::Value());
+        }
+        mlir::Value value = v[2];
+        if (!llvm::isa<mlir::RankedTensorType>(value.getType()))  // a scalar stored in every lane
+            value = builder.create<tile::SplatOp>(at, mlir::RankedTensorType::get(offsets.getShape(), value.getType()), value);
+        builder.create<tile::StoreOp>(at, v[0], v[1], value, v.size() > 3 ? v[3] : mlir::Value());
+        return nullptr;
+    }
+    return fail(n, "tile." + method);
 }
 
 bool Lowerer::contains(uint32_t n, NodeKind k)
@@ -1327,7 +1568,7 @@ mlir::OwningOpRef<mlir::ModuleOp> nova::lower_file(mlir::MLIRContext& context, c
     }
 
     // The dialects lowering writes: their ops can be made only once they are loaded
-    context.loadDialect<nova::NovaDialect, qnova::QNovaDialect, mlir::arith::ArithDialect, mlir::func::FuncDialect,
+    context.loadDialect<nova::NovaDialect, qnova::QNovaDialect, tile::TileDialect, mlir::arith::ArithDialect, mlir::func::FuncDialect,
                         mlir::scf::SCFDialect, mlir::ub::UBDialect>();
     mlir::OwningOpRef<mlir::ModuleOp> module = lower_to_mlir(context, tree, checked, path, error);
     if (!module) return nullptr;

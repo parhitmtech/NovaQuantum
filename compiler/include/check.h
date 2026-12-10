@@ -35,6 +35,7 @@ enum class TypeKind : uint8_t
     Struct,
     Class,
     Qubit,      // one qubit of a quantum circuit: compiled natively only (qpu.*, docs/QUANTUM.md)
+    Block,      // a GPU kernel's block of values (docs/KERNELS.md): Block<int>, Block<float>, Block<bool>; a: the element
 };
 
 struct Type 

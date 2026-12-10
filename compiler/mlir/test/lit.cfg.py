@@ -30,3 +30,11 @@ config.substitutions.append(("%nova_runtime", os.path.join(config.nova_lib_dir, 
 # REQUIRES: novadb, for tests of the vdb_* built-ins in compiled code (NovaDB linked in when cargo was found)
 if getattr(config, "nova_native", False):
     config.available_features.add("novadb")
+
+# REQUIRES: triton, for tests that give Nova's Triton IR to Triton's own compiler (docs/KERNELS.md): NOVA_TRITON_PYTHON
+# names a Python with Triton installed (no GPU needed: Triton compiles to PTX without one); %compile_ttir runs it
+triton_python = os.environ.get("NOVA_TRITON_PYTHON")
+if triton_python:
+    config.available_features.add("triton")
+    script = os.path.join(config.test_source_root, "..", "..", "kernels", "nova", "compile_ttir.py")
+    config.substitutions.append(("%compile_ttir", triton_python + " -I " + os.path.normpath(script)))

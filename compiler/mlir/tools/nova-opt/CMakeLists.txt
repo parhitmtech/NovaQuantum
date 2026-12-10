@@ -11,6 +11,7 @@ target_link_libraries(nova-opt PRIVATE
     NovaAnalysis
     MLIRQNova
     MLIRAtom
+    MLIRTile
     MLIROptLib
     MLIRTransforms
 )
