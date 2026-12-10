@@ -381,8 +381,10 @@ Measured on the A100 (SOL, SmolLM2-135M), every version giving the CPU's tokens:
 | The same, one CUDA graph a step | 1 | 393.4 |
 | **The sweep's shapes: 1 row a program (8 for the output layer), 8 warps** | 215 | **437.2** |
 | The same, one CUDA graph a step | 1 | 517.0 |
-| **RMSNorm once for gate/up and the output layer** | 246 | **532.1** |
-| **The same, one CUDA graph a step** | 1 | **629.1** |
+| RMSNorm once for gate/up and the output layer | 246 | 532.1 |
+| The same, one CUDA graph a step | 1 | 629.1 |
+| **Attention split along the sequence** | 276 | **588.0** |
+| **The same, one CUDA graph a step** | 1 | **729.6** |
 | CPU, one thread (the reference) | | 56-58 |
 
 The wide blocks gave 2.4x, where the graph had given 4%: the cost was each program's chain of loads, as the graph's
@@ -467,6 +469,13 @@ Still to do, by expected payoff:
   device), so attention grew with the cache: the split matters more the longer the context. Positions past the
   length weigh nothing, even in a part with none live. `llama_check.py` checks the split against NumPy at 300
   positions in 10 parts, full and with only 45 live.
+- **Measured with the split:** 729.6 tokens/s with the graph (from 629.1), 588.0 without (from 532.1), the CPU's
+  tokens (logits within 4.0e-6), 12.8x one CPU thread. The profile shows attention about as before (`attend_split`
+  5.4 µs and `attend_combine` 2.5 µs a layer, against 8.1), because it runs 16 new tokens: the old kernel's cache
+  then fit in one 64-position step, where the timed run's took two. The gain is in the timed run, and grows with
+  the context. The profile should run the timed run's length.
+- **Next: fewer small launches.** `rmsnorm`, `attend_combine`, `kv_store` and `rope` are 21% of the time, 2-3 µs
+  each for little work; `rope` and `kv_store` can be one kernel.
 - **Split-K for the widest projections** (the 49,152-row output layer, the down projection), and loads staged
   ahead.
 - **bf16 weights,** half the bytes, once latency no longer dominates.
