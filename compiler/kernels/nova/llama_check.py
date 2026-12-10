@@ -28,6 +28,9 @@ def cdiv(a, b):
     return (a + b - 1) // b
 
 
+ROWS = 4  # rows a projection's program takes (llama.nova's matvec kernels; NovaLM's gpu.rs ROWS)
+
+
 class Llama:
     """The fused decode step, in the order NovaLM's src/gpu.rs launches it (and with its buffers): q, k and v's weights
     joined into one projection and gate and up into another, and nothing taken from the host per step: the position
@@ -88,7 +91,7 @@ class Llama:
                 p = "model.layers.%d." % l
                 wqkv, wgu = self.joined[l]
                 self.run("norm_matvec", [P(x), P(self.w(p + "input_layernorm.weight")), P(wqkv), P(qkv),
-                                         I32(qkv_rows), I32(hid), self.eps], (cdiv(qkv_rows, 16), 1, 1))
+                                         I32(qkv_rows), I32(hid), self.eps], (cdiv(qkv_rows, ROWS), 1, 1))
                 self.run("rope", [P(qkv), P(cos), P(sin), P(state), I32(D)], (H + KV, 1, 1))
                 self.run("kv_store", [P(qkv[H * D:]), P(qkv[H * D + kv_dim:]), P(pool_k), P(pool_v), P(table),
                                       P(state), I32(l), I32(L), I32(kv_dim)], (cdiv(kv_dim, 64), 1, 1))
@@ -96,13 +99,13 @@ class Llama:
                                     I32(blocks), I32(l), I32(L), I32(H), I32(KV), I32(D), F32(1 / math.sqrt(D))],
                          (1, H, 1))
                 self.run("matvec_add", [P(self.w(p + "self_attn.o_proj.weight")), P(att), P(x), I32(hid), I32(H * D)],
-                         (cdiv(hid, 16), 1, 1))
+                         (cdiv(hid, ROWS), 1, 1))
                 self.run("norm_matvec", [P(x), P(self.w(p + "post_attention_layernorm.weight")), P(wgu), P(gu),
-                                         I32(2 * self.mlp), I32(hid), self.eps], (cdiv(2 * self.mlp, 16), 1, 1))
+                                         I32(2 * self.mlp), I32(hid), self.eps], (cdiv(2 * self.mlp, ROWS), 1, 1))
                 self.run("swiglu_matvec_add", [P(self.w(p + "mlp.down_proj.weight")), P(gu), P(x), I32(hid),
-                                               I32(self.mlp)], (cdiv(hid, 16), 1, 1))
+                                               I32(self.mlp)], (cdiv(hid, ROWS), 1, 1))
             self.run("norm_matvec", [P(x), P(self.w("model.norm.weight")), P(head), P(logits), I32(self.vocab),
-                                     I32(hid), self.eps], (cdiv(self.vocab, 16), 1, 1))
+                                     I32(hid), self.eps], (cdiv(self.vocab, ROWS), 1, 1))
             self.run("argmax", [P(logits), P(token), I32(self.vocab)], (1, 1, 1))
             self.run("advance", [P(state)], (1, 1, 1))
             out.append(logits.copy())
