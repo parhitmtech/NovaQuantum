@@ -6,8 +6,11 @@
 // qnova.alloc, in each iteration of a loop and each call of a function. An if uses the most either branch does. A loop
 // that allocates is counted when its trip count is known (scf.for with constant bounds, or the scf.while a Nova for
 // loop becomes); otherwise, or with recursion, the count is unknown, and the runtime's own check is left to stop it.
+// A call marked qnova.rewound (a run of qpu.gradient's, QUANTUM_MACHINE.md QM5) gives its qubits back as it returns:
+// it counts toward the most at once, not toward the count after it.
 #include "QNova/QNovaPasses.h"
 
+#include <algorithm>
 #include <string>
 
 #include "QNova/QNovaOps.h"
@@ -92,6 +95,7 @@ namespace
             }
 
             std::optional<Location> over;  // the op that takes the count past the limit, the first time
+            int64_t peak = 0;              // the most at once
             bool exact = true;             // false once an if's branches allocate different numbers
 
         private:
@@ -104,6 +108,7 @@ namespace
                     if (!after) return std::nullopt;
                     if (!over && count <= limit && *after > limit) over = o.getLoc();
                     count = *after;
+                    peak = std::max(peak, count);
                 }
                 return count;
             }
@@ -115,7 +120,12 @@ namespace
                 {
                     auto f = SymbolTable::lookupNearestSymbolFrom<func::FuncOp>(call, call.getCalleeAttr());
                     if (!f) return before;  // a function of the runtime's, which allocates no qubits
-                    return function(f, before);
+                    if (!call->hasAttr("qnova.rewound")) return function(f, before);
+                    std::optional<int64_t> inner = function(f, before);
+                    if (!inner) return std::nullopt;
+                    if (!over && before <= limit && *inner > limit) over = o.getLoc();
+                    peak = std::max(peak, *inner);
+                    return before;
                 }
                 if (auto branch = dyn_cast<scf::IfOp>(o))
                 {
@@ -193,6 +203,7 @@ namespace
             int64_t most = limit;
             QubitCounter counter(most);
             std::optional<int64_t> qubits = counter.function(main, 0);
+            if (qubits) qubits = std::max(*qubits, counter.peak);
             if (!counter.over) return;  // within the limit, or unknown before it was passed
             InFlightDiagnostic error = emitError(*counter.over) << "the program can use ";
             if (qubits) error << *qubits;
@@ -215,6 +226,7 @@ qnova::QubitCount qnova::countQubits(func::FuncOp f, int64_t limit)
     QubitCounter counter(limit);
     QubitCount count;
     count.most = counter.function(f, 0);
+    if (count.most) count.most = std::max(*count.most, counter.peak);
     count.exact = counter.exact;
     count.over = counter.over;
     return count;

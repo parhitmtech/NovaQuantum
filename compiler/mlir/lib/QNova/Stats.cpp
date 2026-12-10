@@ -93,6 +93,7 @@ void qnova::registerPasses()
     registerPass([] { return createStatsPass(); });
     registerPass([] { return createQubitLimitPass(30); });
     registerPass([] { return createDecomposePass(); });
+    registerPass([] { return createParameterShiftPass(); });
     registerPass([] { return createSchedulePass(); });
     PassPipelineRegistration<>("qnova-to-native",
                                "Compile a circuit for a neutral-atom machine: decompose, canonicalize, schedule",

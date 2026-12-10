@@ -96,6 +96,8 @@ namespace
         {"cp", "qpu.cp(control, target, theta): controlled phase"},
         {"measure", "qpu.measure(q) -> bool: measures q, which collapses to the result"},
         {"probs", "qpu.probs(q, ...): prints the probability of each basis state"},
+        {"expect", "qpu.expect(q) -> double: the expectation of Z on q, exactly"},
+        {"gradient", "qpu.gradient(f(x, ...)) -> double: df/dx by the parameter-shift rule"},
     };
     const char* const keywords[] = {
         "ignite", "def", "struct", "class", "extends", "self", "return", "if", "elif", "else", "while", "do", "for",

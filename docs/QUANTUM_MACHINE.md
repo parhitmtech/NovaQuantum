@@ -2,8 +2,7 @@
 
 A design for the quantum phase of the roadmap, after the memory-budgets work (MEMORY_BUDGETS.md) and the LLM
 infrastructure (NovaLM, NovaDB). It builds on the pipeline QUANTUM.md describes: `qnova` logical gates, native gates,
-`--qnova-schedule` (placement, routing by moves, layers), and `--qnova-to-atom` (timed instructions). Status: QM1 to QM4 built;
-QM5 proposed, milestone by milestone below.
+`--qnova-schedule` (placement, routing by moves, layers), and `--qnova-to-atom` (timed instructions). Status: QM1 to QM5 built, milestone by milestone below.
 
 ## 1. Where the model is simple today
 
@@ -134,6 +133,38 @@ theta shifted by +- pi/2 (the parameter-shift rule): exact, unlike finite differ
 circuit's parameters get gradients as tensors do. A neutral-atom array has room for several copies of a small
 circuit: the shifted circuits are placed side by side and run in one shot, the array's spare sites used as SIMD
 lanes.
+
+As built: `qpu.expect(q)` is the expectation of Z on q, exactly, from the simulator's state, and
+`qpu.gradient(energy(theta))` the derivative of a circuit function's double in its first argument:
+
+```
+def energy(double theta) -> double:
+    qubit q = qpu.alloc()
+    qpu.ry(q, theta)
+    return qpu.expect(q)
+
+ignite:
+    double theta = 0.5
+    for (int i = 0; i < 60; i += 1):
+        theta = theta - 0.4 * qpu.gradient(energy(theta))
+    print(theta)   # 3.141593: the ground state, <Z> = -1
+```
+
+`--qnova-parameter-shift` (first in nova-compile) writes each gradient out. The function gets a copy, `f.shift`,
+that adds a shift to its gate k's angle and returns, beside its result, that angle's derivative in x. The derivatives
+are tangents through + - * / written forward as ops, M2's way of writing derivatives out rather than taping them.
+The gradient is then 2K calls of the copy, K the gates whose angles x reaches, summed with the chain rule. Its
+generators' eigenvalues make the rule exact for rx, ry, rz and cp. Each run is bracketed by `nova_q_mark` and
+`nova_q_rewind`. The function is given numbers only, so its qubits are a product with the rest of the state, and the
+runtime traces them out after each run: a gradient uses a circuit's qubits once, not 2K times (the qubit count knows
+this: the runs are marked `qnova.rewound`). The test checks a function whose x reaches three gates (2x, x/2 + phi
+and -x, through cx and cp) against a central difference: both -1.465764.
+
+Errors, never a wrong number: x reaching anything but gate angles (the result itself, a comparison, a loop or an if
+whose gates would all shift at once), or a function that does not return one double. Not built: the copies side by
+side on the array (the simulator runs them one after another; on hardware, qpu.expect is an error, as the machine
+only measures); gradients flowing on into M2's tensor backward pass (the gradient is a double the program uses as it
+likes); the GPU runtime's rewind (its runs keep their qubits).
 
 ## 8. Prior work
 

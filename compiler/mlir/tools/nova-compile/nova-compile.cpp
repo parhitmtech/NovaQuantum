@@ -158,6 +158,14 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    // qpu.gradient written out as runs of its circuit (the parameter-shift rule, QUANTUM_MACHINE.md QM5), first: the
+    // runs are calls like any other to every pass after
+    {
+        mlir::PassManager shift(&context, mlir::ModuleOp::getOperationName());
+        shift.addPass(qnova::createParameterShiftPass());
+        if (mlir::failed(shift.run(*module))) return 1;
+    }
+
     // The qubits against the simulator's limit, on a copy cleaned up as it will run, so a qubit never used is not
     // counted. Before the circuit is compiled for the machine: --hardware turns each alloc into an atom.
     int64_t state = 0;  // the bytes of their state, which the runtime's budget for tensors leaves out

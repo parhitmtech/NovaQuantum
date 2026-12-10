@@ -212,6 +212,9 @@ How it differs from the layer above:
 - **Fidelity is budgeted like bytes.** `@fidelity(0.95)` on a function (or `--fidelity-budget`) is the least
   fidelity its circuit may be estimated at on the machine, from the machine's error rates and the program's run
   time; under it is an error naming where the fidelity goes (QUANTUM_MACHINE.md, QM4).
+- **Circuits have gradients.** `qpu.expect(q)` is the expectation of Z, and `qpu.gradient(f(x))` the derivative of
+  a circuit function in x by the parameter-shift rule, written out at compile time as runs of the circuit with one
+  angle shifted by +-pi/2 (QUANTUM_MACHINE.md, QM5).
 
 The timing model's parameters are options of the pass. The defaults are illustrative orders of magnitude, not one
 machine's numbers:
