@@ -266,7 +266,10 @@ L7's CPU-checkable part is done: NovaLM's whole decode step written as Nova kern
 RoPE, the paged KV write, attention, SwiGLU, the residuals). They match NovaLM's own logits on SmolLM2-135M to
 2.6e-6, with the same next token at every position.
 
-Next: launching them from NovaLM on a GPU (the rest of L7), and GPU timings for all of D, both on SOL.
+NovaLM's side is written too (`src/gpu.rs`): the kernels as cubins, launched through the CUDA driver, which is opened
+at run time so NovaLM has no dependency on it. `novalm gpu-check` compares the GPU's forward pass with the CPU's.
+
+Next, both on SOL: that check (`run_llama_sol.sh`), and the timings of D1–D4 (`run_sol.sh`).
 
 **E. A Triton backend for a simulated accelerator.**
 - A small accelerator defined for the project: a scratchpad memory, a DMA engine between it and main memory, a

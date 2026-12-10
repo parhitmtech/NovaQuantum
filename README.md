@@ -636,8 +636,10 @@ flowchart TB
   attention over NovaLM's paged KV cache are written in Nova, and checked against NumPy on the CPU
   ([KERNELS.md](docs/KERNELS.md)).
 
-**Now:** NovaLM on the GPU with these kernels. Its whole decode step is already written as Nova kernels and matches
-NovaLM's logits on SmolLM2-135M to 2.6e-6 on the CPU. Launching them on a GPU needs SOL.
+**Now:** NovaLM on the GPU with these kernels.
+- Its whole decode step is written as Nova kernels, and matches NovaLM's logits on SmolLM2-135M to 2.6e-6 on the CPU.
+- NovaLM launches them through the CUDA driver (`novalm gpu-check`).
+- The first GPU run is on SOL.
 
 **Next:**
 - a Triton backend for a simulated AI accelerator.

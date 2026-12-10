@@ -1,7 +1,23 @@
 # REQUIRES: triton, novalm
 # RUN: %llama_check --novalm %novalm --nova-compile nova-compile | FileCheck %s
-# RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=attend -o %t.ttir
-# RUN: %compile_ttir %t.ttir | FileCheck %s --check-prefix=TRITON
+# RUN: rm -rf %t && mkdir -p %t
+# RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=embed -o %t/embed.ttir
+# RUN: %compile_ttir %t/embed.ttir --out %t | FileCheck %s --check-prefix=TRITON-EMBED
+# RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=rmsnorm -o %t/rmsnorm.ttir
+# RUN: %compile_ttir %t/rmsnorm.ttir --out %t | FileCheck %s --check-prefix=TRITON-RMSNORM
+# RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=matvec -o %t/matvec.ttir
+# RUN: %compile_ttir %t/matvec.ttir --out %t | FileCheck %s --check-prefix=TRITON-MATVEC
+# RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=rope -o %t/rope.ttir
+# RUN: %compile_ttir %t/rope.ttir --out %t | FileCheck %s --check-prefix=TRITON-ROPE
+# RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=kv_store -o %t/kv_store.ttir
+# RUN: %compile_ttir %t/kv_store.ttir --out %t | FileCheck %s --check-prefix=TRITON-KV-STORE
+# RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=attend -o %t/attend.ttir
+# RUN: %compile_ttir %t/attend.ttir --out %t | FileCheck %s --check-prefix=TRITON-ATTEND
+# RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=swiglu -o %t/swiglu.ttir
+# RUN: %compile_ttir %t/swiglu.ttir --out %t | FileCheck %s --check-prefix=TRITON-SWIGLU
+# RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=residual -o %t/residual.ttir
+# RUN: %compile_ttir %t/residual.ttir --out %t | FileCheck %s --check-prefix=TRITON-RESIDUAL
+# RUN: ls %t | FileCheck %s --check-prefix=CUBINS
 #
 # NovaLM's decode step as Nova kernels (examples/kernels/llama.nova; docs/KERNELS.md, L7): embed, RMSNorm, the
 # projections, RoPE, the key and value written to a paged pool, attention over it, SwiGLU and the residuals, run on the
@@ -11,4 +27,15 @@
 # CHECK: NovaLM's tiny model (2 layers, hidden 32, 4 heads on 2 KV heads of 8): 8 tokens
 # CHECK: the same next token at 8 of 8 positions
 # CHECK: ok
-# TRITON: sm_80: attend;
+# Every kernel through Triton's compiler to a cubin with its launch facts, as NovaLM's GPU forward pass loads them
+# TRITON-EMBED: sm_80: embed;
+# TRITON-RMSNORM: sm_80: rmsnorm;
+# TRITON-MATVEC: sm_80: matvec;
+# TRITON-ROPE: sm_80: rope;
+# TRITON-KV-STORE: sm_80: kv_store;
+# TRITON-ATTEND: sm_80: attend;
+# TRITON-SWIGLU: sm_80: swiglu;
+# TRITON-RESIDUAL: sm_80: residual;
+# CUBINS: attend.cubin
+# CUBINS: attend.json
+# CUBINS: swiglu.cubin
