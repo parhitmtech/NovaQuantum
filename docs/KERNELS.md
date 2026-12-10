@@ -106,7 +106,7 @@ Checked locally and in CI:
 | `decode` | 3 sequences (5, 70, 130 tokens) in a paged pool, 4 query heads on 2 KV heads | 2.9e-7 |
 
 So both halves are checked without a GPU: Triton accepts the IR and compiles it, and the IR means the right thing.
-Not checked yet: speed on a GPU. `run_kernel.py` needs SOL, and its numbers will be recorded here once run.
+Speed on a GPU is measured on SOL (§8).
 
 ## 4. The matmul in Nova (D2)
 
@@ -289,7 +289,52 @@ What a GPU run will show, and what comes after:
   (RMSNorm into the next projection, the three projections into one) and CUDA graphs.
 - **Batching:** the L4 scheduler's sequences become `attend`'s grid axis, and the projections become `tile.dot`.
 
-## 8. Decisions
+## 8. On the GPU: the first measurements
+
+`run_sol.sh` on SOL: one A100-SXM4-80GB, Triton 3.2, PyTorch 2.6. The best of a few launch configurations (warps,
+stages) for each. Every kernel matches PyTorch within its tolerance (relative to the result's scale: 1e-4 in FP32,
+1e-2 in TF32).
+
+| Kernel | Problem | Nova | Reference | Nova / reference |
+|---|---|---:|---:|---:|
+| `add` | 64M floats | 1730 GB/s | PyTorch 1754 GB/s | 99% |
+| `matmul` (FP32) | 4096³ | 15.4 TFLOP/s | cuBLAS 19.0 | 81% |
+| | 1024³ | 10.9 | cuBLAS 16.0 | 68% |
+| | 1000 x 999 x 1001 | 10.1 | cuBLAS 14.9 | 68% |
+| `matmul_tf32` | 4096³ | 42.3 | cuBLAS TF32 131.7 | 32% |
+| | 1024³ | 31.6 | cuBLAS TF32 60.6 | 52% |
+| | 1000 x 999 x 1001 | 29.1 | cuBLAS TF32 29.3 | 99% |
+| `attention` (FP32), 16 heads of 64 | N = 1024 | 5.5 | `scaled_dot_product_attention` 16.6 | 33% |
+| | N = 4096 | 6.8 | 21.4 | 32% |
+| `attention_tf32` | N = 1024 | 35.4 | (the same FP32 SDPA) 16.6 | 213% |
+| | N = 4096 | 57.3 | 21.5 | 266% |
+| `decode`, 32 sequences, 32 query heads on 8 KV heads | 1024 context | 512 GB/s | gather + SDPA 77 GB/s | 665% |
+| | 8192 context | 548 GB/s | 79 GB/s | 690% |
+
+What they say:
+- **The near-peak cases.** `add` runs at the A100's memory bandwidth, as PyTorch does. The FP32 matmul reaches 81%
+  of cuBLAS at 4096³, step A's hand-pipelined CUDA kernel's 82% (`compiler/kernels/README.md`), from a dozen
+  lines of Nova.
+- **Below step A's Triton matmul (95%).** That kernel orders its programs for L2 reuse and is autotuned over tile
+  sizes, where Nova's has one 64 x 64 x 32 tile and tries only warps and stages.
+- **TF32 at 4096 (32%) is the largest gap.** 64 x 64 tiles are too small to keep tensor cores busy: step A's Triton
+  TF32 matmul reached 84% with 128 x 256 tiles. On sizes that are not multiples of the tile, cuBLAS loses as much
+  as Nova does (99%).
+- **FP32 attention (33%)** has the same cause, 64-row blocks, against a well-tuned memory-efficient kernel.
+- **Two comparisons flatter Nova.** `attention_tf32`'s 213-266% sets TF32 beside PyTorch's FP32 kernel (PyTorch's
+  SDPA does not switch to TF32 in FP32), so it is not like for like. `decode`'s 665-690% is against the plain
+  approach of gathering each sequence's keys and values into place first, not against a PagedAttention kernel such
+  as vLLM's.
+- **Decode against the hardware.** 548 GB/s is about 27% of the A100's ~2 TB/s. Each program serves one query head,
+  so every key and value block is read by the 4 query heads that share it (grouped-query attention), and the
+  block-table gathers are not pipelined (0 `cp.async`, as expected in §6).
+
+Next, by the size of the gap:
+- **TF32 matmul:** 128 x 128 or 128 x 256 tiles, and a grouped program order (L2).
+- **Decode:** one program per KV head, its 4 query heads together, so a key is read once instead of 4 times.
+- **Attention:** 128-row query blocks.
+
+## 9. Decisions
 
 | Decision | Chosen | Not chosen, and why |
 |---|---|---|
@@ -299,6 +344,6 @@ What a GPU run will show, and what comes after:
 | Block sizes | Fixed at compile time, powers of two | Sizes from arguments: Triton specializes on them anyway (`tl.constexpr`); D2's autotuning picks among compiled sizes |
 | Scalars in kernels | int as i32, float as f32 | i64 and f64, as Nova's host code: GPU indices are 32-bit and f64 is 1/64 of the A100's FP32 rate |
 
-## 9. What comes next
+## 10. What comes next
 
 - **L7, the rest:** NovaLM on the GPU with these kernels, token for token against its CPU path.
