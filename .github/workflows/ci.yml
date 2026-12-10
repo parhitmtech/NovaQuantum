@@ -198,6 +198,9 @@ jobs:
           export NOVA_TRITON_PYTHON=/tmp/triton/bin/python
           export NOVALM_BIN=$PWD/compiler/third_party/NovaLM/target/release/novalm
           lit -v build/mlir/test --filter Kernel
+          # The SOL jobs' Triton IR, committed so a GPU node needs no Nova compiler, is what Nova writes now
+          NOVA_COMPILE=$PWD/build/mlir/bin/nova-compile bash compiler/kernels/nova/gen_ttir.sh
+          git diff --exit-code compiler/kernels/nova/ttir || { echo "::error::compiler/kernels/nova/ttir is stale: run gen_ttir.sh"; exit 1; }
       # Every program nova-compile compiles must behave as the interpreter does: the same stdout, stderr and exit
       # status (compiler/mlir/utils/difftest.py)
       - name: Build the interpreter
