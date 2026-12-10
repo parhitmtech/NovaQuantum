@@ -10,4 +10,5 @@
 # CHECK: matmul_tf32, 70x90x45 {{.*}}: ok
 # CHECK: attention, 2 heads x 100 x 64 {{.*}}: ok
 # CHECK: attention_tf32, 2 heads x 100 x 64 {{.*}}: ok
+# CHECK: decode, paged, lengths 5/70/130 {{.*}}: ok
 # CHECK-NOT: FAILED

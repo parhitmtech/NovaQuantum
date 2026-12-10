@@ -258,7 +258,11 @@ D3 is done too: reductions, `exp`, `maximum` and `where`, and FlashAttention's f
 online softmax over keys streamed 64 at a time). A NumPy interpreter of Nova's Triton IR checks every kernel's
 numbers on the CPU in CI: attention matches exact attention to 8.7e-8.
 
-Next: D4 (paged decode attention over NovaLM's KV blocks), then NovaLM on the GPU.
+D4 is done too: decode attention over NovaLM's paged KV cache written in Nova. The keys and values are read through
+the block tables in NovaLM's layout, with grouped-query heads, and it matches plain attention to 2.9e-7 in the NumPy
+check.
+
+Next: NovaLM on the GPU with these kernels (L7). Then GPU timings for all of D on SOL.
 
 **E. A Triton backend for a simulated accelerator.**
 - A small accelerator defined for the project: a scratchpad memory, a DMA engine between it and main memory, a

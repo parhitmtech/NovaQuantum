@@ -10,7 +10,8 @@ Status:
 - **D2 built:** 2D blocks, `tile.dot`, and loops; the matmul is written in Nova (§4).
 - **D3 built:** reductions, `exp`, `maximum` and `where`; FlashAttention's forward pass is written in Nova (§5).
 - **Checked on the CPU:** every kernel's Triton IR runs in a NumPy interpreter against NumPy (§3).
-- **Next:** D4 (paged decode attention over NovaLM's KV blocks), then NovaLM on the GPU.
+- **D4 built:** `tile.load_int`, and decode attention over NovaLM's paged KV cache, written in Nova (§6).
+- **Next:** NovaLM on the GPU with these kernels (L7).
 
 ## 1. A kernel
 
@@ -97,6 +98,7 @@ Checked locally and in CI:
 | `matmul_tf32` | 70 x 90 x 45 | 1.0e-2 (TF32's rounding) |
 | `attention` | 2 heads x 100 rows x 64 | 8.7e-8 |
 | `attention_tf32` | 2 heads x 100 rows x 64 | 3.2e-4 |
+| `decode` | 3 sequences (5, 70, 130 tokens) in a paged pool, 4 query heads on 2 KV heads | 2.9e-7 |
 
 So both halves are checked without a GPU: Triton accepts the IR and compiles it, and the IR means the right thing.
 Not checked yet: speed on a GPU. `run_kernel.py` needs SOL, and its numbers will be recorded here once run.
@@ -183,7 +185,50 @@ What it leaves out, as FlashAttention's first version did not:
 - fp16 and bf16 inputs (Nova's blocks are f32 for now);
 - a head dimension other than 64.
 
-## 6. Decisions
+## 6. Decode attention over a paged KV cache (D4)
+
+Generating a token runs attention for one query row per sequence, against every key and value the sequence has. In
+NovaLM those live in a paged pool (L3): blocks of 16 positions shared by all sequences, each sequence a block table.
+The kernel reads them where they are, in NovaLM's own layout (`kv.rs`). Position p of layer l is in block
+`table[p / 16]`, at `((block * layers + l) * 16 + p % 16) * kv_dim + kv_head * 64`:
+
+```
+for (int start = 0; start < max_len; start += 64):
+    Block<int> t = start + dims
+    Block<bool> live = t < len
+    Block<int> block = tile.load_int(tables, s * max_blocks + t / 16, live)
+    Block<int> base = ((block * layers + layer) * 16 + t % 16) * (kv_heads * 64) + kvh * 64
+    Block<float> kb = tile.load(keys, tile.column(base) + tile.row(dims), tile.column(live))
+    Block<float> sc = tile.sum(tile.row(qv) * kb, 1) * scale
+    ...                                    # the online softmax of D3, over one row
+    acc = acc * alpha + tile.sum(p * vb, 0)
+```
+
+(`examples/kernels/decode.nova`.) One program per (sequence, query head), with grouped-query attention: query head h
+reads key-value head `h / (heads / kv_heads)`. What D4 added:
+- **`tile.load_int`.** It reads int32 data (the block tables, the lengths) through a Tensor parameter: `tt.bitcast`
+  of the pointer, then a load that gives 0 where masked.
+- **A gather in the loop.** Each position's block is looked up as the loop walks the sequence: a gather through the
+  block table, no copy of the sequence into place first. That is PagedAttention's point.
+- **No matrix product.** With one query row there is none to give `tt.dot` (it needs 16 rows). The scores are
+  `sum(q * K, 1)` and the output `sum(p * V, 0)`, elementwise and reduced.
+- **Lengths in a block.** Each sequence's length comes in as a block of one value (`lens[s + 0 * dims]`), so a
+  sequence shorter than `max_len` masks its tail.
+
+The NumPy check (§3) is independent of the layout's formula. It makes each sequence's keys and values first, scatters
+them into a pool through shuffled block tables, writes a value of 7 into the layer the kernel must not read, and
+compares the kernel with plain attention on the originals: 2.9e-7. Triton compiles it. Its PTX has no `cp.async`:
+the loads are gathers through the table, which Triton's pipeliner leaves synchronous. That is a cost to measure on
+SOL, and the place a hand-tuned PagedAttention kernel prefetches the next block's number.
+
+On SOL, `run_kernel.py` sets it beside PyTorch gathering each sequence into place and calling
+`scaled_dot_product_attention`: 32 sequences, 32 query heads on 8 KV heads, contexts of 1024 and 8192, reported as
+GB/s of keys and values read. Not yet run.
+
+Limits, as NovaLM's cache has them: blocks of 16 positions, head dimension 64, f32 keys and values. NovaLM's
+SmolLM2-135M has a head dimension of 64; a larger model would need a second size.
+
+## 7. Decisions
 
 | Decision | Chosen | Not chosen, and why |
 |---|---|---|
@@ -193,7 +238,6 @@ What it leaves out, as FlashAttention's first version did not:
 | Block sizes | Fixed at compile time, powers of two | Sizes from arguments: Triton specializes on them anyway (`tl.constexpr`); D2's autotuning picks among compiled sizes |
 | Scalars in kernels | int as i32, float as f32 | i64 and f64, as Nova's host code: GPU indices are 32-bit and f64 is 1/64 of the A100's FP32 rate |
 
-## 7. What comes next
+## 8. What comes next
 
-- **D4:** decode attention reading keys and values through NovaLM's block tables (paged), the KV layout of L3.
 - **L7:** NovaLM on the GPU with these kernels, token for token against its CPU path.

@@ -190,9 +190,17 @@ class Writer
                     return success();
                 }
                 std::string zero = fresh();  // where the mask is false: 0
-                out << pad << zero << " = arith.constant dense<0.000000e+00> : " << type(l.getType()) << "\n";
+                bool floats = l.getType().getElementType().isF32();
+                out << pad << zero << " = arith.constant dense<" << (floats ? "0.000000e+00" : "0") << "> : "
+                    << type(l.getType()) << "\n";
                 out << pad << define(l) << " = tt.load " << at << ", " << name(l.getMask()) << ", " << zero << " : "
                     << blockType << "\n";
+                return success();
+            }
+            if (auto c = dyn_cast<tile::PtrCastOp>(op))  // the same address read as other elements
+            {
+                out << pad << define(c) << " = tt.bitcast " << name(c.getSrc()) << " : " << type(c.getSrc().getType())
+                    << " -> " << type(c.getType()) << "\n";
                 return success();
             }
             if (auto s = dyn_cast<tile::StoreOp>(op))

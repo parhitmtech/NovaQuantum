@@ -1530,7 +1530,8 @@ namespace {
     // block N x 1 or 1 x N, and blocks of those shapes broadcast against each other to N x M; tile.zeros(m, n) is a
     // block of zeros; tile.dot(a, b, acc) is acc + a @ b on blocks (exact f32), tile.dot_tf32 the same on tensor cores.
     // For softmax (D3): tile.max(b, axis) and tile.sum(b, axis) reduce a Block<float> along an axis; tile.exp(b) and
-    // tile.maximum(a, b) are elementwise; tile.where(mask, a, b) takes a where the mask is true and b elsewhere
+    // tile.maximum(a, b) are elementwise; tile.where(mask, a, b) takes a where the mask is true and b elsewhere. For a
+    // paged KV cache (D4): tile.load_int(x, offsets[, mask]) reads a Tensor parameter's memory as int32 (a block table)
     TypeId Typer::call_tile(uint32_t n, const string& method, const vector<uint32_t>& args)
     {
         vector<TypeId> types;
@@ -1580,6 +1581,16 @@ namespace {
                 want(2, block_of(Bool), "the mask, a Block<bool>");
             }
             return block_of(Float);
+        }
+        if (method == "load_int")  // a Tensor parameter's memory read as int32: block tables, lengths (D4)
+        {
+            if (count(2, 3))
+            {
+                pointer(0);
+                want(1, block_of(Int), "the offsets, a Block<int>");
+                want(2, block_of(Bool), "the mask, a Block<bool>");
+            }
+            return block_of(Int);
         }
         if (method == "store")
         {
@@ -1645,7 +1656,7 @@ namespace {
             return block_of(Float);
         }
         error(n, DiagCode::NoMethod, "unknown tile method: tile." + method + "() (program_id, arange, load, store, column, row, "
-                 "zeros, dot, dot_tf32, max, sum, exp, maximum, where)");
+                 "zeros, dot, dot_tf32, max, sum, exp, maximum, where, load_int)");
         return Unknown;
     }
 

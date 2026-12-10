@@ -722,7 +722,7 @@ mlir::Value Lowerer::kernel_call(uint32_t n)
         if (!kernel_common(n, all)) return nullptr;
         return builder.create<mlir::arith::SelectOp>(at, all[0], all[1], all[2]);
     }
-    if (method == "load" || method == "store")
+    if (method == "load" || method == "store" || method == "load_int")
     {
         llvm::SmallVector<mlir::Value> v;
         for (uint32_t a : args) v.push_back(kernel_expr(a));
@@ -730,7 +730,7 @@ mlir::Value Lowerer::kernel_call(uint32_t n)
         auto offsets = llvm::dyn_cast<mlir::RankedTensorType>(v[1].getType());
         if (!offsets) return fail(args[1], "offsets that are not a block");
         // The mask (and a stored value) to the offsets' shape: a 64 x 1 mask of rows covers a 64 x 64 block
-        size_t mask = method == "load" ? 2 : 3;
+        size_t mask = method == "store" ? 3 : 2;
         for (size_t i = 2; i < v.size(); i++)
         {
             auto t = llvm::dyn_cast<mlir::RankedTensorType>(v[i].getType());
@@ -747,6 +747,13 @@ mlir::Value Lowerer::kernel_call(uint32_t n)
         {
             auto t = mlir::RankedTensorType::get(offsets.getShape(), builder.getF32Type());
             return builder.create<tile::LoadOp>(at, t, v[0], v[1], v.size() > 2 ? v[2] : mlir::Value());
+        }
+        if (method == "load_int")  // the same address as int32 (tt.bitcast), then a load
+        {
+            auto i32 = builder.getI32Type();
+            mlir::Value p = builder.create<tile::PtrCastOp>(at, tile::PtrType::get(builder.getContext(), i32), v[0]);
+            auto t = mlir::RankedTensorType::get(offsets.getShape(), i32);
+            return builder.create<tile::LoadOp>(at, t, p, v[1], v.size() > 2 ? v[2] : mlir::Value());
         }
         builder.create<tile::StoreOp>(at, v[0], v[1], v[2], v.size() > 3 ? v[3] : mlir::Value());
         return nullptr;

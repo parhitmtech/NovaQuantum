@@ -227,8 +227,10 @@ def matmul_tf32(Tensor a, Tensor b, Tensor c, int M, int N, int K):
 - **FlashAttention too.** `examples/kernels/attention.nova` is FlashAttention's forward pass (an online softmax with
   `tile.max`, `tile.sum`, `tile.exp`). A NumPy interpreter of Nova's Triton IR checks every kernel's numbers in CI:
   attention matches exact attention to 8.7e-8.
-- **Next.** The kernels are timed on SOL against cuBLAS and PyTorch's attention, then paged decode attention over
-  NovaLM's KV cache follows. Design: [docs/KERNELS.md](docs/KERNELS.md).
+- **And decoding over NovaLM's paged cache.** `examples/kernels/decode.nova` reads keys and values through NovaLM's
+  block tables (`tile.load_int`), with grouped-query heads, and matches plain attention to 2.9e-7.
+- **Next.** The kernels are timed on SOL against cuBLAS and PyTorch, and NovaLM moves to the GPU with them. Design:
+  [docs/KERNELS.md](docs/KERNELS.md).
 
 ## 🧠 Memory budgets, language models and vector search
 
@@ -593,15 +595,15 @@ The kernels, what limits each step, and how to run them on SOL are in
 flowchart TB
     subgraph done["✅ Done"]
         direction LR
-        d1["Production front end<br/>lexer · tree · check · lowering"] --> A["A · GPU kernels<br/>CUDA by hand, then Triton"] --> C["C · MLIR dialect in SSA<br/>→ native code via LLVM"] --> Q["Q · qnova<br/>→ neutral-atom hardware"] --> M["M · Memory budgets<br/>autodiff in the compiler"] --> L["NovaLM · NovaDB<br/>KV cache · vector search"] --> QM["QM · Machine file, zones,<br/>fidelity, gradients"] --> D12["D1–D3 · Nova kernels<br/>→ Triton IR · matmul<br/>· FlashAttention"]
+        d1["Production front end<br/>lexer · tree · check · lowering"] --> A["A · GPU kernels<br/>CUDA by hand, then Triton"] --> C["C · MLIR dialect in SSA<br/>→ native code via LLVM"] --> Q["Q · qnova<br/>→ neutral-atom hardware"] --> M["M · Memory budgets<br/>autodiff in the compiler"] --> L["NovaLM · NovaDB<br/>KV cache · vector search"] --> QM["QM · Machine file, zones,<br/>fidelity, gradients"] --> D12["D1–D4 · Nova kernels<br/>→ Triton IR · matmul<br/>· FlashAttention · paged decode"]
     end
     subgraph now["🚧 Now"]
         direction LR
-        D4["D4 · Paged decode<br/>attention"]
+        L7["L7 · NovaLM<br/>on the GPU"]
     end
     subgraph next["Next"]
         direction LR
-        L7["L7 · NovaLM<br/>on the GPU"] --> E["E · Triton backend for a<br/>simulated accelerator"]
+        E["E · Triton backend for a<br/>simulated accelerator"]
     end
     done --> now --> next
 
@@ -609,8 +611,8 @@ flowchart TB
     classDef now fill:#1b2033,stroke:#a5a2ff,color:#e6eaf2
     classDef next fill:#111725,stroke:#34415e,color:#99a6be
     class d1,A,C,Q,M,L,QM,D12 done
-    class D4 now
-    class L7,E next
+    class L7 now
+    class E next
     style done fill:#0c101b,stroke:#242e43,color:#76dac4
     style now fill:#0c101b,stroke:#242e43,color:#a5a2ff
     style next fill:#0c101b,stroke:#242e43,color:#99a6be
@@ -627,13 +629,13 @@ flowchart TB
   and RL rollouts.
 - **QM:** a machine description, AOD sweeps, zones as register allocation, fidelity budgets, and parameter-shift
   gradients with shared prefixes ([QUANTUM_MACHINE.md](docs/QUANTUM_MACHINE.md)).
-- **D1–D3:** `@kernel` functions lowered to Triton IR. The matmul and FlashAttention's forward pass are written in
-  Nova, pipelined and on tensor cores, and checked against NumPy on the CPU ([KERNELS.md](docs/KERNELS.md)).
+- **D1–D4:** `@kernel` functions lowered to Triton IR. The matmul, FlashAttention's forward pass, and decode
+  attention over NovaLM's paged KV cache are written in Nova, and checked against NumPy on the CPU
+  ([KERNELS.md](docs/KERNELS.md)).
 
-**Now:** D4, decode attention reading NovaLM's paged KV blocks.
+**Now:** NovaLM on the GPU with these kernels.
 
 **Next:**
-- NovaLM on the GPU with these kernels;
 - a Triton backend for a simulated AI accelerator.
 
 The kernels' timings against cuBLAS are pending a SOL run. The full plan is in [docs/ROADMAP.md](docs/ROADMAP.md).

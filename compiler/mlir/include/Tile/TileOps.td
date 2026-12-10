@@ -110,4 +110,13 @@ def Tile_ExpOp : Tile_Op<"exp", [Pure, AllTypesMatch<["src", "result"]>]> {
     let assemblyFormat = "$src attr-dict `:` type($src)";
 }
 
+// %p = tile.ptr_cast %x : !tile.ptr<f32> -> !tile.ptr<i32> : the same address, read as other elements (tt.bitcast);
+// tile.load_int in Nova, for int data such as a paged KV cache's block tables
+def Tile_PtrCastOp : Tile_Op<"ptr_cast", [Pure]> {
+    let summary = "a pointer to the same memory, as elements of another type";
+    let arguments = (ins Tile_PtrType:$src);
+    let results = (outs Tile_PtrType:$result);
+    let assemblyFormat = "$src attr-dict `:` qualified(type($src)) `->` qualified(type($result))";
+}
+
 #endif  // TILE_OPS
