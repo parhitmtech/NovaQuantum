@@ -286,6 +286,11 @@ GPU run of these kernels needs only the launches. That remains:
   compares every step's logits and next token, and prints both one's tokens per second.
 - **The SOL job.** `compiler/kernels/nova/run_llama_sol.sh MODEL` compiles the eight kernels on the node and runs
   the check.
+- **The reference.** `compiler/kernels/nova/run_reference_sol.sh` (`reference_llm.py`) decodes the same prompt with
+  Hugging Face `transformers` on the same GPU, in f32 and bf16, both eager and with its fastest single-sequence path
+  (a static KV cache and `torch.compile` with CUDA graphs). Its rate is per decoding step, from the difference of
+  generating N tokens and 1, so prefill is not counted, as NovaLM's rate is per step. Each configuration prints its
+  text, which for greedy f32 decoding is gpu-check's.
 
 Compiling every kernel to a cubin found a bug the CPU check could not: Triton's GPU lowering has no rule for
 `arith.negf` on blocks (Triton's own front end writes `0 - x`), and SwiGLU's `exp(-g)` used it. The export now
