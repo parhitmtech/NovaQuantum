@@ -79,13 +79,13 @@ std::unique_ptr<Pass> qnova::createStatsPass() { return std::make_unique<Stats>(
 
 // canonicalize the logical circuit (h h, cx cx and cp cp cancel or merge), decompose, canonicalize again (the native
 // gates decomposing leaves), then CSE and schedule
-void qnova::buildToNativePipeline(OpPassManager& pm)
+void qnova::buildToNativePipeline(OpPassManager& pm, llvm::StringRef machine)
 {
     pm.addPass(createCanonicalizerPass());  // first on the logical gates, where a cancellation is easiest to see
     pm.addPass(createDecomposePass());
     pm.addPass(createCanonicalizerPass());
     pm.addPass(createCSEPass());
-    pm.addNestedPass<func::FuncOp>(createSchedulePass());
+    pm.addNestedPass<func::FuncOp>(createSchedulePass(machine));
 }
 
 void qnova::registerPasses()
@@ -96,5 +96,5 @@ void qnova::registerPasses()
     registerPass([] { return createSchedulePass(); });
     PassPipelineRegistration<>("qnova-to-native",
                                "Compile a circuit for a neutral-atom machine: decompose, canonicalize, schedule",
-                               buildToNativePipeline);
+                               [](OpPassManager& pm) { buildToNativePipeline(pm); });
 }

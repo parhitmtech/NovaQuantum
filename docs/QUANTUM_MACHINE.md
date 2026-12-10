@@ -1,0 +1,102 @@
+# A richer neutral-atom machine: description, sweeps, zones, fidelity, gradients
+
+A design for the quantum phase of the roadmap, after the memory-budgets work (MEMORY_BUDGETS.md) and the LLM
+infrastructure (NovaLM, NovaDB). It builds on the pipeline QUANTUM.md describes: `qnova` logical gates, native gates,
+`--qnova-schedule` (placement, routing by moves, layers), and `--qnova-to-atom` (timed instructions). Status: QM1 built; the rest
+proposed, milestone by milestone below.
+
+## 1. Where the model is simple today
+
+- **Timings are pass options** with illustrative defaults, and there are no error rates at all.
+- **Moves are free to overlap.** Every move of a layer starts together, as if the hardware had one tweezer per atom.
+  A real machine moves atoms with an acousto-optic deflector (AOD): it selects a set of rows and a set of columns, picks
+  up every atom at their crossings, and moves rows and columns as wholes. Two rows cannot cross, nor two columns. So
+  the moves of a layer split into *sweeps*, each one legal set of rows and columns, run one after another.
+- **No zones.** Recent machines (Bluvstein et al., Nature 2024) keep atoms in a storage zone, bring them to an
+  entangling zone for the global Rydberg pulse, and read them out in a third. The pulse reaches only the entangling
+  zone, so the blockade rule between pairs applies there only.
+- **No notion of how good a circuit is.** Every gate, move and microsecond of waiting loses fidelity; a compiler that
+  knows the machine can estimate how much, as it estimates bytes, and refuse a circuit that cannot meet a target.
+
+## 2. Milestones
+
+| | What | Tested by |
+|---|---|---|
+| **QM1** | A machine description file (JSON): grid, zones, radii, AOD limits, timings, error rates; `--machine=` on the passes, the current numbers as the default | The default machine gives today's programs exactly; FileCheck tests of a zoned machine |
+| **QM2** | AOD sweeps: a layer's moves split into legal sweeps (order-preserving rows and columns), as few as a greedy coloring of their conflicts gives; `atom.sweep` instructions, verified legal | A verifier test per AOD rule; the simulator runs swept programs to the logical circuit's probabilities; time against the free-move model |
+| **QM3** | Zones as register allocation: entangling-zone slots are registers, the storage zone memory; an atom stays while it is used again soon (liveness), and the one used furthest in the future leaves first (Belady) | Moves and time against moving every atom back after each gate, on the benchmark circuits |
+| **QM4** | `@fidelity` budgets: a circuit's estimated fidelity from the machine's error rates (gates, moves, idle time against T2, readout), as a sum of logarithms like bytes; an error with the largest losses noted when it is under budget | Golden diagnostics; the estimate against a noisy simulation |
+| **QM5** | Gradients of circuits by the parameter-shift rule, through M2's autodiff; the shifted copies run side by side on the array | Gradients against finite differences; copies per run from the array's size |
+
+## 3. The machine description (QM1)
+
+```json
+{
+  "name": "example-zoned",
+  "grid": {"width": 16, "height": 12},
+  "zones": [
+    {"name": "storage", "rows": [0, 5]},
+    {"name": "entangling", "rows": [7, 9], "rydberg": true},
+    {"name": "readout", "rows": [11, 11]}
+  ],
+  "interaction_radius": 1,
+  "blockade_radius": 2,
+  "aod": {"max_rows": 16, "max_cols": 16, "move_site_ns": 7300, "pickup_ns": 15000},
+  "time_ns": {"raman_pi": 1000, "shift_pi": 500, "rydberg": 400, "measure": 1000000},
+  "fidelity": {"one_qubit": 0.9995, "cz": 0.995, "move": 0.999, "measure": 0.99, "t2_s": 1.0}
+}
+```
+
+(`compiler/mlir/machines/example-zoned.json`. 7.3 us a site is a 4 um spacing at 0.55 um/us.) Every field is
+optional; a missing one keeps its default, and a wrong one is an error naming it (`fidelity.cz must be between 0 and
+1`, `zones[1] overlaps zone 'storage'`). `--machine=` on `--qnova-schedule`, `--qnova-to-atom` and `nova-compile`
+reads one; an option of `--qnova-to-atom` (`raman-pi-ns`, ...) given explicitly still wins over the file.
+
+Distances are in sites, times in nanoseconds. The default machine (no `--machine`) is
+today's model exactly: one zone, a grid sized to the circuit, unlimited AOD rows and columns, today's timings. Its
+error rates are illustrative, of the orders published for neutral atoms (two-qubit gates at 99.5%: Evered et al.,
+Nature 2023), not one machine's numbers; a machine file is where real numbers go.
+
+## 4. AOD sweeps (QM2)
+
+Two moves (x1, y1) → (x2, y2) and (x1', y1') → (x2', y2') can share a sweep when the AOD can make both at once:
+their columns keep their order (x1 < x1' exactly when x2 < x2', and x1 = x1' exactly when x2 = x2'), and their rows
+likewise. A sweep picks up every atom at the crossing of its rows and columns, so it may also not cross an atom
+that is not moving. Moves that cannot share a sweep conflict; a layer's moves are split by a greedy coloring of their
+conflict graph (largest degree first), one sweep per color, each as long as its longest move plus the pick-up time.
+
+## 5. Zones as register allocation (QM3)
+
+The entangling zone has few slots and the Rydberg pulse reaches only there: like a register file, with the storage
+zone as memory. Before a cz both atoms must be in the entangling zone; after it they may stay or leave. Keeping an
+atom that is used again soon saves two moves; the zone fills, and something must leave. The classical answer is
+Belady's: evict the atom whose next use is furthest away. The scheduler computes each qubit's next use (the
+circuit is SSA, so it is the next op on the qubit's chain) and allocates slots greedily in program order.
+
+## 6. Fidelity budgets (QM4)
+
+The probability a run has no error is about the product of every operation's fidelity and every qubit's survival
+while it waits: F = prod f_op x prod exp(-t_idle / T2). Its logarithm is a sum, exactly as a program's bytes are, so
+it fits the budget machinery of MEMORY_BUDGETS.md: `@fidelity(0.9)` on a circuit, an error when the estimate is
+below it, and notes naming where the fidelity goes (so many cz, so much idle time on which qubits, so many moves).
+
+## 7. Gradients (QM5)
+
+For a gate exp(-i theta P / 2) with P a Pauli, the gradient of an expectation is the difference of two runs with
+theta shifted by +- pi/2 (the parameter-shift rule): exact, unlike finite differences. Through M2's autodiff, a
+circuit's parameters get gradients as tensors do. A neutral-atom array has room for several copies of a small
+circuit: the shifted circuits are placed side by side and run in one shot, the array's spare sites used as SIMD
+lanes.
+
+## 8. Prior work
+
+| Work | What | Here |
+|---|---|---|
+| Bluvstein et al., Nature 2024 | A zoned processor with AOD transport, logical qubits | The zoned model of QM1 and QM3 |
+| Evered et al., Nature 2023 | Parallel CZ gates at 99.5% | The order of the default error rates |
+| OLSQ-DPQA, Enola, ZAC, Atomique | Compilers for reconfigurable atom arrays: placement, AOD scheduling, zone movement | QM2 and QM3's problem; here inside an MLIR pipeline with Nova's budgets |
+| Belady (1966) | Optimal replacement: evict what is used furthest in the future | QM3's eviction |
+| Mitarai et al. 2018; Schuld et al. 2019 | The parameter-shift rule | QM5 |
+
+What is Nova's own: one framework of budgets (bytes, then fidelity) and one autodiff across tensors and circuits,
+from the language down to timed hardware instructions.
