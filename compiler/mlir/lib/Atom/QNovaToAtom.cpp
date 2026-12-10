@@ -328,6 +328,12 @@ struct QNovaToAtom : PassWrapper<QNovaToAtom, OperationPass<func::FuncOp>>
                 {
                     kind = Rydberg;
                     Site p = site.lookup(cz.getA()), q = site.lookup(cz.getB());
+                    if (!loaded->rydberg_row(p.second) || !loaded->rydberg_row(q.second))
+                    {
+                        op->emitError("a cz pairs atoms outside the machine's entangling zone (rows ")
+                            << p.second << " and " << q.second << "), which the Rydberg pulse does not reach";
+                        return signalPassFailure();
+                    }
                     pairs.insert(pairs.end(), {p.first, p.second, q.first, q.second});
                     ns = rydberg;
                 }

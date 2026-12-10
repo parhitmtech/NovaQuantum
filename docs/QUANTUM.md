@@ -206,6 +206,9 @@ How it differs from the layer above:
   as few sweeps as are legal, run one after another (a sweep of one move is an `atom.move`); the verifier checks each
   sweep's order, and the simulator picks up every atom of a sweep before setting any down, so a row can shift into
   its own sites. The machine's `aod.max_rows` and `max_cols` limit a sweep (QUANTUM_MACHINE.md, QM2).
+- **Zones are registers.** On a machine with a storage zone and an entangling zone, atoms live in storage and come to
+  the entangling zone's slots for their cz; the atom used again sooner stays, and when the slots are full the one
+  used furthest in the future leaves (Belady's rule, QUANTUM_MACHINE.md, QM3).
 
 The timing model's parameters are options of the pass. The defaults are illustrative orders of magnitude, not one
 machine's numbers:
