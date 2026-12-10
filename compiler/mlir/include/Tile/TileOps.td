@@ -110,6 +110,14 @@ def Tile_ExpOp : Tile_Op<"exp", [Pure, AllTypesMatch<["src", "result"]>]> {
     let assemblyFormat = "$src attr-dict `:` type($src)";
 }
 
+// %r = tile.sqrt %x : tensor<1xf32> : the square root of each element (math.sqrt), for RMSNorm
+def Tile_SqrtOp : Tile_Op<"sqrt", [Pure, AllTypesMatch<["src", "result"]>]> {
+    let summary = "the square root of each element";
+    let arguments = (ins RankedTensorOf<[F32]>:$src);
+    let results = (outs RankedTensorOf<[F32]>:$result);
+    let assemblyFormat = "$src attr-dict `:` type($src)";
+}
+
 // %p = tile.ptr_cast %x : !tile.ptr<f32> -> !tile.ptr<i32> : the same address, read as other elements (tt.bitcast);
 // tile.load_int in Nova, for int data such as a paged KV cache's block tables
 def Tile_PtrCastOp : Tile_Op<"ptr_cast", [Pure]> {

@@ -229,7 +229,10 @@ def matmul_tf32(Tensor a, Tensor b, Tensor c, int M, int N, int K):
   attention matches exact attention to 8.7e-8.
 - **And decoding over NovaLM's paged cache.** `examples/kernels/decode.nova` reads keys and values through NovaLM's
   block tables (`tile.load_int`), with grouped-query heads, and matches plain attention to 2.9e-7.
-- **Next.** The kernels are timed on SOL against cuBLAS and PyTorch, and NovaLM moves to the GPU with them. Design:
+- **A whole model's decode step.** `examples/kernels/llama.nova` is NovaLM's forward pass for one token as kernels
+  (RMSNorm, the projections, RoPE, the paged KV write, attention, SwiGLU). On SmolLM2-135M it gives NovaLM's logits
+  to 2.6e-6 and the same next token every time.
+- **Next.** The kernels are timed on SOL against cuBLAS and PyTorch, and NovaLM launches them on the GPU. Design:
   [docs/KERNELS.md](docs/KERNELS.md).
 
 ## 🧠 Memory budgets, language models and vector search
@@ -633,7 +636,8 @@ flowchart TB
   attention over NovaLM's paged KV cache are written in Nova, and checked against NumPy on the CPU
   ([KERNELS.md](docs/KERNELS.md)).
 
-**Now:** NovaLM on the GPU with these kernels.
+**Now:** NovaLM on the GPU with these kernels. Its whole decode step is already written as Nova kernels and matches
+NovaLM's logits on SmolLM2-135M to 2.6e-6 on the CPU. Launching them on a GPU needs SOL.
 
 **Next:**
 - a Triton backend for a simulated AI accelerator.

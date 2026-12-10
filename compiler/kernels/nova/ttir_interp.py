@@ -160,6 +160,8 @@ class Kernel:
             env[target] = (val(c) + x.astype(np.float64) @ y.astype(np.float64)).astype(F32)
         elif name == "math.exp":
             env[target] = np.exp(val(operands.split(" : ")[0])).astype(F32)
+        elif name == "math.sqrt":
+            env[target] = np.sqrt(val(operands.split(" : ")[0])).astype(F32)
         elif name in ("arith.cmpi", "arith.cmpf"):
             pred, a, b = [s.strip() for s in operands.split(" : ")[0].split(",")]
             x, y = val(a), val(b)

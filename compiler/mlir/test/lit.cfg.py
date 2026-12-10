@@ -40,3 +40,12 @@ if triton_python:
     config.substitutions.append(("%compile_ttir", triton_python + " -I " + os.path.normpath(script)))
     interp = os.path.join(config.test_source_root, "..", "..", "kernels", "nova", "ttir_interp.py")
     config.substitutions.append(("%ttir_interp", triton_python + " -I " + os.path.normpath(interp)))
+    check = os.path.join(config.test_source_root, "..", "..", "kernels", "nova", "llama_check.py")
+    config.substitutions.append(("%llama_check", triton_python + " -I " + os.path.normpath(check)))
+
+# REQUIRES: novalm, for tests that check Nova's kernels against NovaLM's forward pass: NOVALM_BIN names NovaLM's
+# command-line tool (cargo build --release in compiler/third_party/NovaLM)
+novalm_bin = os.environ.get("NOVALM_BIN")
+if novalm_bin:
+    config.available_features.add("novalm")
+    config.substitutions.append(("%novalm", novalm_bin))
