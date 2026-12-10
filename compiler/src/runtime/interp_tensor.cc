@@ -32,6 +32,7 @@
 #include "tensor_ops.h"
 #include "interp_internal.h"
 #include "vdb.h"
+#include "lm.h"
 
 using namespace std;
 
@@ -476,6 +477,32 @@ InstructionNode* exec_tensor_call(InstructionNode* pc)
                     break;
                 case TEN_VDB_FREE:
                     vdb_free((int)getScalar(0), pc->line_no);
+                    break;
+                // NovaLM (lm.cc): a string result is its index in strMem
+                case TEN_LM_OPEN:
+                    res = lm_open(strMem[mem[a[0]]], pc->line_no);
+                    break;
+                case TEN_LM_GENERATE:
+                {
+                    std::string text = lm_generate((int)getScalar(0), strMem[mem[a[1]]], (int)getScalar(2), pc->line_no);
+                    res = (int)strMem.size();
+                    strMem.push_back(text);
+                    break;
+                }
+                case TEN_LM_EMBED:
+                    res = lm_embed((int)getScalar(0), strMem[mem[a[1]]], pc->line_no);
+                    break;
+                case TEN_LM_TOKENS:
+                    res = lm_tokens((int)getScalar(0), strMem[mem[a[1]]], pc->line_no);
+                    break;
+                case TEN_LM_BUDGET:
+                    res = lm_budget_tokens((int)getScalar(0), getScalar(1), pc->line_no);
+                    break;
+                case TEN_LM_FREE:
+                    lm_free((int)getScalar(0), pc->line_no);
+                    break;
+                case TEN_LM_TINY:
+                    lm_write_tiny(strMem[mem[a[0]]], (int)getScalar(1), pc->line_no);
                     break;
                 // progress_bar(total, width) -> handle; progress_update(bar, step, loss); progress_done(bar)
                 case TEN_PROGRESS_BAR:

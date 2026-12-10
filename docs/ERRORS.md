@@ -450,6 +450,16 @@ A `vdb_*` call (NovaDB, the vector database) could not do what it was asked. The
 - **Writing:** adding to or saving an index opened with `vdb_open`, which is read-only; `vdb_load` it to add to it.
 - **The build:** a Nova built without NovaDB (built without Rust's cargo installed). Every `vdb_*` call says so.
 
+### R0014: language model operation failed
+
+An `lm_*` call (NovaLM, language models) could not do what it was asked. The message names the call and the reason:
+
+- **The handle:** a number that is not a model's handle, because it was never opened or was freed with `lm_free`.
+- **The file:** one that does not exist, is not a Nova weights file, is damaged, or holds a model that is not of the Llama architecture.
+- **The context:** a prompt and the tokens asked for past the model's longest context, or an empty prompt.
+- **The budget:** one too small to hold the weights and any keys and values beside them (`lm_budget_tokens`).
+- **The build:** a Nova built without NovaLM (built without Rust's cargo installed). Every `lm_*` call says so.
+
 ## Warnings
 
 ### W0001: unused variable

@@ -33,6 +33,7 @@ extern const map<string, TensorOp> TENSOR_OP_MAP;     // the tensor built-ins, a
 extern const set<TensorOp> TENSOR_VOID_OPS;           // (builtins.cc)
 extern const set<TensorOp> TENSOR_DOUBLE_OPS;
 extern const set<TensorOp> TENSOR_INT_OPS;
+extern const set<TensorOp> TENSOR_STRING_OPS;
 
 namespace
 {
@@ -1716,7 +1717,8 @@ namespace
     int Lowerer::tensor_op(TensorOp op, const vector<int>& args, const vector<VarType>& types, int line)
     {
         bool isVoid = TENSOR_VOID_OPS.count(op), isDouble = TENSOR_DOUBLE_OPS.count(op), isInt = TENSOR_INT_OPS.count(op);
-        int result = isVoid ? -1 : new_slot(isDouble ? TYPE_DOUBLE : isInt ? TYPE_INT : TYPE_TENSOR);
+        bool isString = TENSOR_STRING_OPS.count(op);
+        int result = isVoid ? -1 : new_slot(isDouble ? TYPE_DOUBLE : isInt ? TYPE_INT : isString ? TYPE_STRING : TYPE_TENSOR);
         tensor_call(op, args, types, result, line);
         return isVoid ? alloc_slot() : result;
     }

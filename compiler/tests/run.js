@@ -125,14 +125,14 @@ const BOLD   = "\x1b[1m";
 
 let passed = 0, failed = 0, skipped = 0;
 
-// Whether the binary has NovaDB built in: without it, any vdb_* call says so
-let novaDB;
-async function hasNovaDB() {
-  if (novaDB === undefined) {
+// Whether the binary has NovaDB and NovaLM built in: without them, any vdb_* or lm_* call says so
+let native;
+async function hasNative() {
+  if (native === undefined) {
     const probe = await runCompiler("ignite:\n    print(vdb_len(0))", "", []);
-    novaDB = !(probe.stderr || "").includes("built without NovaDB");
+    native = !(probe.stderr || "").includes("built without NovaDB");
   }
-  return novaDB;
+  return native;
 }
 
 (async () => {
@@ -148,9 +148,9 @@ async function hasNovaDB() {
     const argPath  = path.join(TESTS_DIR, base + ".args");
     const args     = fs.existsSync(argPath) ? fs.readFileSync(argPath, "utf8").split(/\s+/).filter(Boolean) : [];
 
-    // The vdb* tests need NovaDB built in (the third_party/NovaDB submodule, built when cargo is installed)
-    if (base.startsWith("vdb") && !(await hasNovaDB())) {
-      console.log(`  ${YELLOW}SKIP${RESET}  ${base}  (this Nova was built without NovaDB)`);
+    // The vdb* and lm* tests need NovaDB and NovaLM built in (the third_party submodules, built when cargo is installed)
+    if ((base.startsWith("vdb") || base.startsWith("lm")) && !(await hasNative())) {
+      console.log(`  ${YELLOW}SKIP${RESET}  ${base}  (this Nova was built without NovaDB and NovaLM)`);
       skipped++;
       continue;
     }

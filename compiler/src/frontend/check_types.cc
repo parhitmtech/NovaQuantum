@@ -20,6 +20,7 @@ extern const map<string, TensorOp> TENSOR_OP_MAP;  // the tensor built-ins, and 
 extern const set<TensorOp> TENSOR_VOID_OPS;        // (builtins.cc)
 extern const set<TensorOp> TENSOR_DOUBLE_OPS;
 extern const set<TensorOp> TENSOR_INT_OPS;
+extern const set<TensorOp> TENSOR_STRING_OPS;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Types
@@ -1348,6 +1349,7 @@ namespace {
         if (TENSOR_VOID_OPS.count(op)) return Unknown;
         if (TENSOR_DOUBLE_OPS.count(op)) return Double;
         if (TENSOR_INT_OPS.count(op)) return Int;
+        if (TENSOR_STRING_OPS.count(op)) return String;
         return Tensor;
     }
 

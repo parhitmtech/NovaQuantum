@@ -65,3 +65,5 @@ Project Goals.txt
 
 # Index files the vdb tests write (compiler/tests/vdb.nova)
 *.nvdb
+# Model files the lm tests write (compiler/tests/lm*.nova)
+*.nvw
