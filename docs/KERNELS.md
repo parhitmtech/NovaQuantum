@@ -248,6 +248,7 @@ arithmetic:
 | `matvec_add` | `y += W x`: the output projection into the residual | 16 rows a program |
 | `swiglu_matvec_add` | `y += W (silu(gate) * up)`: the down projection into the residual | SwiGLU computed as the projection reads its input |
 | `argmax` | the next token, on the device | the first index of the largest value, as NovaLM's argmax; one number comes back |
+| `advance` | the position and the length, one on | the state `rope`, `kv_store` and `attend` read |
 
 A layer is 7 launches. The first GPU version, with a kernel per operation (`rmsnorm`, `matvec`, `swiglu`,
 `residual`), took 16, and its measurements below are of that version.
@@ -331,9 +332,20 @@ Measured on the same A100 (SOL, SmolLM2-135M):
 launch. Small grids run their loops one chunk after another, nothing overlaps from kernel to kernel, and the host
 waits on each token's four bytes.
 
+**One CUDA graph per step** (written, not yet measured). A graph replays its launches with the arguments they were
+recorded with, so nothing in a step may come from the host:
+- **The position on the device.** The position and the length after it are a two-float state there. `rope` indexes
+  its angle tables by it, `kv_store` finds the block through the block table and the slot, `attend` reads the
+  length, and `advance`, the step's last launch, moves both on.
+- **A fixed bound for attention.** Its loop runs to the cache's capacity, positions past the length masked, since a
+  loop's bound cannot be read from the device.
+- **The token on the device already** (`argmax` and `embed`).
+
+NovaLM's `GpuModel::capture` records one step's 214 launches from its stream (`cuStreamBeginCapture`) into a graph,
+and `step` then replays it (`cuGraphLaunch`): one launch a token. `gpu-check` generates both ways and requires the
+CPU's tokens from each. `llama_check.py` runs the same state-driven sequence against NovaLM on the CPU.
+
 Still to do, by expected payoff:
-- **One CUDA graph per step,** 213 launches as one. It needs the per-position arguments (block, slot, lengths) read
-  from the device, since a graph replays fixed arguments.
 - **More work per launch.** The columns of a projection split across programs (split-K), and the next weight
   chunk's load staged while this one computes.
 - **bf16 weights,** half the bytes, once latency no longer dominates.

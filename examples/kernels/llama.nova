@@ -10,10 +10,16 @@
 #   norm_matvec         y = W (RMSNorm(x) * nw): the q/k/v projection, gate/up, and the output layer
 #   rope                every head rotated by position (q's heads and k's, side by side), rotate_half
 #   kv_store            this position's key and value into NovaLM's paged pool
-#   attend              decode attention over the pool
+#   attend              decode attention over the pool (its lengths floats, as the state; its loop to the cache's
+#                       capacity, masked past the length: a loop's bound cannot be read from the device)
 #   matvec_add          y += W x: the output projection into the residual
 #   swiglu_matvec_add   y += W (silu(gate) * up): the down projection into the residual
 #   argmax              the next token, on the device: one number comes back to the host
+#   advance             the position and the length, on the device, one on
+#
+# Nothing in a step depends on the host: the position and length are a state on the device (state[0], state[1]) that
+# rope, kv_store and attend read and advance moves on, and the token is read by embed from where argmax left it. So a
+# step's launches are the same from token to token, and NovaLM records them once as a CUDA graph and replays it.
 #
 # Sizes are arguments; blocks are masked, so the same kernels serve NovaLM's tiny model (hidden 32, head dimension 8)
 # and SmolLM2-135M (hidden 576, head dimension 64). A projection's program takes 16 rows, so a 576-row one is 36
@@ -67,22 +73,25 @@ def swiglu_matvec_add(Tensor w, Tensor gu, Tensor y, int rows, int cols):
     tile.store(y, r, tile.load(y, r, r < rows) + acc, r < rows)
 
 @kernel
-def rope(Tensor x, Tensor cos, Tensor sin, int head_dim):
+def rope(Tensor x, Tensor cos, Tensor sin, Tensor state, int head_dim):
     int base = tile.program_id(0) * head_dim
     int half = head_dim / 2
     Block<int> i = tile.arange(0, 64)
     Block<bool> m = i < half
+    Block<int> p = int(tile.load(state, i * 0))
     Block<float> a = tile.load(x, base + i, m)
     Block<float> b = tile.load(x, base + half + i, m)
-    Block<float> c = tile.load(cos, i, m)
-    Block<float> s = tile.load(sin, i, m)
+    Block<float> c = tile.load(cos, p * half + i, m)
+    Block<float> s = tile.load(sin, p * half + i, m)
     tile.store(x, base + i, a * c - b * s, m)
     tile.store(x, base + half + i, b * c + a * s, m)
 
 @kernel
-def kv_store(Tensor k, Tensor v, Tensor keys, Tensor values, int block, int slot, int layer, int layers, int kv_dim):
+def kv_store(Tensor k, Tensor v, Tensor keys, Tensor values, Tensor tables, Tensor state, int layer, int layers, int kv_dim):
     Block<int> i = tile.program_id(0) * 64 + tile.arange(0, 64)
-    int at = ((block * layers + layer) * 16 + slot) * kv_dim
+    Block<int> p = int(tile.load(state, i * 0))
+    Block<int> block = tile.load_int(tables, p / 16)
+    Block<int> at = ((block * layers + layer) * 16 + p % 16) * kv_dim
     tile.store(keys, at + i, tile.load(k, i, i < kv_dim), i < kv_dim)
     tile.store(values, at + i, tile.load(v, i, i < kv_dim), i < kv_dim)
 
@@ -94,7 +103,7 @@ def attend(Tensor q, Tensor keys, Tensor values, Tensor tables, Tensor lens, Ten
     Block<int> dims = tile.arange(0, 64)
     Block<bool> dm = dims < head_dim
     Block<float> qv = tile.load(q, (s * heads + h) * head_dim + dims, dm)
-    Block<int> len = tile.load_int(lens, s + dims * 0)
+    Block<int> len = int(tile.load(lens, s + dims * 0))
     Block<float> m = tile.zeros(1) - 1.0e30
     Block<float> l = tile.zeros(1)
     Block<float> acc = tile.zeros(64)
@@ -130,6 +139,11 @@ def argmax(Tensor v, Tensor out, int n):
         at = tile.where(better, first, at)
         best = tile.maximum(best, m)
     tile.store(out, tile.arange(0, 1), at)
+
+@kernel
+def advance(Tensor state):
+    Block<int> i = tile.arange(0, 2)
+    tile.store(state, i, tile.load(state, i) + 1.0)
 
 ignite:
     print("a Llama decode step as kernels: compiler/kernels/nova/llama_check.py runs them against NovaLM")
