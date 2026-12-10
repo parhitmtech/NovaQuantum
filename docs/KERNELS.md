@@ -523,6 +523,12 @@ Still to do, by expected payoff:
   bound by bandwidth and bf16 should halve it. It reads only 760 GB/s in bf16. The likely cause is the block shape,
   chosen for f32: 1024 columns over 8 warps is 4 elements a thread, a 16-byte load in f32 but an 8-byte one in bf16.
   The bf16 kernels want their own sweep, with 8 elements a thread (2048 columns, or 4 warps).
+- **The reference** (`run_reference_sol.sh`, the same A100, torch 2.6, transformers 4.57): eager PyTorch decodes
+  38.5 tokens/s in f32 (25.95 ms a step) and 41.4 in bf16, so Nova's kernels are 19x faster in f32. Its f32 text is
+  gpu-check's, word for word; its bf16 text differs, as it computes in bf16, where NovaLM's bf16 matrices are read
+  into f32 arithmetic and keep the CPU's tokens. The compiled path (a static cache and `torch.compile` with CUDA
+  graphs) failed with `fullgraph=True`: transformers 4.57's forward has an import TorchDynamo cannot capture. It now
+  allows graph breaks, and is measured next.
 - **Batching:** the L4 scheduler's sequences become `attend`'s grid axis, and the projections `tile.dot` (tensor
   cores).
 

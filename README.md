@@ -245,6 +245,10 @@ Each step was guided by a profile: first launch overhead, then memory latency in
 each kernel's work. bf16 weights halve the bytes read but gain only 2%: at this model's size each kernel's time is
 mostly a fixed cost of a few microseconds, not memory traffic. Getting much faster needs fewer, larger kernels.
 
+For reference, Hugging Face `transformers` 4.57 on the same A100, run the usual way (eager PyTorch), decodes 38.5
+tokens per second in f32 and 41.4 in bf16, with the same f32 text. Its compiled path (`torch.compile` with CUDA
+graphs) is measured next.
+
 ## Memory budgets, language models and vector search
 
 - **Peak memory at compile time** ([docs/MEMORY_BUDGETS.md](docs/MEMORY_BUDGETS.md)).
