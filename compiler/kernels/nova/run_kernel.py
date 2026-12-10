@@ -3,9 +3,13 @@ tensors, checked against PyTorch and timed.
 
     nova-compile examples/kernels/add.nova --emit=ttir -o add.ttir
     python run_kernel.py add.ttir add [--size N]
+    nova-compile examples/kernels/matmul.nova --emit=ttir --kernel=matmul -o matmul.ttir
+    python run_kernel.py matmul.ttir matmul [--size 4096]
 
 Each kernel Nova has so far has an entry below: how to make its inputs, its launch grid, and what PyTorch computes
-for it. (docs/KERNELS.md)
+for it. A matmul is compiled with each of a few launch configurations (warps, pipeline stages) and the fastest kept,
+as Triton's autotuner does; its rate is set beside cuBLAS's (PyTorch's matmul), FP32 or TF32 as the kernel is.
+(docs/KERNELS.md)
 """
 import argparse
 import sys
@@ -15,7 +19,7 @@ import triton
 from triton.testing import do_bench
 
 
-def add_case(n):
+def add_case(n, _):
     x, y = torch.rand(n, device="cuda"), torch.rand(n, device="cuda")
     out = torch.empty_like(x)
     return {
@@ -23,35 +27,72 @@ def add_case(n):
         "grid": (triton.cdiv(n, 1024), 1, 1),
         "result": out,
         "reference": lambda: x + y,
-        "bytes": 3 * n * 4,  # two reads and a write of n floats
+        "rate": lambda ms: "%.0f GB/s" % (3 * n * 4 / ms / 1e6),  # two reads and a write of n floats
+        "tolerance": (1e-6, 1e-6),
     }
 
 
-CASES = {"add": add_case}
+def matmul_case(n, kernel, shape=None):
+    m, nn, k = shape or (n, n, n)
+    a, b = torch.randn(m, k, device="cuda"), torch.randn(k, nn, device="cuda")
+    c = torch.empty(m, nn, device="cuda")
+    tf32 = kernel.endswith("tf32")
+    torch.backends.cuda.matmul.allow_tf32 = tf32  # cuBLAS on the same arithmetic
+    return {
+        "args": (a, b, c, m, nn, k),
+        "grid": (triton.cdiv(m, 64), triton.cdiv(nn, 64), 1),
+        "result": c,
+        "reference": lambda: a @ b,
+        "rate": lambda ms: "%.1f TFLOP/s" % (2 * m * nn * k / ms / 1e9),
+        "tolerance": (2e-2, 2e-2) if tf32 else (1e-3, 1e-3),
+        "configs": [(4, 2), (4, 3), (4, 4), (8, 3)],  # (warps, stages)
+    }
+
+
+CASES = {"add": add_case, "matmul": matmul_case, "matmul_tf32": matmul_case}
+
+
+def run(path, kernel, size, shape=None):
+    case = CASES[kernel](size, kernel, shape) if shape else CASES[kernel](size, kernel)
+    best = None
+    for warps, stages in case.get("configs", [(4, 3)]):
+        compiled = triton.compile(path, options={"num_warps": warps, "num_stages": stages})
+        launch = lambda: compiled[case["grid"]](*case["args"])
+        launch()
+        torch.cuda.synchronize()
+        expected = case["reference"]()
+        rtol, atol = case["tolerance"]
+        if not torch.allclose(case["result"], expected, rtol=rtol, atol=atol):
+            print("MISMATCH (%d warps, %d stages): largest difference %g"
+                  % (warps, stages, (case["result"] - expected).abs().max().item()))
+            return 1
+        ms = do_bench(launch)
+        if best is None or ms < best[0]:
+            best = (ms, warps, stages)
+    torch_ms = do_bench(case["reference"])
+    ms, warps, stages = best
+    where = "x".join(map(str, shape)) if shape else str(size)
+    print("%s, %s on %s: matches PyTorch" % (kernel, where, torch.cuda.get_device_name()))
+    print("  Nova kernel: %.3f ms, %s (%d warps, %d stages)" % (ms, case["rate"](ms), warps, stages))
+    print("  PyTorch:     %.3f ms, %s; Nova at %.0f%%" % (torch_ms, case["rate"](torch_ms), 100 * torch_ms / ms))
+    return 0
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("ttir")
     p.add_argument("kernel", choices=sorted(CASES))
-    p.add_argument("--size", type=int, default=1 << 26)
+    p.add_argument("--size", type=int, help="elements (add) or the side of square matrices (matmul)")
     a = p.parse_args()
-    compiled = triton.compile(a.ttir)
-    case = CASES[a.kernel](a.size)
-    launch = lambda: compiled[case["grid"]](*case["args"])
-    launch()
-    torch.cuda.synchronize()
-    expected = case["reference"]()
-    if not torch.allclose(case["result"], expected):
-        print("MISMATCH: largest difference %g" % (case["result"] - expected).abs().max().item())
-        return 1
-    nova_ms = do_bench(launch)
-    torch_ms = do_bench(case["reference"])
-    gbs = lambda ms: case["bytes"] / ms / 1e6
-    print("%s, %d elements on %s: matches PyTorch" % (a.kernel, a.size, torch.cuda.get_device_name()))
-    print("  Nova kernel: %.3f ms, %.0f GB/s" % (nova_ms, gbs(nova_ms)))
-    print("  PyTorch:     %.3f ms, %.0f GB/s" % (torch_ms, gbs(torch_ms)))
-    return 0
+    if a.kernel == "add":
+        return run(a.ttir, a.kernel, a.size or 1 << 26)
+    if a.size:
+        return run(a.ttir, a.kernel, a.size)
+    # The step-A table's cases (compiler/kernels/README.md): large, middle, and sides not multiples of the tile
+    status = 0
+    for shape in [(4096, 4096, 4096), (1024, 1024, 1024), (1000, 999, 1001)]:
+        status |= run(a.ttir, a.kernel, 0, shape)
+    return status
 
 
 if __name__ == "__main__":

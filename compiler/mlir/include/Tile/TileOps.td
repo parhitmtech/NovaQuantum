@@ -63,4 +63,33 @@ def Tile_StoreOp : Tile_Op<"store", [MemoryEffects<[MemWrite]>]> {
     let hasVerifier = 1;
 }
 
+// %c = tile.expand_dims %r {axis = 1} : tensor<64xi32> -> tensor<64x1xi32> : a block given an axis of size 1,
+// tile.column (axis 1) and tile.row (axis 0) in Nova
+def Tile_ExpandDimsOp : Tile_Op<"expand_dims", [Pure]> {
+    let summary = "a block with a new axis of size 1";
+    let arguments = (ins AnyRankedTensor:$src, I32Attr:$axis);
+    let results = (outs AnyRankedTensor:$result);
+    let assemblyFormat = "$src attr-dict `:` type($src) `->` type($result)";
+    let hasVerifier = 1;
+}
+
+// %b = tile.broadcast %c : tensor<64x1xi32> -> tensor<64x32xi32> : axes of size 1 repeated to a larger shape
+def Tile_BroadcastOp : Tile_Op<"broadcast", [Pure]> {
+    let summary = "a block's axes of size 1 repeated";
+    let arguments = (ins AnyRankedTensor:$src);
+    let results = (outs AnyRankedTensor:$result);
+    let assemblyFormat = "$src attr-dict `:` type($src) `->` type($result)";
+    let hasVerifier = 1;
+}
+
+// %d = tile.dot %a, %b, %acc : M x K times K x N plus M x N, in f32; with tf32, on tensor cores (inputs rounded to
+// TF32's 10-bit mantissa), as Triton's input_precision
+def Tile_DotOp : Tile_Op<"dot", [Pure, AllTypesMatch<["acc", "result"]>]> {
+    let summary = "a block matrix product added to an accumulator";
+    let arguments = (ins RankedTensorOf<[F32]>:$a, RankedTensorOf<[F32]>:$b, RankedTensorOf<[F32]>:$acc, UnitAttr:$tf32);
+    let results = (outs RankedTensorOf<[F32]>:$result);
+    let assemblyFormat = "$a `,` $b `,` $acc attr-dict `:` type($a) `*` type($b) `->` type($result)";
+    let hasVerifier = 1;
+}
+
 #endif  // TILE_OPS

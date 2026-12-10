@@ -15,6 +15,7 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/Support/raw_ostream.h"
@@ -51,6 +52,7 @@ class Writer
         llvm::raw_ostream& out;
         llvm::DenseMap<Value, std::string> names;
         int next = 0;
+        std::string pad = "    ";  // deeper inside a loop
 
         std::string fresh() { return "%" + std::to_string(next++); }
         std::string name(Value v) { return names.lookup(v); }
@@ -86,9 +88,9 @@ class Writer
             Type pointee = cast<tile::PtrType>(ptr.getType()).getPointee();
             std::string blockType = pointers(shape, pointee);
             std::string splat = fresh(), sum = fresh();
-            out << "    " << splat << " = tt.splat " << name(ptr) << " : " << type(ptr.getType()) << " -> " << blockType
+            out << pad << splat << " = tt.splat " << name(ptr) << " : " << type(ptr.getType()) << " -> " << blockType
                 << "\n";
-            out << "    " << sum << " = tt.addptr " << splat << ", " << name(offsets) << " : " << blockType << ", "
+            out << pad << sum << " = tt.addptr " << splat << ", " << name(offsets) << " : " << blockType << ", "
                 << type(shape) << "\n";
             return sum;
         }
@@ -100,56 +102,56 @@ class Writer
                 std::string value;
                 llvm::raw_string_ostream os(value);
                 c.getValue().print(os);  // "1024 : i32", "1.000000e+00 : f32", "dense<...> : tensor<...>"
-                out << "    " << define(c) << " = arith.constant " << value << "\n";
+                out << pad << define(c) << " = arith.constant " << value << "\n";
                 return success();
             }
             if (isa<arith::AddIOp, arith::SubIOp, arith::MulIOp, arith::DivSIOp, arith::RemSIOp, arith::AddFOp,
                     arith::SubFOp, arith::MulFOp, arith::DivFOp, arith::AndIOp, arith::OrIOp, arith::XOrIOp>(op))
             {
                 std::string a = name(op.getOperand(0)), b = name(op.getOperand(1));
-                out << "    " << define(op.getResult(0)) << " = " << op.getName() << " " << a << ", " << b << " : "
+                out << pad << define(op.getResult(0)) << " = " << op.getName() << " " << a << ", " << b << " : "
                     << type(op.getResult(0).getType()) << "\n";
                 return success();
             }
             if (auto c = dyn_cast<arith::CmpIOp>(op))
             {
-                out << "    " << define(c) << " = arith.cmpi " << arith::stringifyCmpIPredicate(c.getPredicate()) << ", "
+                out << pad << define(c) << " = arith.cmpi " << arith::stringifyCmpIPredicate(c.getPredicate()) << ", "
                     << name(c.getLhs()) << ", " << name(c.getRhs()) << " : " << type(c.getLhs().getType()) << "\n";
                 return success();
             }
             if (auto c = dyn_cast<arith::CmpFOp>(op))
             {
-                out << "    " << define(c) << " = arith.cmpf " << arith::stringifyCmpFPredicate(c.getPredicate()) << ", "
+                out << pad << define(c) << " = arith.cmpf " << arith::stringifyCmpFPredicate(c.getPredicate()) << ", "
                     << name(c.getLhs()) << ", " << name(c.getRhs()) << " : " << type(c.getLhs().getType()) << "\n";
                 return success();
             }
             if (auto n = dyn_cast<arith::NegFOp>(op))
             {
-                out << "    " << define(n) << " = arith.negf " << name(n.getOperand()) << " : " << type(n.getType()) << "\n";
+                out << pad << define(n) << " = arith.negf " << name(n.getOperand()) << " : " << type(n.getType()) << "\n";
                 return success();
             }
             if (isa<arith::SIToFPOp, arith::FPToSIOp>(op))
             {
                 std::string from = name(op.getOperand(0));
-                out << "    " << define(op.getResult(0)) << " = " << op.getName() << " " << from << " : "
+                out << pad << define(op.getResult(0)) << " = " << op.getName() << " " << from << " : "
                     << type(op.getOperand(0).getType()) << " to " << type(op.getResult(0).getType()) << "\n";
                 return success();
             }
             if (auto p = dyn_cast<tile::ProgramIdOp>(op))
             {
                 if (p.getAxis() > 2) return op.emitError("a launch grid has axes 0, 1 and 2");
-                out << "    " << define(p) << " = tt.get_program_id " << "xyz"[p.getAxis()] << " : i32\n";
+                out << pad << define(p) << " = tt.get_program_id " << "xyz"[p.getAxis()] << " : i32\n";
                 return success();
             }
             if (auto r = dyn_cast<tile::ArangeOp>(op))
             {
-                out << "    " << define(r) << " = tt.make_range {end = " << r.getEnd() << " : i32, start = " << r.getStart()
+                out << pad << define(r) << " = tt.make_range {end = " << r.getEnd() << " : i32, start = " << r.getStart()
                     << " : i32} : " << type(r.getType()) << "\n";
                 return success();
             }
             if (auto s = dyn_cast<tile::SplatOp>(op))
             {
-                out << "    " << define(s) << " = tt.splat " << name(s.getSrc()) << " : " << type(s.getSrc().getType())
+                out << pad << define(s) << " = tt.splat " << name(s.getSrc()) << " : " << type(s.getSrc().getType())
                     << " -> " << type(s.getType()) << "\n";
                 return success();
             }
@@ -159,12 +161,12 @@ class Writer
                 std::string blockType = pointers(l.getOffsets().getType(), l.getType().getElementType());
                 if (!l.getMask())
                 {
-                    out << "    " << define(l) << " = tt.load " << at << " : " << blockType << "\n";
+                    out << pad << define(l) << " = tt.load " << at << " : " << blockType << "\n";
                     return success();
                 }
                 std::string zero = fresh();  // where the mask is false: 0
-                out << "    " << zero << " = arith.constant dense<0.000000e+00> : " << type(l.getType()) << "\n";
-                out << "    " << define(l) << " = tt.load " << at << ", " << name(l.getMask()) << ", " << zero << " : "
+                out << pad << zero << " = arith.constant dense<0.000000e+00> : " << type(l.getType()) << "\n";
+                out << pad << define(l) << " = tt.load " << at << ", " << name(l.getMask()) << ", " << zero << " : "
                     << blockType << "\n";
                 return success();
             }
@@ -172,14 +174,76 @@ class Writer
             {
                 std::string at = address(s.getPtr(), s.getOffsets());
                 std::string blockType = pointers(s.getOffsets().getType(), s.getPtr().getType().getPointee());
-                out << "    tt.store " << at << ", " << name(s.getValue());
+                out << pad << "tt.store " << at << ", " << name(s.getValue());
                 if (s.getMask()) out << ", " << name(s.getMask());
                 out << " : " << blockType << "\n";
                 return success();
             }
+            if (auto e = dyn_cast<tile::ExpandDimsOp>(op))
+            {
+                out << pad << define(e) << " = tt.expand_dims " << name(e.getSrc()) << " {axis = " << e.getAxis()
+                    << " : i32} : " << type(e.getSrc().getType()) << " -> " << type(e.getType()) << "\n";
+                return success();
+            }
+            if (auto b = dyn_cast<tile::BroadcastOp>(op))
+            {
+                out << pad << define(b) << " = tt.broadcast " << name(b.getSrc()) << " : " << type(b.getSrc().getType())
+                    << " -> " << type(b.getType()) << "\n";
+                return success();
+            }
+            if (auto d = dyn_cast<tile::DotOp>(op))  // inputPrecision = tf32: tensor cores; none: IEEE f32
+            {
+                std::string a = name(d.getA()), b = name(d.getB()), c = name(d.getAcc());
+                out << pad << define(d) << " = tt.dot " << a << ", " << b << ", " << c
+                    << (d.getTf32() ? ", inputPrecision = tf32" : "") << " : " << type(d.getA().getType()) << " * "
+                    << type(d.getB().getType()) << " -> " << type(d.getType()) << "\n";
+                return success();
+            }
+            if (auto loop = dyn_cast<scf::ForOp>(op))  // as Triton prints it: %r:2 = scf.for %iv = ... iter_args(...)
+            {
+                std::string result = fresh();
+                size_t n = loop.getNumResults();
+                for (size_t i = 0; i < n; i++) names[loop.getResult(i)] = n == 1 ? result : result + "#" + std::to_string(i);
+                std::string iv = "%iv" + std::to_string(next++);
+                names[loop.getInductionVar()] = iv;
+                std::string lb = name(loop.getLowerBound()), ub = name(loop.getUpperBound()), st = name(loop.getStep());
+                out << pad;
+                if (n) out << result << (n > 1 ? ":" + std::to_string(n) : "") << " = ";
+                out << "scf.for " << iv << " = " << lb << " to " << ub << " step " << st;
+                if (n)
+                {
+                    out << " iter_args(";
+                    for (size_t i = 0; i < n; i++)
+                    {
+                        std::string arg = "%acc" + std::to_string(next++);
+                        names[loop.getRegionIterArgs()[i]] = arg;
+                        out << (i ? ", " : "") << arg << " = " << name(loop.getInitArgs()[i]);
+                    }
+                    out << ") -> (";
+                    for (size_t i = 0; i < n; i++) out << (i ? ", " : "") << type(loop.getResult(i).getType());
+                    out << ")";
+                }
+                out << " : " << type(loop.getInductionVar().getType()) << " {\n";
+                std::string outer = pad;
+                pad += "  ";
+                for (Operation& inner : loop.getBody()->without_terminator())
+                    if (failed(write(inner))) return failure();
+                auto yield = cast<scf::YieldOp>(loop.getBody()->getTerminator());
+                if (yield.getNumOperands())
+                {
+                    out << pad << "scf.yield ";
+                    for (auto [i, v] : llvm::enumerate(yield.getOperands())) out << (i ? ", " : "") << name(v);
+                    out << " : ";
+                    for (auto [i, v] : llvm::enumerate(yield.getOperands())) out << (i ? ", " : "") << type(v.getType());
+                    out << "\n";
+                }
+                pad = outer;
+                out << pad << "}\n";
+                return success();
+            }
             if (isa<func::ReturnOp>(op))
             {
-                out << "    tt.return\n";
+                out << pad << "tt.return\n";
                 return success();
             }
             return op.emitError("Triton IR has no form for this op in a kernel yet");
@@ -187,15 +251,14 @@ class Writer
 };
 }  // namespace
 
-LogicalResult tile::exportTritonIR(ModuleOp module, llvm::raw_ostream& out)
+LogicalResult tile::exportTritonIR(ModuleOp module, llvm::raw_ostream& out, llvm::StringRef only)
 {
     out << "module {\n";
     Writer writer(out);
     for (auto f : module.getOps<func::FuncOp>())
     {
-        if (!f->hasAttr("tile.kernel")) continue;
-        if (!llvm::hasSingleElement(f.getBody()))
-            return f.emitError("a kernel is one block of straight-line code here (loops come with D2)");
+        if (!f->hasAttr("tile.kernel") || (!only.empty() && f.getSymName() != only)) continue;
+        if (!llvm::hasSingleElement(f.getBody())) return f.emitError("a kernel is one block (its loops are scf.for)");
         if (failed(writer.kernel(f))) return failure();
     }
     out << "}\n";
