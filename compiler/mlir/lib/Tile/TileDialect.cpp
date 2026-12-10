@@ -60,6 +60,41 @@ static LogicalResult sameShape(Operation* op, Value offsets, Value other, const 
     return success();
 }
 
+LogicalResult ExpandDimsOp::verify()
+{
+    auto in = getSrc().getType(), out = getResult().getType();
+    int64_t axis = getAxis();
+    if (axis > in.getRank()) return emitOpError("has no axis ") << axis << " to add";
+    SmallVector<int64_t> shape(in.getShape());
+    shape.insert(shape.begin() + axis, 1);
+    if (out.getShape() != ArrayRef<int64_t>(shape) || out.getElementType() != in.getElementType())
+        return emitOpError("gives the block with an axis of size 1 at ") << axis;
+    return success();
+}
+
+LogicalResult BroadcastOp::verify()
+{
+    auto in = getSrc().getType(), out = getResult().getType();
+    if (in.getRank() != out.getRank() || in.getElementType() != out.getElementType())
+        return emitOpError("keeps the block's rank and element type");
+    for (int64_t i = 0; i < in.getRank(); i++)
+        if (in.getDimSize(i) != out.getDimSize(i) && in.getDimSize(i) != 1)
+            return emitOpError("repeats only axes of size 1");
+    return success();
+}
+
+LogicalResult DotOp::verify()
+{
+    auto a = getA().getType(), b = getB().getType(), c = getAcc().getType();
+    if (a.getRank() != 2 || b.getRank() != 2 || c.getRank() != 2) return emitOpError("multiplies 2D blocks");
+    if (a.getDimSize(1) != b.getDimSize(0)) return emitOpError("multiplies M x K by K x N: the K differ");
+    if (c.getDimSize(0) != a.getDimSize(0) || c.getDimSize(1) != b.getDimSize(1) || getResult().getType() != c)
+        return emitOpError("adds to an M x N accumulator, which it gives");
+    for (int64_t d : {a.getDimSize(0), a.getDimSize(1), b.getDimSize(1)})
+        if (d < 16) return emitOpError("needs each side at least 16, as Triton's tl.dot does");
+    return success();
+}
+
 LogicalResult LoadOp::verify()
 {
     auto pointee = cast<PtrType>(getPtr().getType()).getPointee();

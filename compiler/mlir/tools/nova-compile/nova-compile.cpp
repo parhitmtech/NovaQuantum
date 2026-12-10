@@ -9,7 +9,7 @@
 //   nova-compile prog.nova --emit=mlir          the program as nova-lower writes it
 //   nova-compile prog.nova --emit=llvm-dialect  after --nova-to-llvm
 //   nova-compile prog.nova --emit=llvm-ir       the LLVM IR clang compiles
-//   nova-compile prog.nova --emit=ttir -o k.ttir  its @kernel functions as Triton IR, for Triton's compiler
+//   nova-compile prog.nova --emit=ttir [--kernel=NAME] -o k.ttir   a @kernel as Triton IR, for Triton's compiler
 //                                               (docs/KERNELS.md); without it, kernels are left out of the program
 //   --qnova-stats                               print each circuit's gates, moves and depth as compiled
 //   --memory-report                             print each function's tensors, their sizes and its peak memory, as
@@ -45,6 +45,7 @@
 #include "Atom/AtomPasses.h"
 #include "Tile/TileDialect.h"
 #include "Tile/TileOps.h"
+#include "mlir/Transforms/Passes.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
@@ -78,6 +79,9 @@ static cl::opt<std::string> input(cl::Positional, cl::desc("<file.nova or file.m
 static cl::opt<std::string> output("o", cl::desc("The executable to write"), cl::value_desc("file"), cl::init("a.out"));
 static cl::opt<std::string> emit("emit", cl::desc("Stop early and print: mlir, llvm-dialect, llvm-ir; or ttir, the kernels"),
                                  cl::init(""));
+static cl::opt<std::string> kernelName("kernel", cl::desc("With --emit=ttir, the @kernel to write (Triton compiles one "
+                                                          "kernel at a time)"),
+                                       cl::init(""));
 static cl::opt<bool> noOptimize("O0", cl::desc("Have clang compile without optimizing"));
 static cl::opt<bool> logical("logical", cl::desc("Run a circuit as written, without compiling it for the machine"));
 static cl::opt<bool> stats("qnova-stats", cl::desc("Print each circuit's gates, moves and depth as compiled"));
@@ -176,6 +180,25 @@ int main(int argc, char** argv)
                 llvm::errs() << "nova-compile: error: --emit=ttir writes @kernel functions, and " << input << " has none\n";
                 return 1;
             }
+            // One kernel: Triton compiles a module of one
+            std::string names;
+            mlir::func::FuncOp chosen;
+            for (mlir::func::FuncOp k : kernels)
+            {
+                names += (names.empty() ? "" : ", ") + k.getSymName().str();
+                if (kernelName.empty() ? kernels.size() == 1 : k.getSymName() == kernelName) chosen = k;
+            }
+            if (!chosen)
+            {
+                std::string why = kernelName.empty() ? "--emit=ttir writes one kernel, and " + input + " has several"
+                                                     : "no @kernel '" + kernelName + "'";
+                llvm::errs() << "nova-compile: error: " << why << " (" << names << "): choose one with --kernel=NAME\n";
+                return 1;
+            }
+            // Common subexpressions merged first: a kernel written plainly repeats tile.column(rm) and the like
+            mlir::PassManager tidy(&context, mlir::ModuleOp::getOperationName());
+            tidy.addNestedPass<mlir::func::FuncOp>(mlir::createCSEPass());
+            if (mlir::failed(tidy.run(*module))) return 1;
             std::error_code ec;
             llvm::raw_fd_ostream out(output.getNumOccurrences() ? std::string(output) : "-", ec);
             if (ec)
@@ -183,7 +206,7 @@ int main(int argc, char** argv)
                 llvm::errs() << "nova-compile: error: cannot write " << output << ": " << ec.message() << "\n";
                 return 1;
             }
-            return mlir::failed(tile::exportTritonIR(*module, out)) ? 1 : 0;
+            return mlir::failed(tile::exportTritonIR(*module, out, chosen.getSymName())) ? 1 : 0;
         }
         for (mlir::func::FuncOp k : kernels) k.erase();
     }

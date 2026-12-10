@@ -51,3 +51,41 @@ func.func @element(%x: !tile.ptr<f32>, %o: tensor<16xi32>, %v: tensor<16xi32>) {
   tile.store %x[%o], %v : !tile.ptr<f32>, tensor<16xi32>, tensor<16xi32>
   return
 }
+
+// -----
+
+// 2D blocks and the block product
+// CHECK-LABEL: func.func @product
+// CHECK: tile.expand_dims %{{.*}} {axis = 1 : i32} : tensor<64xi32> -> tensor<64x1xi32>
+// CHECK: tile.broadcast %{{.*}} : tensor<64x1xi32> -> tensor<64x32xi32>
+// CHECK: tile.dot %{{.*}}, %{{.*}}, %{{.*}} {tf32} : tensor<64x32xf32> * tensor<32x64xf32> -> tensor<64x64xf32>
+func.func @product(%r: tensor<64xi32>, %a: tensor<64x32xf32>, %b: tensor<32x64xf32>, %c: tensor<64x64xf32>) {
+  %col = tile.expand_dims %r {axis = 1 : i32} : tensor<64xi32> -> tensor<64x1xi32>
+  %wide = tile.broadcast %col : tensor<64x1xi32> -> tensor<64x32xi32>
+  %d = tile.dot %a, %b, %c {tf32} : tensor<64x32xf32> * tensor<32x64xf32> -> tensor<64x64xf32>
+  return
+}
+
+// -----
+
+func.func @inner(%a: tensor<64x32xf32>, %b: tensor<16x64xf32>, %c: tensor<64x64xf32>) {
+  // expected-error @+1 {{multiplies M x K by K x N: the K differ}}
+  %d = tile.dot %a, %b, %c : tensor<64x32xf32> * tensor<16x64xf32> -> tensor<64x64xf32>
+  return
+}
+
+// -----
+
+func.func @small(%a: tensor<8x32xf32>, %b: tensor<32x64xf32>, %c: tensor<8x64xf32>) {
+  // expected-error @+1 {{needs each side at least 16, as Triton's tl.dot does}}
+  %d = tile.dot %a, %b, %c : tensor<8x32xf32> * tensor<32x64xf32> -> tensor<8x64xf32>
+  return
+}
+
+// -----
+
+func.func @repeat(%x: tensor<64x2xi32>) {
+  // expected-error @+1 {{repeats only axes of size 1}}
+  %b = tile.broadcast %x : tensor<64x2xi32> -> tensor<64x32xi32>
+  return
+}

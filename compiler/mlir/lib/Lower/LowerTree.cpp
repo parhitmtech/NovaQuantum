@@ -119,6 +119,8 @@ class Lowerer
         mlir::Value kernel_binary(uint32_t n, TokenType op, mlir::Value l, mlir::Value r);
         mlir::Value kernel_call(uint32_t n);
         mlir::Type kernel_type(uint32_t n, TypeId t);
+        void kernel_loop(uint32_t n);
+        mlir::Value kernel_broadcast(uint32_t n, mlir::Value v, mlir::RankedTensorType to);
 
         void block(uint32_t n);
         void statements(const std::vector<uint32_t>& list, size_t i);
@@ -332,7 +334,9 @@ void Lowerer::function(uint32_t d, uint32_t body, const std::vector<uint32_t>& p
 // @kernel functions (docs/KERNELS.md). A kernel runs on a GPU, compiled by Triton, so it is lowered in Triton's
 // terms: a func.func marked tile.kernel; Tensor parameters are pointers to their f32 data, int is i32 and float f32
 // (Triton's index and value types; a double literal in a kernel is f32 too). A Block<T> is a builtin tensor of the
-// block's size, which tile.arange fixes; a scalar meeting a block is splat to it. Straight-line code only, for now.
+// block's size, which tile.arange fixes; a scalar meeting a block is splat to it, and blocks of shapes N x 1 and 1 x M
+// are broadcast to N x M. A for loop counting up by a step is an scf.for that carries the variables its body
+// assigns (the accumulator of a matmul), as Triton's loops are.
 
 bool Lowerer::is_kernel(uint32_t d)
 {
@@ -402,13 +406,30 @@ void Lowerer::kernel_statement(uint32_t n)
             }
             if (mlir::Value v = kernel_expr(kids[1]); ok()) values[in.refs[kids[0]]] = v;
             return;
+        case NodeKind::CompoundAssign:  // x += v is x = x + v
+        {
+            static const TokenType ops[] = {PLUS, MINUS, MULT, DIV};
+            if (tree.kind(kids[0]) != NodeKind::Name)
+            {
+                fail(n, "this assignment in a kernel");
+                return;
+            }
+            mlir::Value old = kernel_expr(kids[0]), v = kernel_expr(kids[1]);
+            if (!ok()) return;
+            mlir::Value now = kernel_binary(n, ops[tree.token(n).kind - PLUSEQ], old, v);
+            if (ok()) values[in.refs[kids[0]]] = now;
+            return;
+        }
+        case NodeKind::For:
+            kernel_loop(n);
+            return;
         case NodeKind::ExprStatement:
             kernel_expr(kids[0]);
             return;
         case NodeKind::Pass:
             return;
         default:
-            fail(n, "this statement in a kernel (straight-line code only, for now)");
+            fail(n, "this statement in a kernel (for loops counting up, assignments, tile calls)");
             return;
     }
 }
@@ -458,20 +479,83 @@ mlir::Value Lowerer::kernel_expr(uint32_t n)
     }
 }
 
-// Elementwise, a scalar splat to the block's shape; int ops are signed (Triton's ints are i32)
+// for (int k = a; k < b; k += step): an scf.for on i32 from a to b, the variables the body assigns carried through it
+void Lowerer::kernel_loop(uint32_t n)
+{
+    std::vector<uint32_t> kids = tree.children(n);  // the start, the condition, the step, Block
+    uint32_t start = kids[0], cond = kids[1], step = kids[2], body = kids[3];
+    std::vector<uint32_t> c = tree.children(cond), s = tree.children(step);
+    bool counting = tree.kind(start) == NodeKind::VarDecl && tree.children(start).size() == 2 &&
+                    tree.kind(cond) == NodeKind::Binary && tree.token(cond).kind == LESS &&
+                    tree.kind(c[0]) == NodeKind::Name && in.refs[c[0]] == in.refs[start] &&
+                    tree.kind(step) == NodeKind::CompoundAssign && tree.token(step).kind == PLUSEQ &&
+                    tree.kind(s[0]) == NodeKind::Name && in.refs[s[0]] == in.refs[start];
+    if (!counting)
+    {
+        fail(n, "this loop in a kernel: a kernel's loop counts up, for (int k = a; k < b; k += step)");
+        return;
+    }
+    mlir::Value lb = kernel_expr(tree.children(start)[1]), ub = kernel_expr(c[1]), st = kernel_expr(s[1]);
+    if (!ok()) return;
+    std::vector<uint32_t> vars = assigned(first(body), body + 1);  // the variables from before the loop it changes
+    llvm::SmallVector<mlir::Value> inits;
+    for (uint32_t v : vars) inits.push_back(values[v]);
+    auto loop = builder.create<mlir::scf::ForOp>(loc(n), lb, ub, st, inits);
+    mlir::Block* b = loop.getBody();
+    mlir::OpBuilder::InsertionGuard guard(builder);
+    if (b->mightHaveTerminator()) builder.setInsertionPoint(b->getTerminator());
+    else builder.setInsertionPointToEnd(b);
+    values[in.refs[start]] = loop.getInductionVar();
+    for (size_t i = 0; i < vars.size(); i++) values[vars[i]] = loop.getRegionIterArgs()[i];
+    for (uint32_t st2 : tree.children(body))
+    {
+        kernel_statement(st2);
+        if (!ok()) return;
+    }
+    if (!vars.empty())
+    {
+        llvm::SmallVector<mlir::Value> out;
+        for (uint32_t v : vars) out.push_back(values[v]);
+        builder.create<mlir::scf::YieldOp>(loc(n), out);
+    }
+    for (size_t i = 0; i < vars.size(); i++) values[vars[i]] = loop.getResult(i);
+    values.erase(in.refs[start]);  // k is the loop's own
+}
+
+// v as a block of shape 'to': a scalar splat, a block's axes of size 1 broadcast
+mlir::Value Lowerer::kernel_broadcast(uint32_t n, mlir::Value v, mlir::RankedTensorType to)
+{
+    auto from = llvm::dyn_cast<mlir::RankedTensorType>(v.getType());
+    mlir::Type element = mlir::getElementTypeOrSelf(v.getType());
+    auto target = mlir::RankedTensorType::get(to.getShape(), element);
+    if (!from) return builder.create<tile::SplatOp>(loc(n), target, v);
+    if (from.getShape() == to.getShape()) return v;
+    return builder.create<tile::BroadcastOp>(loc(n), target, v);
+}
+
+// Elementwise, a scalar splat to the block's shape and N x 1 with 1 x M broadcast to N x M; int ops are signed
+// (Triton's ints are i32)
 mlir::Value Lowerer::kernel_binary(uint32_t n, TokenType op, mlir::Value l, mlir::Value r)
 {
-    auto shape = llvm::dyn_cast<mlir::RankedTensorType>(l.getType());
-    if (!shape) shape = llvm::dyn_cast<mlir::RankedTensorType>(r.getType());
-    auto block = [&](mlir::Value v) -> mlir::Value {
-        if (!shape || llvm::isa<mlir::RankedTensorType>(v.getType())) return v;
-        auto t = mlir::RankedTensorType::get(shape.getShape(), v.getType());
-        return builder.create<tile::SplatOp>(loc(n), t, v);
-    };
     auto lb = llvm::dyn_cast<mlir::RankedTensorType>(l.getType()), rb = llvm::dyn_cast<mlir::RankedTensorType>(r.getType());
-    if (lb && rb && lb.getShape() != rb.getShape()) return fail(n, "blocks of different sizes");
-    l = block(l);
-    r = block(r);
+    if (lb && rb && lb.getShape() != rb.getShape())
+    {
+        if (lb.getRank() != rb.getRank()) return fail(n, "blocks of different ranks (make a 1D block 2D with tile.column or tile.row)");
+        llvm::SmallVector<int64_t> shape;
+        for (int64_t i = 0; i < lb.getRank(); i++)
+        {
+            int64_t a = lb.getDimSize(i), b = rb.getDimSize(i);
+            if (a != b && a != 1 && b != 1) return fail(n, "blocks whose shapes do not broadcast (" + std::to_string(a) + " and " + std::to_string(b) + ")");
+            shape.push_back(std::max(a, b));
+        }
+        lb = mlir::RankedTensorType::get(shape, lb.getElementType());
+    }
+    mlir::RankedTensorType shape = lb ? lb : rb;
+    if (shape)
+    {
+        l = kernel_broadcast(n, l, shape);
+        r = kernel_broadcast(n, r, shape);
+    }
     mlir::Location at = loc(n);
     bool f = mlir::getElementTypeOrSelf(l.getType()).isF32();
     using namespace mlir::arith;
@@ -535,6 +619,37 @@ mlir::Value Lowerer::kernel_call(uint32_t n)
             return fail(n, "a block of " + std::to_string(size) + " (tile.arange's size is a power of two, as Triton's)");
         auto t = mlir::RankedTensorType::get({size}, builder.getI32Type());
         return builder.create<tile::ArangeOp>(at, t, builder.getI32IntegerAttr(start), builder.getI32IntegerAttr(end));
+    }
+    if (method == "column" || method == "row")  // N -> N x 1, or 1 x N: tt.expand_dims
+    {
+        mlir::Value b = kernel_expr(args[0]);
+        if (!ok()) return nullptr;
+        auto t = llvm::dyn_cast<mlir::RankedTensorType>(b.getType());
+        if (!t || t.getRank() != 1) return fail(n, "tile." + method + " of a block that is not 1D");
+        int32_t axis = method == "column" ? 1 : 0;
+        llvm::SmallVector<int64_t> shape(t.getShape());
+        shape.insert(shape.begin() + axis, 1);
+        return builder.create<tile::ExpandDimsOp>(at, mlir::RankedTensorType::get(shape, t.getElementType()), b,
+                                                  builder.getI32IntegerAttr(axis));
+    }
+    if (method == "zeros")
+    {
+        llvm::SmallVector<int64_t> shape;
+        for (uint32_t a : args) shape.push_back(constant(a));
+        auto t = mlir::RankedTensorType::get(shape, builder.getF32Type());
+        return builder.create<mlir::arith::ConstantOp>(at, mlir::DenseElementsAttr::get(t, builder.getF32FloatAttr(0).getValue()));
+    }
+    if (method == "dot" || method == "dot_tf32")
+    {
+        mlir::Value a = kernel_expr(args[0]), b = kernel_expr(args[1]), acc = kernel_expr(args[2]);
+        if (!ok()) return nullptr;
+        auto d = builder.create<tile::DotOp>(at, acc.getType(), a, b, acc, method == "dot_tf32" ? builder.getUnitAttr() : nullptr);
+        if (mlir::failed(mlir::verify(d)))
+        {
+            d.erase();
+            return fail(n, "tile." + method + " of these blocks");
+        }
+        return d;
     }
     if (method == "load" || method == "store")
     {

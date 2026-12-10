@@ -26,9 +26,9 @@ class raw_ostream;
 
 namespace tile
 {
-// The module's kernels (func.func marked tile.kernel) as Triton IR, text Triton's compiler reads; failure (with an
-// error at the op) for what Triton IR has no form for
-mlir::LogicalResult exportTritonIR(mlir::ModuleOp module, llvm::raw_ostream& out);
+// The module's kernels (func.func marked tile.kernel) as Triton IR, text Triton's compiler reads, or only the one named
+// 'only' (Triton compiles one kernel per module); failure (with an error at the op) for what Triton IR has no form for
+mlir::LogicalResult exportTritonIR(mlir::ModuleOp module, llvm::raw_ostream& out, llvm::StringRef only = "");
 
 // nova-translate --tile-to-ttir
 void registerTranslations();

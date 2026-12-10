@@ -250,8 +250,12 @@ kernels. Progress ([KERNELS.md](KERNELS.md)), D1 is done:
 - a `tile` MLIR dialect;
 - Triton IR written as text (`nova-compile --emit=ttir`), which Triton's own compiler takes to PTX in CI.
 
-Next: D2 (`dot`, 2D blocks, loops: the matmul in Nova), D3 (FlashAttention's forward pass), D4 (paged decode
-attention over NovaLM's KV blocks), then NovaLM on the GPU.
+D2 is done too: 2D blocks, `tile.dot` (FP32, or TF32 on tensor cores) and loops as `scf.for`. The matmul is
+written in Nova, and Triton software-pipelines it, on tensor cores for TF32. Its GPU timings against cuBLAS await
+a SOL run.
+
+Next: D3 (FlashAttention's forward pass), D4 (paged decode attention over NovaLM's KV blocks), then NovaLM on the
+GPU.
 
 **E. A Triton backend for a simulated accelerator.**
 - A small accelerator defined for the project: a scratchpad memory, a DMA engine between it and main memory, a

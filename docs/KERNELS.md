@@ -5,9 +5,11 @@ Nova's own MLIR pipeline to Triton IR, and Triton's compiler takes them from the
 [ROADMAP.md](ROADMAP.md). It joins the two tracks the project had kept apart: the compiler (front end, `nova`
 dialect, lowering) and the GPU kernels (`compiler/kernels/`, CUDA and Triton matmuls measured against cuBLAS).
 
-Status: D1 built (vector kernels: program ids, ranges, masked loads and stores, elementwise arithmetic). Next are
-D2 (`dot`, 2D blocks, loops: matmul), D3 (FlashAttention's forward pass), D4 (paged decode attention over NovaLM's
-KV blocks), then NovaLM on the GPU.
+Status:
+- **D1 built:** vector kernels, with program ids, ranges, masked loads and stores, and elementwise arithmetic.
+- **D2 built:** 2D blocks, `tile.dot`, and loops; the matmul is written in Nova (§4).
+- **Next:** D3 (FlashAttention's forward pass), D4 (paged decode attention over NovaLM's KV blocks), then NovaLM on
+  the GPU.
 
 ## 1. A kernel
 
@@ -85,7 +87,46 @@ Checked locally and in CI:
 
 Not yet checked: running on a GPU. `run_kernel.py` needs SOL, and its numbers will be recorded here once run.
 
-## 4. Decisions
+## 4. The matmul in Nova (D2)
+
+```
+@kernel
+def matmul_tf32(Tensor a, Tensor b, Tensor c, int M, int N, int K):
+    Block<int> rm = tile.program_id(0) * 64 + tile.arange(0, 64)
+    Block<int> rn = tile.program_id(1) * 64 + tile.arange(0, 64)
+    Block<int> rk = tile.arange(0, 32)
+    Block<float> acc = tile.zeros(64, 64)
+    for (int k = 0; k < K; k += 32):
+        Block<int> ka = k + rk
+        Block<float> x = tile.load(a, tile.column(rm) * K + tile.row(ka), tile.column(rm) < M and tile.row(ka) < K)
+        Block<float> y = tile.load(b, tile.column(ka) * N + tile.row(rn), tile.column(ka) < K and tile.row(rn) < N)
+        acc = tile.dot_tf32(x, y, acc)
+    tile.store(c, tile.column(rm) * N + tile.row(rn), acc, tile.column(rm) < M and tile.row(rn) < N)
+```
+
+(`examples/kernels/matmul.nova`, with `matmul`, the same in exact FP32.) What D2 added for it:
+- **2D blocks.** Nova has no `x[:, None]`, so `tile.column(b)` and `tile.row(b)` make a 1D block N x 1 or 1 x N
+  (`tt.expand_dims`). An N x 1 and a 1 x M block broadcast against each other to N x M (`tt.broadcast` on each), so
+  `tile.column(rm) * K + tile.row(ka)` is the 64 x 32 block of A's offsets, and `and` joins two masks.
+- **The block product.** `tile.dot(a, b, acc)` is `tt.dot` in exact FP32, and `tile.dot_tf32` the same on tensor
+  cores (`inputPrecision = tf32`), with sides of at least 16, as Triton's.
+- **`tile.zeros(m, n)`**, a dense constant.
+- **Loops.** `for (int k = a; k < b; k += step)` in a kernel is an `scf.for` on i32 that carries the variables its
+  body assigns (here the accumulator) as `iter_args`, written in the form Triton's dumps have. Other loops are an
+  error for now.
+- **Tidier IR.** `--emit=ttir` merges common subexpressions first (`tile.column(rm)` is written three times) and takes
+  `--kernel=NAME`, since Triton compiles one kernel per module.
+
+What Triton's compiler then does with it, as checked in CI (`test/Kernel/triton.nova`):
+- the loop is software-pipelined, the next K step's tiles copied with `cp.async` while this one computes;
+- the TF32 kernel's PTX has 32 tensor-core `mma.sync.aligned.m16n8k8 ... tf32` instructions, and the FP32 one none;
+- this is what step A's pipelined CUDA kernel does by hand, here from 12 lines of Nova.
+
+On SOL, `run_kernel.py` compiles each with four launch configurations (4 or 8 warps, 2 to 4 stages), keeps the
+fastest, checks against PyTorch, and sets its rate beside cuBLAS's on step A's cases (4096³, 1024³, 1000 x 999 x
+1001). Those numbers are not measured yet; they go here, next to step A's table, once run.
+
+## 5. Decisions
 
 | Decision | Chosen | Not chosen, and why |
 |---|---|---|
@@ -95,11 +136,8 @@ Not yet checked: running on a GPU. `run_kernel.py` needs SOL, and its numbers wi
 | Block sizes | Fixed at compile time, powers of two | Sizes from arguments: Triton specializes on them anyway (`tl.constexpr`); D2's autotuning picks among compiled sizes |
 | Scalars in kernels | int as i32, float as f32 | i64 and f64, as Nova's host code: GPU indices are 32-bit and f64 is 1/64 of the A100's FP32 rate |
 
-## 5. What comes next
+## 6. What comes next
 
-- **D2:** `tile.dot`, 2D blocks (`tile.arange` along an axis, broadcasting), `for` loops lowered to `scf.for`, and
-  `num_warps` and `num_stages`. Then the matmul written in Nova, against the step-A table: CUDA pipelined at 82% of
-  cuBLAS, Triton at 95% (4096³).
 - **D3:** FlashAttention's forward pass (online softmax: running max and sum, Q against streamed K and V tiles),
   checked against PyTorch's `scaled_dot_product_attention`.
 - **D4:** decode attention reading keys and values through NovaLM's block tables (paged), the KV layout of L3.

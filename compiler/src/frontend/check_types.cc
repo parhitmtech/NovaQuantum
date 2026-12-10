@@ -1526,7 +1526,9 @@ namespace {
     // GPU kernels (docs/KERNELS.md), in a @kernel function only: tile.program_id(axis), the block's index on the launch
     // grid (axis 0, 1 or 2); tile.arange(start, end), the ints start..end-1 as a block (constants, end - start a power
     // of two, as Triton's); tile.load(x, offsets[, mask]), the floats of a Tensor parameter at the offsets, 0 where the
-    // mask is false; tile.store(x, offsets, values[, mask])
+    // mask is false; tile.store(x, offsets, values[, mask]). 2D blocks (D2): tile.column(b) and tile.row(b) make a 1D
+    // block N x 1 or 1 x N, and blocks of those shapes broadcast against each other to N x M; tile.zeros(m, n) is a
+    // block of zeros; tile.dot(a, b, acc) is acc + a @ b on blocks (exact f32), tile.dot_tf32 the same on tensor cores
     TypeId Typer::call_tile(uint32_t n, const string& method, const vector<uint32_t>& args)
     {
         vector<TypeId> types;
@@ -1588,7 +1590,27 @@ namespace {
             }
             return Unknown;
         }
-        error(n, DiagCode::NoMethod, "unknown tile method: tile." + method + "() (program_id, arange, load, store)");
+        if (method == "column" || method == "row")
+        {
+            if (count(1, 1) && kind(types[0]) != TypeKind::Block && types[0] != Unknown)
+                error(args[0], DiagCode::ArgumentType, label + " takes a block, not " + name(types[0]));
+            return types.empty() ? Unknown : types[0];
+        }
+        if (method == "zeros")
+        {
+            if (count(1, 2))
+                for (size_t i = 0; i < args.size(); i++)
+                    if (!literal(i)) error(args[i], DiagCode::ArgumentType, label + " takes constant sizes: a block's shape is fixed");
+            return block_of(Float);
+        }
+        if (method == "dot" || method == "dot_tf32")
+        {
+            if (count(3, 3))
+                for (size_t i = 0; i < 3; i++) want(i, block_of(Float), "a Block<float>");
+            return block_of(Float);
+        }
+        error(n, DiagCode::NoMethod, "unknown tile method: tile." + method + "() (program_id, arange, load, store, column, row, "
+                 "zeros, dot, dot_tf32)");
         return Unknown;
     }
 
