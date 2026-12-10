@@ -232,8 +232,12 @@ def matmul_tf32(Tensor a, Tensor b, Tensor c, int M, int N, int K):
 - **A whole model's decode step.** `examples/kernels/llama.nova` is NovaLM's forward pass for one token as kernels
   (RMSNorm, the projections, RoPE, the paged KV write, attention, SwiGLU). On SmolLM2-135M it gives NovaLM's logits
   to 2.6e-6 and the same next token every time.
-- **Next.** The kernels are timed on SOL against cuBLAS and PyTorch, and NovaLM launches them on the GPU. Design:
-  [docs/KERNELS.md](docs/KERNELS.md).
+- **Measured on an A100.**
+  - `add` runs at 99% of PyTorch's bandwidth.
+  - The FP32 matmul reaches 81% of cuBLAS at 4096³, as step A's hand-pipelined CUDA kernel does.
+  - TF32 matmul (32%) and FP32 attention (33%) need larger tiles, and paged decode reaches 27% of memory bandwidth.
+
+  All of them match PyTorch. Numbers and caveats: [docs/KERNELS.md](docs/KERNELS.md#8-on-the-gpu-the-first-measurements).
 
 ## 🧠 Memory budgets, language models and vector search
 
@@ -644,7 +648,7 @@ flowchart TB
 **Next:**
 - a Triton backend for a simulated AI accelerator.
 
-The kernels' timings against cuBLAS are pending a SOL run. The full plan is in [docs/ROADMAP.md](docs/ROADMAP.md).
+The full plan is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 <details>
 <summary><b>Known gaps today</b></summary>
