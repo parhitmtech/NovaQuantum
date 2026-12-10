@@ -267,6 +267,22 @@ A failure (an unknown metric, a vector of the wrong size, a missing or damaged f
 with R0013. NovaDB is built in when the compiler is built with Rust's cargo installed; without it, every `vdb_*` call
 stops with R0013 saying so.
 
+Language models, NovaLM (`compiler/third_party/NovaLM`): a model is an `int` handle, opened from a Nova weights file
+(`novalm convert` makes one from a model on the Hugging Face Hub; Llama-architecture models, such as SmolLM2).
+
+```
+int lm = lm_open("smollm2-135m.nvw")             # mapped: opened in milliseconds
+string answer = lm_generate(lm, prompt, 64)      # the greedy continuation, up to 64 tokens
+Tensor e = lm_embed(lm, "a passage")             # 1 x hidden: for vdb_add and vdb_search, in retrieval
+int n = lm_tokens(lm, text)                      # how many tokens the text is
+int t = lm_budget_tokens(lm, 1073741824)         # tokens of keys and values a 1 GiB budget holds beside the weights
+lm_free(lm)
+```
+
+`examples/rag.nova` puts the two together: passages embedded and stored in NovaDB, the nearest retrieved for a
+question, and the model asked to answer with it in front. A failure (a missing or damaged model file, a prompt past
+the model's context, a freed handle) stops the program with R0014.
+
 ## 10. Modules
 
 One keyword, `orbit`, for both the standard library and your own files:

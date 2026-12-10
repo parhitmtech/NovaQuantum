@@ -126,6 +126,14 @@ enum TensorOp {
     TEN_VDB_SAVE,    // vdb_save(db, path) -> void
     TEN_VDB_LEN,     // vdb_len(db) -> int
     TEN_VDB_FREE,    // vdb_free(db) -> void
+    // NovaLM, language models (src/runtime/lm.cc). A model is an int handle.
+    TEN_LM_OPEN,      // lm_open(path) -> handle: a .nvw weights file, mapped
+    TEN_LM_GENERATE,  // lm_generate(lm, prompt, max_tokens) -> string: the greedy continuation
+    TEN_LM_EMBED,     // lm_embed(lm, text) -> 1 x hidden tensor: the mean of its final hidden states, unit length
+    TEN_LM_TOKENS,    // lm_tokens(lm, text) -> int: how many tokens the text is
+    TEN_LM_BUDGET,    // lm_budget_tokens(lm, bytes) -> int: the tokens of keys and values a budget holds beside the weights
+    TEN_LM_FREE,      // lm_free(lm) -> void
+    TEN_LM_TINY,      // lm_write_tiny(path, seed) -> void: a tiny random model, for tests and examples
     // Built-in containers (src/runtime/interp_containers.cc). Argument 0 is the container handle.
     CON_VEC_NEW,  // vector<T>(): args T -> handle
     CON_MAP_NEW,  // map<K, V>(): args K, V -> handle

@@ -101,6 +101,7 @@ DIAG(MissingMethod,           "R0009", Error, "object's class has no such method
 DIAG(ExecutionLimit,          "R0010", Error, "execution limit reached")
 DIAG(FileReadFailed,          "R0011", Error, "file could not be read")
 DIAG(VectorDbFailed,          "R0013", Error, "vector database operation failed")
+DIAG(LanguageModelFailed,     "R0014", Error, "language model operation failed")
 
 // Warnings
 DIAG(UnusedVariable,          "W0001", Warning, "unused variable")
