@@ -3,39 +3,42 @@
 # RUN: rm -rf %t && mkdir -p %t
 # RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=embed -o %t/embed.ttir
 # RUN: %compile_ttir %t/embed.ttir --out %t | FileCheck %s --check-prefix=TRITON-EMBED
-# RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=rmsnorm -o %t/rmsnorm.ttir
-# RUN: %compile_ttir %t/rmsnorm.ttir --out %t | FileCheck %s --check-prefix=TRITON-RMSNORM
-# RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=matvec -o %t/matvec.ttir
-# RUN: %compile_ttir %t/matvec.ttir --out %t | FileCheck %s --check-prefix=TRITON-MATVEC
+# RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=norm_matvec -o %t/norm_matvec.ttir
+# RUN: %compile_ttir %t/norm_matvec.ttir --out %t | FileCheck %s --check-prefix=TRITON-NORM-MATVEC
+# RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=matvec_add -o %t/matvec_add.ttir
+# RUN: %compile_ttir %t/matvec_add.ttir --out %t | FileCheck %s --check-prefix=TRITON-MATVEC-ADD
+# RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=swiglu_matvec_add -o %t/swiglu_matvec_add.ttir
+# RUN: %compile_ttir %t/swiglu_matvec_add.ttir --out %t | FileCheck %s --check-prefix=TRITON-SWIGLU-MATVEC-ADD
 # RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=rope -o %t/rope.ttir
 # RUN: %compile_ttir %t/rope.ttir --out %t | FileCheck %s --check-prefix=TRITON-ROPE
 # RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=kv_store -o %t/kv_store.ttir
 # RUN: %compile_ttir %t/kv_store.ttir --out %t | FileCheck %s --check-prefix=TRITON-KV-STORE
 # RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=attend -o %t/attend.ttir
 # RUN: %compile_ttir %t/attend.ttir --out %t | FileCheck %s --check-prefix=TRITON-ATTEND
-# RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=swiglu -o %t/swiglu.ttir
-# RUN: %compile_ttir %t/swiglu.ttir --out %t | FileCheck %s --check-prefix=TRITON-SWIGLU
-# RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=residual -o %t/residual.ttir
-# RUN: %compile_ttir %t/residual.ttir --out %t | FileCheck %s --check-prefix=TRITON-RESIDUAL
+# RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=argmax -o %t/argmax.ttir
+# RUN: %compile_ttir %t/argmax.ttir --out %t | FileCheck %s --check-prefix=TRITON-ARGMAX
 # RUN: ls %t | FileCheck %s --check-prefix=CUBINS
 #
-# NovaLM's decode step as Nova kernels (examples/kernels/llama.nova; docs/KERNELS.md, L7): embed, RMSNorm, the
-# projections, RoPE, the key and value written to a paged pool, attention over it, SwiGLU and the residuals, run on the
+# NovaLM's decode step as Nova kernels (examples/kernels/llama.nova; docs/KERNELS.md, L7), fused as NovaLM's GPU path
+# launches them (7 a layer: RMSNorm with q/k/v, RoPE, the paged KV write, attention, the output projection into the
+# residual, RMSNorm with gate/up, SwiGLU into the down projection), and the argmax on the device, run on the
 # CPU through their Triton IR (compiler/kernels/nova/llama_check.py), each position's logits against NovaLM's own
 # forward pass on its tiny model (head dimension 8, so the 64-wide blocks are masked).
 
 # CHECK: NovaLM's tiny model (2 layers, hidden 32, 4 heads on 2 KV heads of 8): 8 tokens
-# CHECK: the same next token at 8 of 8 positions
+# CHECK: the same next token at 8 of 8 positions (the argmax kernel's too); 17 launches a token
 # CHECK: ok
 # Every kernel through Triton's compiler to a cubin with its launch facts, as NovaLM's GPU forward pass loads them
 # TRITON-EMBED: sm_80: embed;
-# TRITON-RMSNORM: sm_80: rmsnorm;
-# TRITON-MATVEC: sm_80: matvec;
+# TRITON-NORM-MATVEC: sm_80: norm_matvec;
+# TRITON-MATVEC-ADD: sm_80: matvec_add;
+# TRITON-SWIGLU-MATVEC-ADD: sm_80: swiglu_matvec_add;
 # TRITON-ROPE: sm_80: rope;
 # TRITON-KV-STORE: sm_80: kv_store;
 # TRITON-ATTEND: sm_80: attend;
-# TRITON-SWIGLU: sm_80: swiglu;
-# TRITON-RESIDUAL: sm_80: residual;
+# TRITON-ARGMAX: sm_80: argmax;
+# CUBINS: argmax.cubin
+# CUBINS: argmax.json
 # CUBINS: attend.cubin
 # CUBINS: attend.json
-# CUBINS: swiglu.cubin
+# CUBINS: swiglu_matvec_add.cubin

@@ -642,8 +642,9 @@ flowchart TB
 
 **Now:** NovaLM on the GPU with these kernels, and making it fast.
 - On an A100 it generates SmolLM2-135M's tokens exactly as the CPU does (73 of 73, logits within 7.7e-6).
-- It runs at 72.8 tokens/s against the CPU's 57.6. That is launch-bound: 483 launches a token. Fusing them, a CUDA
-  graph and full occupancy come next.
+- It ran at 72.8 tokens/s against the CPU's 57.6, launch-bound at 483 launches a token. The kernels are now fused
+  (213 launches) and fill the GPU, and the next token stays on the device. They match NovaLM on the CPU; the next
+  SOL run measures them.
 
 **Next:**
 - a Triton backend for a simulated AI accelerator.
