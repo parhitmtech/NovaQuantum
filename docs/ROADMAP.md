@@ -278,8 +278,15 @@ Fused since, with the next token chosen on the device, projections in the block 
 (KERNELS.md §7) and one CUDA graph a step, it runs at 742.3 tokens/s, 13x the CPU, with the CPU's tokens (750.2 with bf16 weights): 1.64x a PyTorch decoding
 step compiled by torch.compile and captured as a CUDA graph (452.0) on the same A100.
 
-Next: a CUDA graph per step, more work per launch, and batching, then the kernel gaps (TF32 tile sizes, decode per
-KV head).
+**L7 is closed** (agreed finish line: bf16 weights, a reference measured on the same GPU, and 1,000 tokens/s in f32).
+The first two are met, and the reference is beaten by 1.64x. The third is not: at SmolLM2's size each of the 246
+kernels a token costs a few microseconds whatever it reads (bf16's half the bytes gained 2%), so 1,000 tokens/s needs
+fewer, larger kernels, which Triton makes hard without a grid-wide barrier. Left for later: a bf16 block-shape sweep
+(the output layer reads at half the bandwidth it should), larger fused kernels, and the kernel gaps (TF32 tile sizes,
+decode per KV head).
+
+Next: **L8**, serving many requests at once on the GPU (the L4 scheduler's sequences as the kernels' batch axis, the
+projections on tensor cores), and **E**.
 
 **E. A Triton backend for a simulated accelerator.**
 - A small accelerator defined for the project: a scratchpad memory, a DMA engine between it and main memory, a

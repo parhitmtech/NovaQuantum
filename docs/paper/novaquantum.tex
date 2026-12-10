@@ -59,9 +59,9 @@ atoms, placed in entangling and storage zones by a register allocator, and lower
 for a machine described in a file. Third, GPU kernels written in Nova are lowered through a tile dialect of the
 compiler's own to Triton IR. With these kernels alone, a complete language model (SmolLM2-135M) runs on an NVIDIA
 A100 at 742 tokens per second, $1.64\times$ the fastest PyTorch path (\texttt{torch.compile} with CUDA graphs) and
-$13\times$ the CPU, producing exactly the CPU's tokens. Around these paths, the compiler checks memory budgets at compile time, computes gradients as a compiler
-pass, and ships with two libraries written for the project: a language-model runtime with a paged KV cache, and a
-vector database. Every result is checked against an independent reference: the interpreter, the circuit as written,
+$13\times$ the CPU, producing exactly the CPU's tokens. Around these paths, the compiler checks memory budgets at
+compile time, computes gradients as a compiler pass, and ships with two libraries written for the project: a
+language-model runtime with a paged KV cache, and a vector database. Every result is checked against an independent reference: the interpreter, the circuit as written,
 Qiskit (88 of 88 comparisons agree), NumPy, PyTorch, and Hugging Face \texttt{transformers}.
 \end{abstract}
 
@@ -652,9 +652,9 @@ makes no-cloning a verifiable rule and turns circuit optimization into local rew
 file lets classic compiler techniques, register allocation and budgets, apply to atoms and fidelity. Expressing sizes
 as SSA values lets the compiler prove that a program fits in memory. Kernels written in the same language run a
 complete language model on a GPU, token for token identical to the CPU, at 742 tokens per second, $1.64\times$ the
-fastest PyTorch path on the same GPU. Throughout,
-checking against independent references caught real bugs that testing at one level could not. Future work includes
-batched serving on the GPU, larger tiles for tensor cores, calibrated machine models, scheduling of circuits with
+fastest PyTorch path on the same GPU. Throughout, checking against independent references caught real bugs that
+testing at one level could not. Future work includes batched serving on the GPU, fewer and larger fused kernels for
+single-sequence decoding, larger tiles for tensor cores, calibrated machine models, scheduling of circuits with
 classical feedback, and wider native coverage of the language.
 
 % ===============================================================================================================
