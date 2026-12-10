@@ -12,7 +12,8 @@
 //   r(theta, phi)  →  atom.raman: a local Raman pulse, as long as the rotation (raman-pi-ns per pi radians)
 //   rz(theta)      →  atom.shift: a light shift, likewise (shift-pi-ns per pi)
 //   a layer's cz   →  one atom.rydberg: a single global pulse drives every pair of the layer at once (rydberg-ns)
-//   move           →  atom.move: a tweezer move, an overhead to pick up and drop the atom plus the travel
+//   a layer's moves →  atom.sweep: as few sweeps of the tweezers as are legal (moveLayer), one after another;
+//                     a sweep of one move is an atom.move. Each the pick-up plus its longest travel
 //   measure        →  atom.measure; probs → atom.readout, at the end
 //
 // The layers run one after another, each as long as its longest instruction, so every instruction gets its start
@@ -23,6 +24,7 @@
 
 #include <cmath>
 #include <map>
+#include <set>
 
 #include "Atom/AtomOps.h"
 #include "QNova/Machine.h"
@@ -84,6 +86,110 @@ struct QNovaToAtom : PassWrapper<QNovaToAtom, OperationPass<func::FuncOp>>
         double a = std::fmod(std::abs(theta), 2 * M_PI);
         a = std::min(a, 2 * M_PI - a);
         return std::max<int64_t>(1, int64_t(std::llround(a / M_PI * double(perPi))));
+    }
+
+    // A move layer (docs/QUANTUM_MACHINE.md, QM2). The tweezers select rows and columns and carry them as wholes, so
+    // two moves can share a sweep only when their rows keep their order and their columns theirs; and a sweep picks up
+    // every atom where its rows and columns cross, so none may cross at an atom that is not moving. The layer's moves
+    // are split greedily into sweeps (the moves with the most conflicts first, each into the first sweep it fits), run
+    // one after another, each as long as its longest move plus the pick-up. A sweep of one move is an atom.move. The
+    // time the layer takes.
+    int64_t moveLayer(OpBuilder& b, ArrayRef<Operation*> moves, llvm::DenseMap<Value, Site>& site,
+                      std::set<Site>& occupied, const qnova::Machine& machine, int64_t moveSite, int64_t pickup,
+                      int64_t now, int64_t& sweeps) const
+    {
+        struct M
+        {
+            Operation* op;
+            Site from, to;
+        };
+        std::vector<M> ms;
+        for (Operation* op : moves)
+        {
+            auto m = cast<qnova::MoveOp>(op);
+            ms.push_back({op, site.lookup(m.getIn()), {m.getTo()[0], m.getTo()[1]}});
+        }
+        auto compatible = [](const M& a, const M& c) {
+            return atom::orderPreserving(a.from.first, a.from.second, a.to.first, a.to.second, c.from.first,
+                                         c.from.second, c.to.first, c.to.second);
+        };
+        std::vector<int> degree(ms.size(), 0);
+        for (size_t i = 0; i < ms.size(); i++)
+            for (size_t j = 0; j < ms.size(); j++)
+                if (i != j && !compatible(ms[i], ms[j])) degree[i]++;
+        std::vector<size_t> order(ms.size());
+        for (size_t i = 0; i < order.size(); i++) order[i] = i;
+        std::stable_sort(order.begin(), order.end(), [&](size_t x, size_t y) { return degree[x] > degree[y]; });
+
+        // A group of moves is a legal sweep: pairwise order-preserving, within the AOD's rows and columns, and no
+        // still atom where its rows and columns cross
+        auto legal = [&](const std::vector<size_t>& group) {
+            std::set<int64_t> xs, ys;
+            std::set<Site> sources;
+            for (size_t i : group)
+            {
+                xs.insert(ms[i].from.first);
+                ys.insert(ms[i].from.second);
+                sources.insert(ms[i].from);
+                for (size_t j : group)
+                    if (i < j && !compatible(ms[i], ms[j])) return false;
+            }
+            if ((machine.aod_max_cols && int64_t(xs.size()) > machine.aod_max_cols) ||
+                (machine.aod_max_rows && int64_t(ys.size()) > machine.aod_max_rows))
+                return false;
+            for (int64_t x : xs)
+                for (int64_t y : ys)
+                    if (occupied.count({x, y}) && !sources.count({x, y})) return false;
+            return true;
+        };
+        std::vector<std::vector<size_t>> groups;
+        for (size_t i : order)
+        {
+            bool placed = false;
+            for (std::vector<size_t>& g : groups)
+            {
+                g.push_back(i);
+                if (legal(g))
+                {
+                    placed = true;
+                    break;
+                }
+                g.pop_back();
+            }
+            if (!placed) groups.push_back({i});
+        }
+
+        // Each sweep in turn: its atoms picked up, then set down, and where they are now
+        int64_t took = 0;
+        for (const std::vector<size_t>& g : groups)
+        {
+            int64_t ns = 0;
+            std::vector<int64_t> from, to;
+            for (size_t i : g)
+            {
+                double distance = std::hypot(double(ms[i].to.first - ms[i].from.first),
+                                             double(ms[i].to.second - ms[i].from.second));
+                ns = std::max(ns, pickup + int64_t(std::llround(distance * double(moveSite))));
+                from.insert(from.end(), {ms[i].from.first, ms[i].from.second});
+                to.insert(to.end(), {ms[i].to.first, ms[i].to.second});
+            }
+            Location loc = ms[g.front()].op->getLoc();
+            if (g.size() == 1)
+                b.create<atom::MoveOp>(loc, b.getDenseI64ArrayAttr(from), b.getDenseI64ArrayAttr(to),
+                                       b.getI64IntegerAttr(now + took), b.getI64IntegerAttr(ns));
+            else
+                b.create<atom::SweepOp>(loc, b.getDenseI64ArrayAttr(from), b.getDenseI64ArrayAttr(to),
+                                        b.getI64IntegerAttr(now + took), b.getI64IntegerAttr(ns));
+            for (size_t i : g) occupied.erase(ms[i].from);
+            for (size_t i : g)
+            {
+                occupied.insert(ms[i].to);
+                site[cast<qnova::MoveOp>(ms[i].op).getOut()] = ms[i].to;
+            }
+            took += ns;
+            sweeps++;
+        }
+        return took;
     }
 
     void runOnOperation() override
@@ -180,11 +286,23 @@ struct QNovaToAtom : PassWrapper<QNovaToAtom, OperationPass<func::FuncOp>>
             return b.getDenseI64ArrayAttr(v);
         };
         for (qnova::AllocOp a : allocs) b.create<atom::LoadOp>(a.getLoc(), sites({site.lookup(a.getQubit())}));
+        std::set<Site> occupied;  // where the atoms are, as the layers run: what a sweep must not pick up by mistake
+        for (qnova::AllocOp a : allocs) occupied.insert(site.lookup(a.getQubit()));
+        int64_t sweeps = 0;
 
         int64_t now = 0, instructions = int64_t(allocs.size());
         int64_t byKind[Kinds] = {0, 0, 0, 0};
         for (auto& [index, layerOps] : layers)
         {
+            if (isa<qnova::MoveOp>(layerOps.front()))  // the layer's moves, as few sweeps of the tweezers as fit
+            {
+                int64_t before = sweeps;
+                int64_t took = moveLayer(b, layerOps, site, occupied, *loaded, moveSite, pickup, now, sweeps);
+                byKind[Move] += took;
+                now += took;
+                instructions += sweeps - before;
+                continue;
+            }
             int64_t longest = 0;
             Kind kind = Raman;
             std::vector<int64_t> pairs;
@@ -271,6 +389,7 @@ struct QNovaToAtom : PassWrapper<QNovaToAtom, OperationPass<func::FuncOp>>
         f->setAttr("atom.duration_ns", b.getI64IntegerAttr(now));
         f->setAttr("atom.layers", b.getI64IntegerAttr(int64_t(layers.size())));
         f->setAttr("atom.instructions", b.getI64IntegerAttr(instructions));
+        f->setAttr("atom.sweeps", b.getI64IntegerAttr(sweeps));
         for (int k = 0; k < Kinds; k++)
             f->setAttr(std::string("atom.") + kindNames[k] + "_ns", b.getI64IntegerAttr(byKind[k]));
     }

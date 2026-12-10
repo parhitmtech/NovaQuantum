@@ -2,8 +2,8 @@
 
 A design for the quantum phase of the roadmap, after the memory-budgets work (MEMORY_BUDGETS.md) and the LLM
 infrastructure (NovaLM, NovaDB). It builds on the pipeline QUANTUM.md describes: `qnova` logical gates, native gates,
-`--qnova-schedule` (placement, routing by moves, layers), and `--qnova-to-atom` (timed instructions). Status: QM1 built; the rest
-proposed, milestone by milestone below.
+`--qnova-schedule` (placement, routing by moves, layers), and `--qnova-to-atom` (timed instructions). Status: QM1 and QM2 built;
+the rest proposed, milestone by milestone below.
 
 ## 1. Where the model is simple today
 

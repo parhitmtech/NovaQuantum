@@ -47,6 +47,17 @@ def Atom_MoveOp : Atom_TimedOp<"move"> {
     let assemblyFormat = "$from `to` $to `at` $start `for` $duration attr-dict";
 }
 
+// atom.sweep [x0, y0, x1, y1, ...] to [x0', y0', x1', y1', ...] : one sweep of the tweezers (an AOD), carrying several
+// atoms at once (docs/QUANTUM_MACHINE.md, QM2). The AOD selects rows and columns and moves them as wholes, so rows
+// keep their order and columns theirs: for any two moves, x0 < x1 exactly when x0' < x1', and x0 = x1 exactly when
+// x0' = x1' (and so for y). Every atom is picked up before any is set down.
+def Atom_SweepOp : Atom_TimedOp<"sweep"> {
+    let summary = "move several atoms at once, in one sweep of the tweezers";
+    let arguments = (ins DenseI64ArrayAttr:$from, DenseI64ArrayAttr:$to, I64Attr:$start, I64Attr:$duration);
+    let assemblyFormat = "$from `to` $to `at` $start `for` $duration attr-dict";
+    let hasVerifier = 1;
+}
+
 // %bit = atom.measure [x, y] : fluorescence imaging of one atom: its bit, the atom left in that state
 def Atom_MeasureOp : Atom_TimedOp<"measure"> {
     let summary = "measure the atom at a site";

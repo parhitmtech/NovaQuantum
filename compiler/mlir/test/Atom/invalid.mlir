@@ -14,3 +14,20 @@ func.func @odd() {
   atom.rydberg [0, 0, 1] at 0 for 400
   return
 }
+
+// -----
+
+func.func @crossing() {
+  // A sweep whose columns would cross: the tweezers move columns as wholes, in order
+  // expected-error @+1 {{'atom.sweep' op would cross the tweezers' rows or columns: (0, 0) to (2, 0) and (1, 0) to (0, 0)}}
+  atom.sweep [0, 0, 1, 0] to [2, 0, 0, 0] at 0 for 1000
+  return
+}
+
+// -----
+
+func.func @same_site() {
+  // expected-error @+1 {{'atom.sweep' op moves two atoms from one site, or to one site}}
+  atom.sweep [0, 0, 1, 0] to [2, 2, 2, 2] at 0 for 1000
+  return
+}

@@ -529,6 +529,14 @@ struct AtomLowering : mlir::RewritePattern
             args.append(coordinates(rewriter, loc, move.getTo()));
             call_runtime(rewriter, op, "nova_hw_move", {}, args);
         }
+        else if (auto sweep = llvm::dyn_cast<atom::SweepOp>(op))  // every atom picked up, then each set down
+        {
+            llvm::ArrayRef<int64_t> from = sweep.getFrom(), to = sweep.getTo();
+            for (size_t k = 0; k + 1 < from.size(); k += 2)
+                call_runtime(rewriter, op, "nova_hw_pick", {}, coordinates(rewriter, loc, from.slice(k, 2)));
+            for (size_t k = 0; k + 1 < to.size(); k += 2)
+                call_runtime(rewriter, op, "nova_hw_drop", {}, coordinates(rewriter, loc, to.slice(k, 2)));
+        }
         else if (auto measure = llvm::dyn_cast<atom::MeasureOp>(op))
         {
             mlir::Value outcome = call_runtime(rewriter, op, "nova_hw_measure", rewriter.getI32Type(),
