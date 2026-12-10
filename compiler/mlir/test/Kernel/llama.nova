@@ -15,8 +15,10 @@
 # RUN: %compile_ttir %t/kv_store.ttir --out %t | FileCheck %s --check-prefix=TRITON-KV-STORE
 # RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=attend -o %t/attend.ttir
 # RUN: %compile_ttir %t/attend.ttir --out %t | FileCheck %s --check-prefix=TRITON-ATTEND
-# RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=argmax -o %t/argmax.ttir
-# RUN: %compile_ttir %t/argmax.ttir --out %t | FileCheck %s --check-prefix=TRITON-ARGMAX
+# RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=argmax_blocks -o %t/argmax_blocks.ttir
+# RUN: %compile_ttir %t/argmax_blocks.ttir --out %t | FileCheck %s --check-prefix=TRITON-ARGMAX-BLOCKS
+# RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=argmax_final -o %t/argmax_final.ttir
+# RUN: %compile_ttir %t/argmax_final.ttir --out %t | FileCheck %s --check-prefix=TRITON-ARGMAX-FINAL
 # RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=advance -o %t/advance.ttir
 # RUN: %compile_ttir %t/advance.ttir --out %t | FileCheck %s --check-prefix=TRITON-ADVANCE
 # RUN: ls %t | FileCheck %s --check-prefix=CUBINS
@@ -28,7 +30,7 @@
 # forward pass on its tiny model (head dimension 8, so the 64-wide blocks are masked).
 
 # CHECK: NovaLM's tiny model (2 layers, hidden 32, 4 heads on 2 KV heads of 8): 8 tokens
-# CHECK: the same next token at 8 of 8 positions (the argmax kernel's too); 18 launches a token
+# CHECK: the same next token at 8 of 8 positions (the argmax kernel's too); 19 launches a token
 # CHECK: ok
 # Every kernel through Triton's compiler to a cubin with its launch facts, as NovaLM's GPU forward pass loads them
 # TRITON-EMBED: sm_80: embed;
@@ -38,12 +40,14 @@
 # TRITON-ROPE: sm_80: rope;
 # TRITON-KV-STORE: sm_80: kv_store;
 # TRITON-ATTEND: sm_80: attend;
-# TRITON-ARGMAX: sm_80: argmax;
+# TRITON-ARGMAX-BLOCKS: sm_80: argmax_blocks;
+# TRITON-ARGMAX-FINAL: sm_80: argmax_final;
 # TRITON-ADVANCE: sm_80: advance;
 # CUBINS: advance.cubin
 # CUBINS: advance.json
-# CUBINS: argmax.cubin
-# CUBINS: argmax.json
+# CUBINS: argmax_blocks.cubin
+# CUBINS: argmax_blocks.json
+# CUBINS: argmax_final.cubin
 # CUBINS: attend.cubin
 # CUBINS: attend.json
 # CUBINS: swiglu_matvec_add.cubin

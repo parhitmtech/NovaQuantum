@@ -247,7 +247,7 @@ arithmetic:
 | `attend` | decode attention over the pool | D4's kernel, for any head dimension up to 64 (masked) |
 | `matvec_add` | `y += W x`: the output projection into the residual | 16 rows a program |
 | `swiglu_matvec_add` | `y += W (silu(gate) * up)`: the down projection into the residual | SwiGLU computed as the projection reads its input |
-| `argmax` | the next token, on the device | the first index of the largest value, as NovaLM's argmax; one number comes back |
+| `argmax_blocks`, `argmax_final` | the next token, on the device | each block of 1024 logits' largest value and its first index in parallel, then the blocks: the first index of the largest value, as NovaLM's argmax; one number comes back |
 | `advance` | the position and the length, one on | the state `rope`, `kv_store` and `attend` read |
 
 A layer is 7 launches. The first GPU version, with a kernel per operation (`rmsnorm`, `matvec`, `swiglu`,
@@ -380,8 +380,26 @@ result had said. 384 tokens/s is 2.6 ms a token, 5.3x the first version and 6.8x
 weight once is about 0.36 ms on an A100, so there is still a large gap to the bandwidth bound.
 
 Still to do, by expected payoff:
-- **A profile first.** Each kernel's share of the 2.6 ms (`nsys`, once SOL's module for it is found), so the next
-  change goes where the time is.
+- **The profile** (`nsys`, from SOL's NVIDIA HPC SDK module), 50 steps, about 2.5 ms of GPU time a token:
+
+| Kernel | Share | Calls a step | Mean | |
+|---|---:|---:|---:|---|
+| `norm_matvec` | 52% | 61 | 21 µs (190 µs the output layer) | q/k/v, gate/up, the output layer |
+| `matvec_add` | 15% | 30 | 12.8 µs | the output projection, 576 x 576 |
+| `swiglu_matvec_add` | 14% | 30 | 11.6 µs | the down projection, 576 x 1536 |
+| `attend` | 10% | 30 | 8.2 µs | |
+| `argmax` | 3% | 1 | 81 µs | one program over 49,152 logits |
+| the rest | 5% | | ~2 µs each | |
+
+  The projections are 81%, and far from bandwidth: `matvec_add` moves 1.3 MB in 12.8 µs, 0.1 TB/s of the A100's
+  1.5, and the whole step about 14% of it. Every projection takes 11-21 µs however small, a fixed latency: each
+  program loads x, reduces it (for the norm), loads its weights and reduces again across 1024 columns, and with 4
+  rows a program the x load and the norm are repeated in every one.
+- **Done since:** `argmax` in two stages (the blocks of logits in parallel, then the blocks), and a sweep of the
+  projection's block shape to run on SOL: `make_sweep.py` writes the same matvec in Nova for 24 shapes (1-16 rows a
+  program, 128-2048 columns a step). All are checked against NumPy on the CPU, and `run_sweep_sol.sh` times them at
+  1, 2, 4 and 8 warps on SmolLM2's five projection shapes against cuBLAS (`torch.mv`). Its result picks each
+  projection's shape.
 - **Split-K for the widest projections** (the 49,152-row output layer, the down projection), and loads staged
   ahead.
 - **bf16 weights,** half the bytes, once latency no longer dominates.

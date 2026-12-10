@@ -14,7 +14,9 @@
 #                       capacity, masked past the length: a loop's bound cannot be read from the device)
 #   matvec_add          y += W x: the output projection into the residual
 #   swiglu_matvec_add   y += W (silu(gate) * up): the down projection into the residual
-#   argmax              the next token, on the device: one number comes back to the host
+#   argmax_blocks       each block of 1024 logits' largest value and its first index, in parallel
+#   argmax_final        the next token from those (up to 1024 blocks): one number comes back to the host. One
+#                       program walking all the logits took 81 us on an A100; two stages take a few
 #   advance             the position and the length, on the device, one on
 #
 # Nothing in a step depends on the host: the position and length are a state on the device (state[0], state[1]) that
@@ -126,20 +128,26 @@ def attend(Tensor q, Tensor keys, Tensor values, Tensor tables, Tensor lens, Ten
     tile.store(out, (s * heads + h) * head_dim + dims, acc / l, dm)
 
 @kernel
-def argmax(Tensor v, Tensor out, int n):
-    Block<int> i0 = tile.arange(0, 1024)
-    Block<float> best = tile.zeros(1) - 1.0e30
-    Block<float> at = tile.zeros(1)
-    for (int c = 0; c < n; c += 1024):
-        Block<int> i = c + i0
-        Block<float> vb = tile.where(i < n, tile.load(v, i, i < n), -1.0e30)
-        Block<float> m = tile.max(tile.row(vb), 1)
-        # the first index holding the block's largest value: the least index where it is, as -max(-index)
-        Block<float> first = 0.0 - tile.max(tile.row(0.0 - tile.where(vb == m, float(i), 1.0e30)), 1)
-        Block<bool> better = m > best
-        at = tile.where(better, first, at)
-        best = tile.maximum(best, m)
-    tile.store(out, tile.arange(0, 1), at)
+def argmax_blocks(Tensor v, Tensor best, Tensor at, int n):
+    int b = tile.program_id(0)
+    Block<int> i = b * 1024 + tile.arange(0, 1024)
+    Block<float> vb = tile.where(i < n, tile.load(v, i, i < n), -1.0e30)
+    Block<float> m = tile.max(tile.row(vb), 1)
+    # the first index holding the block's largest value: the least index where it is, as -max(-index)
+    Block<float> first = 0.0 - tile.max(tile.row(0.0 - tile.where(vb == m, float(i), 1.0e30)), 1)
+    Block<int> o = b + tile.arange(0, 1)
+    tile.store(best, o, m)
+    tile.store(at, o, first)
+
+@kernel
+def argmax_final(Tensor best, Tensor at, Tensor out, int blocks):
+    Block<int> i = tile.arange(0, 1024)
+    Block<float> vb = tile.where(i < blocks, tile.load(best, i, i < blocks), -1.0e30)
+    Block<float> m = tile.max(tile.row(vb), 1)
+    # among the blocks holding the largest value, the least first index: the first index overall
+    Block<float> ib = tile.where(i < blocks, tile.load(at, i, i < blocks), 1.0e30)
+    Block<float> first = 0.0 - tile.max(tile.row(0.0 - tile.where(vb == m, ib, 1.0e30)), 1)
+    tile.store(out, tile.arange(0, 1), first)
 
 @kernel
 def advance(Tensor state):

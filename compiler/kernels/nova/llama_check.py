@@ -39,8 +39,8 @@ class Llama:
     graph that replays them needs."""
 
     def __init__(self, nova_compile, source, weights_dir):
-        names = ["embed", "norm_matvec", "matvec_add", "swiglu_matvec_add", "rope", "kv_store", "attend", "argmax",
-                 "advance"]
+        names = ["embed", "norm_matvec", "matvec_add", "swiglu_matvec_add", "rope", "kv_store", "attend",
+                 "argmax_blocks", "argmax_final", "advance"]
         self.k = {n: emit(nova_compile, source, n) for n in names}
         self.c = json.load(open(os.path.join(weights_dir, "config.json")))
         self.w = lambda name: np.load(os.path.join(weights_dir, name + ".npy")).ravel().astype(F32)
@@ -82,6 +82,8 @@ class Llama:
         state = np.array([0, 1], F32)  # the position and the length after it
         x, qkv, att = np.zeros(hid, F32), np.zeros(qkv_rows, F32), np.zeros(H * D, F32)
         gu, logits = np.zeros(2 * self.mlp, F32), np.zeros(self.vocab, F32)
+        nb = cdiv(self.vocab, 1024)
+        best, at = np.zeros(nb, F32), np.zeros(nb, F32)  # each block of logits' largest value and its first index
         P = lambda a: Ptr(a, None)
         out, argmaxes = [], []
         for t in tokens:
@@ -106,7 +108,8 @@ class Llama:
                                                I32(self.mlp)], (cdiv(hid, ROWS), 1, 1))
             self.run("norm_matvec", [P(x), P(self.w("model.norm.weight")), P(head), P(logits), I32(self.vocab),
                                      I32(hid), self.eps], (cdiv(self.vocab, ROWS), 1, 1))
-            self.run("argmax", [P(logits), P(token), I32(self.vocab)], (1, 1, 1))
+            self.run("argmax_blocks", [P(logits), P(best), P(at), I32(self.vocab)], (nb, 1, 1))
+            self.run("argmax_final", [P(best), P(at), P(token), I32(nb)], (1, 1, 1))
             self.run("advance", [P(state)], (1, 1, 1))
             out.append(logits.copy())
             argmaxes.append(int(token[0]))
