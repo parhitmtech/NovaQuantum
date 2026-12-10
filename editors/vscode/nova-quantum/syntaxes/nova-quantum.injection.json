@@ -6,7 +6,7 @@
   "patterns": [
     { "name": "storage.type.primitive.quantum.nova", "match": "\\bqubit\\b" },
     {
-      "match": "\\b(qpu)\\s*(\\.)\\s*(alloc|h|x|y|z|s|t|rx|ry|rz|cx|cz|swap|cp|measure|probs)\\b",
+      "match": "\\b(qpu)\\s*(\\.)\\s*(alloc|h|x|y|z|s|t|rx|ry|rz|cx|cz|swap|cp|measure|probs|expect|gradient)\\b",
       "captures": {
         "1": { "name": "entity.name.namespace.quantum.nova" },
         "2": { "name": "punctuation.accessor.nova" },

@@ -44,7 +44,13 @@ walks through a first circuit: its compiled numbers, running it, and the compile
   scheduled), or as the machine's timed instructions (`atom`).
 - **Export as OpenQASM:** a Nova circuit, written as OpenQASM 3 for Qiskit or CUDA-Q.
 - **OpenQASM 3:** highlighting, and errors as you type (from Nova's compiler, which reads the circuit).
-- **Quantum words highlighted in Nova:** `qubit`, `qpu` and its gates.
+- **Quantum words highlighted in Nova:** `qubit`, `qpu`, its gates, and `qpu.expect` and `qpu.gradient`.
+- **The compiler inside, for the terminal:**
+  - `nova-compile --machine=m.json` compiles for a machine described in a file (zones, AOD limits, timings, error
+    rates);
+  - `@fidelity(0.95)` budgets a circuit's estimated fidelity on that machine;
+  - `qpu.gradient` gives exact gradients by the parameter-shift rule;
+  - `nova-compile --emit=ttir` compiles `@kernel` functions to Triton IR.
 
 ## Requirements
 
