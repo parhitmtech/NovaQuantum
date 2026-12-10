@@ -28,6 +28,24 @@ def cdiv(a, b):
     return (a + b - 1) // b
 
 
+def split_plan(capacity):
+    """attend_split's parts, as NovaLM's gpu.rs chooses them: up to 16 parts of the cache's capacity, each a multiple
+    of the kernel's 16 positions a step"""
+    chunk = 16 * cdiv(cdiv(capacity, 16), 16)
+    return chunk, cdiv(capacity, chunk)
+
+
+def attend(run, q, pool_k, pool_v, table, lens, out, capacity, layer, layers, H, KV, D):
+    """attend_split then attend_combine: decode attention over the paged pool, split along the sequence"""
+    chunk, parts = split_plan(capacity)
+    pm, pl, pacc = np.zeros(H * 16, F32), np.zeros(H * 16, F32), np.zeros(H * 16 * D, F32)
+    P = lambda a: Ptr(a, None)
+    run("attend_split", [P(q), P(pool_k), P(pool_v), P(table), P(lens), P(pm), P(pl), P(pacc), I32(chunk), I32(layer),
+                         I32(layers), I32(H), I32(KV), I32(D), F32(1 / math.sqrt(D))], (parts, H, 1))
+    run("attend_combine", [P(pm), P(pl), P(pacc), P(out), I32(parts), I32(D)], (H, 1, 1))
+    return parts
+
+
 ROWS = 1       # rows a layer projection's program takes (llama.nova's matvec kernels; NovaLM's gpu.rs ROWS)
 HEAD_ROWS = 8  # and the output layer's (matvec_head)
 
@@ -41,7 +59,7 @@ class Llama:
 
     def __init__(self, nova_compile, source, weights_dir):
         names = ["embed", "norm_matvec", "rmsnorm", "matvec", "matvec_head", "matvec_add", "swiglu_matvec_add", "rope",
-                 "kv_store", "attend", "argmax_blocks", "argmax_final", "advance"]
+                 "kv_store", "attend_split", "attend_combine", "argmax_blocks", "argmax_final", "advance"]
         self.k = {n: emit(nova_compile, source, n) for n in names}
         self.c = json.load(open(os.path.join(weights_dir, "config.json")))
         self.w = lambda name: np.load(os.path.join(weights_dir, name + ".npy")).ravel().astype(F32)
@@ -98,9 +116,7 @@ class Llama:
                 self.run("rope", [P(qkv), P(cos), P(sin), P(state), I32(D)], (H + KV, 1, 1))
                 self.run("kv_store", [P(qkv[H * D:]), P(qkv[H * D + kv_dim:]), P(pool_k), P(pool_v), P(table),
                                       P(state), I32(l), I32(L), I32(kv_dim)], (cdiv(kv_dim, 64), 1, 1))
-                self.run("attend", [P(qkv), P(pool_k), P(pool_v), P(table), P(state[1:]), P(att), I32(capacity),
-                                    I32(blocks), I32(l), I32(L), I32(H), I32(KV), I32(D), F32(1 / math.sqrt(D))],
-                         (1, H, 1))
+                attend(self.run, qkv, pool_k, pool_v, table, state[1:], att, capacity, l, L, H, KV, D)
                 self.run("matvec_add", [P(self.w(p + "self_attn.o_proj.weight")), P(att), P(x), I32(hid), I32(H * D)],
                          (cdiv(hid, ROWS), 1, 1))
                 self.run("rmsnorm", [P(x), P(self.w(p + "post_attention_layernorm.weight")), P(xn), I32(hid),
@@ -118,6 +134,36 @@ class Llama:
             out.append(logits.copy())
             argmaxes.append(int(token[0]))
         return out, argmaxes
+
+
+def check_split(nova_compile, source):
+    """attend_split and attend_combine at a longer context than the model check's, so that many parts are merged
+    (and some are empty): 9 heads on 3 KV heads of 64, as SmolLM2, against NumPy's softmax attention"""
+    k = {n: emit(nova_compile, source, n) for n in ("attend_split", "attend_combine")}
+    run = lambda name, args, grid: k[name].run(args, grid)
+    rng = np.random.default_rng(5)
+    H, KV, D, L, layer = 9, 3, 64, 2, 1
+    worst = 0.0
+    for capacity, length in ((300, 300), (300, 45)):
+        blocks = cdiv(capacity, 16)
+        table = rng.permutation(blocks).astype(I32)
+        pool_k = rng.standard_normal(blocks * L * 16 * KV * D).astype(F32)
+        pool_v = rng.standard_normal(blocks * L * 16 * KV * D).astype(F32)
+        q, out = rng.standard_normal(H * D).astype(F32), np.zeros(H * D, F32)
+        parts = attend(run, q, pool_k, pool_v, table, np.array([length], F32), out, capacity, layer, L, H, KV, D)
+        want = np.zeros(H * D, F32)
+        for h in range(H):
+            kvh = h // (H // KV)
+            at = [((table[t // 16] * L + layer) * 16 + t % 16) * KV * D + kvh * D for t in range(length)]
+            K = np.stack([pool_k[a:a + D] for a in at]).astype(np.float64)
+            V = np.stack([pool_v[a:a + D] for a in at]).astype(np.float64)
+            s = K @ q[h * D:(h + 1) * D] / math.sqrt(D)
+            w = np.exp(s - s.max())
+            want[h * D:(h + 1) * D] = (w / w.sum()) @ V
+        worst = max(worst, float(np.max(np.abs(out - want))))
+        print("split attention, %d of %d positions in %d parts: largest difference %.2e" % (length, capacity, parts,
+                                                                                          float(np.max(np.abs(out - want)))))
+    return worst <= 1e-5
 
 
 def main():
@@ -153,7 +199,8 @@ def main():
     print("largest difference from NovaLM's logits, relative: %.2e (within %.0e)" % (worst, a.tolerance))
     print("the same next token at %d of %d positions (the argmax kernel's too); %d launches a token"
           % (same, len(a.tokens), llama.launches // len(a.tokens)))
-    ok = worst <= a.tolerance and same == len(a.tokens)
+    ok = check_split(a.nova_compile, os.path.join(root, "examples", "kernels", "llama.nova"))
+    ok = ok and worst <= a.tolerance and same == len(a.tokens)
     print("ok" if ok else "FAILED")
     return 0 if ok else 1
 

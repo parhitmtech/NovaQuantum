@@ -12,7 +12,7 @@ mkdir -p ttir
 for k in matmul matmul_tf32; do "$NOVA_COMPILE" $K/matmul.nova --emit=ttir --kernel=$k -o ttir/$k.ttir; done
 for k in attention attention_tf32; do "$NOVA_COMPILE" $K/attention.nova --emit=ttir --kernel=$k -o ttir/$k.ttir; done
 "$NOVA_COMPILE" $K/decode.nova --emit=ttir -o ttir/decode.ttir
-for k in embed norm_matvec rmsnorm matvec matvec_head matvec_add swiglu_matvec_add rope kv_store attend argmax_blocks argmax_final advance; do
+for k in embed norm_matvec rmsnorm matvec matvec_head matvec_add swiglu_matvec_add rope kv_store attend_split attend_combine argmax_blocks argmax_final advance; do
     "$NOVA_COMPILE" $K/llama.nova --emit=ttir --kernel=$k -o ttir/llama-$k.ttir
 done
 # The matvec block shapes run_sweep.py times on a GPU

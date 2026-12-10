@@ -247,13 +247,14 @@ arithmetic:
 | `matvec_head` | the same for the output layer (49,152 rows for SmolLM2) | 8 rows a program, 8 warps |
 | `rope` | every head rotated, `rotate_half` | q's heads and k's side by side, one launch; the angles a table indexed by position |
 | `kv_store` | this position's key and value into the paged pool | NovaLM's `kv.rs` layout |
-| `attend` | decode attention over the pool | D4's kernel, for any head dimension up to 64 (masked) |
+| `attend_split` | decode attention over the pool, split along the sequence | program (part, head) takes a part of the positions, 16 at a time, and leaves its largest score, sum of weights and weighted values; up to 16 parts; any head dimension up to 64 (masked) |
+| `attend_combine` | each head's parts summed | rescaled to the largest score of all parts, as FlashAttention's online softmax does between blocks |
 | `matvec_add` | `y += W x`: the output projection into the residual | 1 row a program, 1024 columns at a time, 8 warps |
 | `swiglu_matvec_add` | `y += W (silu(gate) * up)`: the down projection into the residual | SwiGLU computed as the projection reads its input; 1 row a program, 1024 columns, 8 warps |
 | `argmax_blocks`, `argmax_final` | the next token, on the device | each block of 1024 logits' largest value and its first index in parallel, then the blocks: the first index of the largest value, as NovaLM's argmax; one number comes back |
-| `advance` | the position and the length, one on | the state `rope`, `kv_store` and `attend` read |
+| `advance` | the position and the length, one on | the state `rope`, `kv_store` and `attend_split` read |
 
-A layer is 8 launches. The first GPU version, with a kernel per operation (`rmsnorm`, `matvec`, `swiglu`,
+A layer is 9 launches. The first GPU version, with a kernel per operation (`rmsnorm`, `matvec`, `swiglu`,
 `residual`), took 16, and its measurements below are of that version.
 
 The sizes are arguments and blocks are 64 wide and masked, so one file serves any Llama. 
@@ -458,6 +459,14 @@ Still to do, by expected payoff:
   The projections are now 67% of the time, at the sweep's speed or better. Next: `attend` split along the sequence
   as well as by head (flash-decoding: each program a part of the keys, the parts combined at the end), fewer small
   launches (`rmsnorm`, `rope`, `kv_store` are 16% together and do little work), and bf16 weights.
+- **Done since: attention split along the sequence** (flash-decoding). `attend_split` gives program (part, head)
+  a part of the positions and leaves three partial results: its largest score, its sum of weights and its weighted
+  values. `attend_combine` rescales each head's parts to the largest score of all and sums them. The parts are up
+  to 16, each a multiple of 16 positions, so SmolLM2's 9 heads become up to 144 programs. One program a head walked
+  every position in turn, and its loop runs to the cache's capacity (a loop's bound cannot be read from the
+  device), so attention grew with the cache: the split matters more the longer the context. Positions past the
+  length weigh nothing, even in a part with none live. `llama_check.py` checks the split against NumPy at 300
+  positions in 10 parts, full and with only 45 live.
 - **Split-K for the widest projections** (the 49,152-row output layer, the down projection), and loads staged
   ahead.
 - **bf16 weights,** half the bytes, once latency no longer dominates.
