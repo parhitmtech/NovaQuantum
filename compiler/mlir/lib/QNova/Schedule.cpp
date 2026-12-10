@@ -98,6 +98,14 @@ struct Schedule : PassWrapper<Schedule, OperationPass<func::FuncOp>>
         llvm::DenseMap<Operation*, int64_t> layerOf;
         std::map<Site, int64_t> vacated;  // the layer of the last move out of each site
         f.walk([&](Operation* op) {
+            if (isa<PointOp>(op))  // no layer of its own: what comes after waits for what came before
+            {
+                int64_t after = -1;
+                for (Value v : op->getOperands())
+                    if (Operation* def = v.getDefiningOp(); def && layerOf.count(def)) after = std::max(after, layerOf[def]);
+                layerOf[op] = after;
+                return;
+            }
             std::optional<Kind> kind;
             if (isa<ROp, RzOp, HOp, XOp, YOp, ZOp, SOp, TOp, RxOp, RyOp>(op)) kind = Kind::Raman;
             else if (isa<CzOp, CxOp, CpOp, SwapOp>(op)) kind = Kind::Rydberg;

@@ -68,6 +68,21 @@ static double complex* state;
 static int32_t qubits;
 static int32_t room;  // the qubits the state has room for
 
+// The prefix cache of qpu.gradient's runs (QUANTUM_MACHINE.md, QM5): see nova_q_cache_begin below
+static int skipping;           // a run is replaying a cached prefix: gates do nothing until resume_point
+static int32_t resume_point;   // the point whose snapshot ends the skipping
+static int64_t gates_applied, gates_skipped, gates_since;  // gates_since: since the run's start or last snapshot
+
+// Each gate first: nothing while a run replays a kept prefix; otherwise counted
+#define SKIP_IF_CACHED   \
+    if (skipping)        \
+    {                    \
+        gates_skipped++; \
+        return;          \
+    }                    \
+    gates_applied++;     \
+    gates_since++;
+
 // Room for n qubits (the compiler calls this first, with the count it proved, so the state is allocated once). More
 // than the simulator holds is left for nova_q_alloc to report, when the program gets there.
 void nova_q_reserve(int32_t n)
@@ -82,6 +97,7 @@ void nova_q_reserve(int32_t n)
 // A new qubit, |0>: the state tensored with |0>, so every amplitude with the new bit set is 0
 int32_t nova_q_alloc(void)
 {
+    if (skipping) return qubits++;  // the snapshot the run resumes from has this qubit, as it was
     if (qubits == MAX_QUBITS) fail("more qubits than the simulator holds (30)");
     size_t size = (size_t)1 << qubits;
     nova_q_reserve(qubits + 1);  // grows the state if nothing reserved room for this qubit
@@ -106,6 +122,7 @@ const double complex* nova_q_amplitudes(void) { return state; }
 // the pairs (k with a 0 inserted at bit q) gives each its own iteration, so the loop parallelizes.
 static void apply(int32_t q, double complex a, double complex b, double complex c, double complex d)
 {
+    SKIP_IF_CACHED
     size_t half = (size_t)1 << (qubits - 1), bit = (size_t)1 << q;
     PARALLEL_FOR
     for (size_t k = 0; k < half; k++)
@@ -138,6 +155,7 @@ void nova_q_r(int32_t q, double t, double phi)
 // Two-qubit gates, on basis states by their bits
 void nova_q_cz(int32_t a, int32_t b)
 {
+    SKIP_IF_CACHED
     size_t size = (size_t)1 << qubits, both = ((size_t)1 << a) | ((size_t)1 << b);
     PARALLEL_FOR
     for (size_t i = 0; i < size; i++)
@@ -146,6 +164,7 @@ void nova_q_cz(int32_t a, int32_t b)
 
 void nova_q_cp(int32_t a, int32_t b, double lambda)
 {
+    SKIP_IF_CACHED
     size_t size = (size_t)1 << qubits, both = ((size_t)1 << a) | ((size_t)1 << b);
     double complex phase = cexp(I * lambda);
     PARALLEL_FOR
@@ -155,6 +174,7 @@ void nova_q_cp(int32_t a, int32_t b, double lambda)
 
 void nova_q_cx(int32_t control, int32_t target)
 {
+    SKIP_IF_CACHED
     size_t size = (size_t)1 << qubits, c = (size_t)1 << control, t = (size_t)1 << target;
     PARALLEL_FOR
     for (size_t i = 0; i < size; i++)
@@ -168,6 +188,7 @@ void nova_q_cx(int32_t control, int32_t target)
 
 void nova_q_swap(int32_t a, int32_t b)
 {
+    SKIP_IF_CACHED
     size_t size = (size_t)1 << qubits, ba = (size_t)1 << a, bb = (size_t)1 << b;
     PARALLEL_FOR
     for (size_t i = 0; i < size; i++)
@@ -228,6 +249,104 @@ void nova_q_rewind(int32_t mark)
     double norm = sqrt(most);
     for (size_t i = 0; i < low; i++) state[i] = state[best * low + i] / norm;
     qubits = mark;
+}
+
+// The prefix cache. qpu.gradient runs its circuit 2K times, run (k, +-) with gate k's angle shifted; everything
+// before gate k is the same in every run k' >= k. The compiler marks each shiftable gate j with nova_q_point(j) (a
+// barrier no gate moves across) and brackets the runs with nova_q_cache_begin and _end, each run with nova_q_run(k).
+// The state at point j <= k is then an unshifted prefix: kept, a later run restores the deepest kept point at or
+// before its own k, its gates up to there skipped (nova_q_alloc still counts qubits), and only the rest applied.
+//
+// Keep or recompute: a point is kept when the gates applied since the last kept point (or the run's start) are more
+// than one, since restoring costs a copy of the state, about one gate's work; and only within NOVA_Q_CACHE_BYTES
+// (default 1 GiB) in all. Runs come in order of k, so the deepest point is what the next run needs: two snapshots
+// are held, the older evicted. NOVA_Q_CACHE=0 turns it off; NOVA_Q_CACHE_STATS=1 prints what it saved.
+// (On a machine a state cannot be kept: no-cloning. This is the simulator's saving only.)
+typedef struct
+{
+    int32_t point, qubits;
+    double complex* amps;
+} Snapshot;
+static Snapshot snaps[2];
+static int cache_on;
+static int32_t run_target;
+
+static void print_cache_stats(void)
+{
+    fflush(stdout);  // after the program's own output
+    fprintf(stderr, "nova: gradient prefix cache: %lld gate applications, %lld skipped\n", (long long)gates_applied,
+            (long long)gates_skipped);
+}
+
+void nova_q_cache_begin(void)
+{
+    static int registered;
+    const char* stats = getenv("NOVA_Q_CACHE_STATS");
+    if (!registered && stats && stats[0] == '1') atexit(print_cache_stats);
+    registered = 1;
+    const char* off = getenv("NOVA_Q_CACHE");
+    cache_on = !(off && off[0] == '0');
+    for (int i = 0; i < 2; i++) snaps[i].point = -1;
+}
+
+void nova_q_cache_end(void)
+{
+    for (int i = 0; i < 2; i++)
+    {
+        free(snaps[i].amps);
+        snaps[i].amps = NULL;
+        snaps[i].point = -1;
+    }
+    skipping = 0;
+    cache_on = 0;
+}
+
+// A run of shifted gate k: from the deepest kept point at or before k, if any
+void nova_q_run(int32_t k)
+{
+    run_target = k;
+    gates_since = 0;
+    skipping = 0;
+    if (!cache_on) return;
+    int best = -1;
+    for (int i = 0; i < 2; i++)
+        if (snaps[i].point >= 0 && snaps[i].point <= k && (best < 0 || snaps[i].point > snaps[best].point)) best = i;
+    if (best >= 0)
+    {
+        skipping = 1;
+        resume_point = snaps[best].point;
+    }
+}
+
+void nova_q_point(int32_t j)
+{
+    if (!cache_on) return;
+    if (skipping)
+    {
+        if (j != resume_point) return;
+        for (int i = 0; i < 2; i++)
+            if (snaps[i].point == j)
+            {
+                nova_q_reserve(snaps[i].qubits);
+                for (size_t a = 0; a < ((size_t)1 << snaps[i].qubits); a++) state[a] = snaps[i].amps[a];
+                qubits = snaps[i].qubits;
+            }
+        skipping = 0;
+        gates_since = 0;
+        return;
+    }
+    if (j > run_target || gates_since < 2) return;
+    for (int i = 0; i < 2; i++)
+        if (snaps[i].point == j) return;
+    const char* limit = getenv("NOVA_Q_CACHE_BYTES");
+    size_t budget = limit ? strtoull(limit, NULL, 10) : ((size_t)1 << 30), n = (size_t)1 << qubits;
+    if (n * sizeof(double complex) > budget / 2) return;  // two snapshots must fit
+    int slot = snaps[0].point < 0 ? 0 : snaps[1].point < 0 ? 1 : (snaps[0].point < snaps[1].point ? 0 : 1);
+    double complex* amps = (double complex*)realloc(snaps[slot].amps, n * sizeof(double complex));
+    if (!amps) return;  // no room: recompute instead
+    for (size_t a = 0; a < n; a++) amps[a] = state[a];
+    snaps[slot] = (Snapshot){j, qubits, amps};
+    gates_since = 0;
 }
 
 // probs[k] for the 2^n basis states of the qubits q[0..n), the first the most significant bit of k

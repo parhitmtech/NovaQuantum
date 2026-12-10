@@ -51,6 +51,11 @@ double nova_q_expect(int32_t q)
 // qpu.gradient's runs give their qubits back on the CPU (nova_quantum.c); here they keep them
 int32_t nova_q_mark(void) { return nova_gpu::qubits(); }
 void nova_q_rewind(int32_t) {}
+// and run whole: the prefix cache is the CPU runtime's
+void nova_q_cache_begin(void) {}
+void nova_q_cache_end(void) {}
+void nova_q_run(int32_t) {}
+void nova_q_point(int32_t) {}
 
 void nova_q_probs(int32_t n, int32_t q0, int32_t q1, int32_t q2, int32_t q3, int32_t q4, int32_t q5, int32_t q6,
                   int32_t q7, int32_t q8, int32_t q9, int32_t q10, int32_t q11)

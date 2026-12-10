@@ -474,6 +474,20 @@ struct ExpectLowering : mlir::OpConversionPattern<qnova::ExpectOp>
     }
 };
 
+// qnova.point j (%qs): func.call @nova_q_point(j); the qubits are the same
+struct PointLowering : mlir::OpConversionPattern<qnova::PointOp>
+{
+    using OpConversionPattern::OpConversionPattern;
+    mlir::LogicalResult matchAndRewrite(qnova::PointOp op, OpAdaptor adaptor,
+                                        mlir::ConversionPatternRewriter& rewriter) const override
+    {
+        mlir::Value j = rewriter.create<mlir::arith::ConstantOp>(op.getLoc(), rewriter.getI32IntegerAttr(int32_t(op.getIndex())));
+        call_runtime(rewriter, op, "nova_q_point", {}, j);
+        rewriter.replaceOp(op, adaptor.getIn());
+        return mlir::success();
+    }
+};
+
 // qnova.probs %a, %b is func.call @nova_q_probs(2, a, b, 0, ...): how many, then twelve indices
 struct ProbsLowering : mlir::OpConversionPattern<qnova::ProbsOp>
 {
@@ -690,7 +704,7 @@ struct ConvertNovaToRuntime : mlir::PassWrapper<ConvertNovaToRuntime, mlir::Oper
         patterns.add<ScalarLowering<nova::ScaleOp>>(converter, context, "nova_scale");
         patterns.add<ScalarLowering<nova::AddScalarOp>>(converter, context, "nova_add_scalar");
         // qnova: each gate a call to the simulator, by name
-        patterns.add<AllocLowering, MoveLowering, MeasureLowering, ExpectLowering, ProbsLowering>(converter, context);
+        patterns.add<AllocLowering, MoveLowering, MeasureLowering, ExpectLowering, PointLowering, ProbsLowering>(converter, context);
         patterns.add<AtomLowering>(context);  // the hardware instructions, by site
         patterns.add<GateLowering<qnova::HOp>>(converter, context, "nova_q_h");
         patterns.add<GateLowering<qnova::XOp>>(converter, context, "nova_q_x");

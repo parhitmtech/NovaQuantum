@@ -160,6 +160,25 @@ runtime traces them out after each run: a gradient uses a circuit's qubits once,
 this: the runs are marked `qnova.rewound`). The test checks a function whose x reaches three gates (2x, x/2 + phi
 and -x, through cx and cp) against a central difference: both -1.465764.
 
+**Prefix states, cached** (as a KV cache keeps a shared prompt). Every gate before gate k is the same in every run
+k' >= k, so the runs need not all start from |0>. When nothing before the last shiftable gate measures, prints,
+calls or takes an expectation, `f.shift` gets a `qnova.point j` before each shiftable gate j. It is a barrier with
+every live qubit through it, so no rewrite moves a gate, the shifted one above all, across it. The runs are
+bracketed by `nova_q_cache_begin`/`_end`, and each by `nova_q_run(k)`. In the runtime, a run keeps the state at
+points j <= k (still unshifted there). A later run restores the deepest kept point at or before its own k, skips the
+gates before it (allocations still count qubits) and applies only the rest.
+
+The rule for keeping or recomputing: a point is kept when more than one gate was applied since the last one, since
+restoring copies the state, about one gate's work. It is kept only within `NOVA_Q_CACHE_BYTES` (1 GiB by default),
+two states at a time: the runs come in order of k, so the deepest point is the one the next run wants.
+
+On an 8-qubit, 3-layer ansatz with 24 shiftable gates (`test/Run/gradient-cache.nova`), the gradient's gate
+applications fall from 6,446 to 4,330. At 16 qubits (48 gates, 96 runs, one thread) they fall from 26,208 to 16,996,
+and the time from 9.5 s to 6.1 s. The gradient is identical, and `NOVA_Q_CACHE=0` turns the cache off. The saving
+is at most about half: each run's suffix after its shifted gate is its own and cannot be shared. On a machine a
+state cannot be kept (no-cloning), so this is the simulator's saving only, and the runtime's points do nothing on
+the GPU.
+
 Errors, never a wrong number: x reaching anything but gate angles (the result itself, a comparison, a loop or an if
 whose gates would all shift at once), or a function that does not return one double. Not built: the copies side by
 side on the array (the simulator runs them one after another; on hardware, qpu.expect is an error, as the machine
