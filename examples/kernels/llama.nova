@@ -7,7 +7,8 @@
 # are loaded), and gate and up another.
 #
 #   embed               the token's row of the embedding table (the token read from the device: the last argmax)
-#   norm_matvec         y = W (RMSNorm(x) * nw): the q/k/v projection, gate/up, and the output layer
+#   norm_matvec         y = W (RMSNorm(x) * nw): the q/k/v projection and gate/up, one row a program
+#   norm_matvec_head    the same for the output layer, 8 rows a program
 #   rope                every head rotated by position (q's heads and k's, side by side), rotate_half
 #   kv_store            this position's key and value into NovaLM's paged pool
 #   attend              decode attention over the pool (its lengths floats, as the state; its loop to the cache's
@@ -24,9 +25,10 @@
 # step's launches are the same from token to token, and NovaLM records them once as a CUDA graph and replays it.
 #
 # Sizes are arguments; blocks are masked, so the same kernels serve NovaLM's tiny model (hidden 32, head dimension 8)
-# and SmolLM2-135M (hidden 576, head dimension 64). A projection's program takes 4 rows and its columns 1024 at a time:
-# a 576-wide projection is one step, not a chain of loads waited on one after another (an A100 measured that chain,
-# not the launches, as the cost), and a 576-row projection is 144 programs in flight.
+# and SmolLM2-135M (hidden 576, head dimension 64). The projections' block shapes are a sweep's on an A100
+# (compiler/kernels/nova/run_sweep.py: 24 shapes at 1-8 warps on SmolLM2's projections against cuBLAS): one row a
+# program and its columns 1024 at a time for a layer's projections, 8 rows for the 49,152-row output layer, 8 warps;
+# at those shapes each matches or beats cuBLAS's matrix-vector product.
 
 @kernel
 def embed(Tensor table, Tensor token, Tensor out, int hidden):
@@ -42,8 +44,25 @@ def norm_matvec(Tensor x, Tensor nw, Tensor w, Tensor y, int rows, int cols, flo
         Block<float> part = tile.load(x, c + c0, c + c0 < cols)
         squares = squares + tile.sum(tile.row(part * part), 1)
     Block<float> inv = 1.0 / tile.sqrt(squares / float(cols) + eps)
-    Block<int> r = tile.program_id(0) * 4 + tile.arange(0, 4)
-    Block<float> acc = tile.zeros(4)
+    Block<int> r = tile.program_id(0) * 1 + tile.arange(0, 1)
+    Block<float> acc = tile.zeros(1)
+    for (int d = 0; d < cols; d += 1024):
+        Block<int> cc = d + c0
+        Block<float> xb = tile.load(x, cc, cc < cols) * inv * tile.load(nw, cc, cc < cols)
+        Block<float> wb = tile.load(w, tile.column(r) * cols + tile.row(cc), tile.column(r) < rows and tile.row(cc) < cols)
+        acc = acc + tile.sum(wb * tile.row(xb), 1)
+    tile.store(y, r, acc, r < rows)
+
+@kernel
+def norm_matvec_head(Tensor x, Tensor nw, Tensor w, Tensor y, int rows, int cols, float eps):
+    Block<int> c0 = tile.arange(0, 1024)
+    Block<float> squares = tile.zeros(1)
+    for (int c = 0; c < cols; c += 1024):
+        Block<float> part = tile.load(x, c + c0, c + c0 < cols)
+        squares = squares + tile.sum(tile.row(part * part), 1)
+    Block<float> inv = 1.0 / tile.sqrt(squares / float(cols) + eps)
+    Block<int> r = tile.program_id(0) * 8 + tile.arange(0, 8)
+    Block<float> acc = tile.zeros(8)
     for (int d = 0; d < cols; d += 1024):
         Block<int> cc = d + c0
         Block<float> xb = tile.load(x, cc, cc < cols) * inv * tile.load(nw, cc, cc < cols)
@@ -53,9 +72,9 @@ def norm_matvec(Tensor x, Tensor nw, Tensor w, Tensor y, int rows, int cols, flo
 
 @kernel
 def matvec_add(Tensor w, Tensor x, Tensor y, int rows, int cols):
-    Block<int> r = tile.program_id(0) * 4 + tile.arange(0, 4)
+    Block<int> r = tile.program_id(0) + tile.arange(0, 1)
     Block<int> c0 = tile.arange(0, 1024)
-    Block<float> acc = tile.zeros(4)
+    Block<float> acc = tile.zeros(1)
     for (int c = 0; c < cols; c += 1024):
         Block<int> cc = c + c0
         Block<float> wb = tile.load(w, tile.column(r) * cols + tile.row(cc), tile.column(r) < rows and tile.row(cc) < cols)
@@ -64,9 +83,9 @@ def matvec_add(Tensor w, Tensor x, Tensor y, int rows, int cols):
 
 @kernel
 def swiglu_matvec_add(Tensor w, Tensor gu, Tensor y, int rows, int cols):
-    Block<int> r = tile.program_id(0) * 4 + tile.arange(0, 4)
+    Block<int> r = tile.program_id(0) + tile.arange(0, 1)
     Block<int> c0 = tile.arange(0, 1024)
-    Block<float> acc = tile.zeros(4)
+    Block<float> acc = tile.zeros(1)
     for (int c = 0; c < cols; c += 1024):
         Block<int> cc = c + c0
         Block<float> g = tile.load(gu, cc, cc < cols)
