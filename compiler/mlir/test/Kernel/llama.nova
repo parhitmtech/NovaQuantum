@@ -15,8 +15,10 @@
 # RUN: %compile_ttir %t/rope.ttir --out %t | FileCheck %s --check-prefix=TRITON-ROPE
 # RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=kv_store -o %t/kv_store.ttir
 # RUN: %compile_ttir %t/kv_store.ttir --out %t | FileCheck %s --check-prefix=TRITON-KV-STORE
-# RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=attend -o %t/attend.ttir
-# RUN: %compile_ttir %t/attend.ttir --out %t | FileCheck %s --check-prefix=TRITON-ATTEND
+# RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=attend_split -o %t/attend_split.ttir
+# RUN: %compile_ttir %t/attend_split.ttir --out %t | FileCheck %s --check-prefix=TRITON-ATTEND
+# RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=attend_combine -o %t/attend_combine.ttir
+# RUN: %compile_ttir %t/attend_combine.ttir --out %t | FileCheck %s --check-prefix=TRITON-COMBINE
 # RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=argmax_blocks -o %t/argmax_blocks.ttir
 # RUN: %compile_ttir %t/argmax_blocks.ttir --out %t | FileCheck %s --check-prefix=TRITON-ARGMAX-BLOCKS
 # RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=argmax_final -o %t/argmax_final.ttir
@@ -26,13 +28,15 @@
 # RUN: ls %t | FileCheck %s --check-prefix=CUBINS
 #
 # NovaLM's decode step as Nova kernels (examples/kernels/llama.nova; docs/KERNELS.md, L7), fused as NovaLM's GPU path
-# launches them (8 a layer: RMSNorm with q/k/v, RoPE, the paged KV write, attention, the output projection into the
+# launches them (9 a layer: RMSNorm with q/k/v, RoPE, the paged KV write, attention in parts and their sum, the output projection into the
 # residual, RMSNorm once, gate/up, SwiGLU into the down projection), and the argmax on the device, run on the
 # CPU through their Triton IR (compiler/kernels/nova/llama_check.py), each position's logits against NovaLM's own
 # forward pass on its tiny model (head dimension 8, so the 64-wide blocks are masked).
 
 # CHECK: NovaLM's tiny model (2 layers, hidden 32, 4 heads on 2 KV heads of 8): 8 tokens
-# CHECK: the same next token at 8 of 8 positions (the argmax kernel's too); 22 launches a token
+# CHECK: the same next token at 8 of 8 positions (the argmax kernel's too); 24 launches a token
+# CHECK: split attention, 300 of 300 positions in 10 parts
+# CHECK: split attention, 45 of 300 positions in 10 parts
 # CHECK: ok
 # Every kernel through Triton's compiler to a cubin with its launch facts, as NovaLM's GPU forward pass loads them
 # TRITON-EMBED: sm_80: embed;
@@ -42,7 +46,8 @@
 # TRITON-SWIGLU-MATVEC-ADD: sm_80: swiglu_matvec_add;
 # TRITON-ROPE: sm_80: rope;
 # TRITON-KV-STORE: sm_80: kv_store;
-# TRITON-ATTEND: sm_80: attend;
+# TRITON-ATTEND: sm_80: attend_split;
+# TRITON-COMBINE: sm_80: attend_combine;
 # TRITON-ARGMAX-BLOCKS: sm_80: argmax_blocks;
 # TRITON-ARGMAX-FINAL: sm_80: argmax_final;
 # TRITON-ADVANCE: sm_80: advance;
@@ -51,6 +56,8 @@
 # CUBINS: argmax_blocks.cubin
 # CUBINS: argmax_blocks.json
 # CUBINS: argmax_final.cubin
-# CUBINS: attend.cubin
-# CUBINS: attend.json
+# CUBINS: attend_combine.cubin
+# CUBINS: attend_combine.json
+# CUBINS: attend_split.cubin
+# CUBINS: attend_split.json
 # CUBINS: swiglu_matvec_add.cubin
