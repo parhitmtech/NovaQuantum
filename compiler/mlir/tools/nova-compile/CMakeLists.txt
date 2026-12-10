@@ -19,6 +19,10 @@ target_link_libraries(nova-compile PRIVATE
     # --run: the runtime inside this program, every function of it, exported so the JIT finds them in the process
     -Wl,--whole-archive nova_runtime -Wl,--no-whole-archive
 )
+if(NOVA_NATIVE_LIB)  # NovaDB behind the runtime's vdb_* functions, for --run; and the path for clang's link
+  target_link_libraries(nova-compile PRIVATE ${NOVA_NATIVE_LIB} dl pthread)
+  target_compile_definitions(nova-compile PRIVATE NOVA_NATIVE="${NOVA_NATIVE_LIB}")
+endif()
 # The runtime's functions exported from the executable, so the JIT finds them in the process: -rdynamic on Linux.
 # On Windows (MinGW) the executable exports them as a DLL would, through a .def file listing the runtime's symbols
 # (read from the library at build time): exporting everything instead (--export-all-symbols) would also export

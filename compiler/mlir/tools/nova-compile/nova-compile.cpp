@@ -398,6 +398,9 @@ int main(int argc, char** argv)
     }
     else
         args.push_back(NOVA_RUNTIME);
+#ifdef NOVA_NATIVE
+    for (const char* a : {NOVA_NATIVE, "-lpthread", "-ldl"}) args.push_back(a);  // NovaDB, behind the vdb_* calls
+#endif
     for (const char* a : {"-lm", "-o"}) args.push_back(a);
     args.push_back(output);
     llvm::SmallVector<llvm::StringRef> argRefs(args.begin(), args.end());

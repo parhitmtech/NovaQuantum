@@ -19,6 +19,13 @@ struct RuntimeErrorResource : mlir::SideEffects::Resource::Base<RuntimeErrorReso
 {
     llvm::StringRef getName() final { return "nova.runtime_error"; }
 };
+
+// NovaDB's indexes, as a side-effect resource: every nova.vdb op reads or writes it, so the calls keep their order and
+// none is removed or merged with another
+struct VectorDbResource : mlir::SideEffects::Resource::Base<VectorDbResource>
+{
+    llvm::StringRef getName() final { return "nova.vector_db"; }
+};
 }  // namespace nova
 
 #define GET_OP_CLASSES

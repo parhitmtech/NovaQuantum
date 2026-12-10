@@ -257,6 +257,38 @@ struct CallLowering : mlir::OpConversionPattern<Op>
     }
 };
 
+// nova.vdb "fn" [texts] (args) is func.call @nova_vdb_fn(line, texts..., args...): each text a constant C string of
+// its own, a tensor a pointer to the runtime's NovaTensor (runtime/nova_vdb.c, NovaDB's C interface behind it)
+struct VdbLowering : mlir::OpConversionPattern<nova::VdbOp>
+{
+    using OpConversionPattern::OpConversionPattern;
+
+    mlir::LogicalResult matchAndRewrite(nova::VdbOp op, OpAdaptor adaptor,
+                                        mlir::ConversionPatternRewriter& rewriter) const override
+    {
+        auto module = op->getParentOfType<mlir::ModuleOp>();
+        llvm::SmallVector<mlir::Value> args{i32(rewriter, op.getLoc(), line_of(op.getLoc()))};
+        for (mlir::Attribute a : op.getTexts())
+        {
+            std::string name;
+            for (int k = 0; name.empty() || module.lookupSymbol(name); k++) name = "nova_vdb_text_" + std::to_string(k);
+            std::string text = llvm::cast<mlir::StringAttr>(a).str();
+            text.push_back(' ');
+            args.push_back(
+                mlir::LLVM::createGlobalString(op.getLoc(), rewriter, name, text, mlir::LLVM::Linkage::Internal));
+        }
+        args.append(adaptor.getArgs().begin(), adaptor.getArgs().end());
+        llvm::SmallVector<mlir::Type> results;
+        if (mlir::failed(getTypeConverter()->convertTypes(op->getResultTypes(), results)))
+        {
+            return rewriter.notifyMatchFailure(op, "a result type with no runtime type");
+        }
+        std::string name = "nova_vdb_" + op.getFn().str();
+        rewriter.replaceOp(op, call_runtime(rewriter, op, name, results, args).getResults());
+        return mlir::success();
+    }
+};
+
 // nova.requires_grad has done its work by now (--nova-autodiff read it): it goes
 struct RequiresGradLowering : mlir::OpConversionPattern<nova::RequiresGradOp>
 {
@@ -603,6 +635,7 @@ struct ConvertNovaToRuntime : mlir::PassWrapper<ConvertNovaToRuntime, mlir::Oper
         patterns.add<PrintLowering, NewlineLowering, GetLowering, SetLowering, PoisonLowering, CheckDivisorLowering,
                      SelectLowering, PrintTextLowering>(converter, context);
         patterns.add<RequiresGradLowering>(converter, context);
+        patterns.add<VdbLowering>(converter, context);
         patterns.add<CallLowering<nova::AccumulateGradOp>>(converter, context, "nova_accumulate_grad", true);
         patterns.add<CallLowering<nova::GradOp>>(converter, context, "nova_grad", true);
         patterns.add<CallLowering<nova::OnesLikeOp>>(converter, context, "nova_ones_like", true);

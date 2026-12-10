@@ -478,6 +478,38 @@ InstructionNode* exec_tensor_call(InstructionNode* pc)
                 case TEN_VDB_FREE:
                     vdb_free((int)getScalar(0), pc->line_no);
                     break;
+                case TEN_VDB_AUTO:
+                    res = vdb_auto((int)getScalar(0), strMem[mem[a[1]]], getScalar(2), getScalar(3), pc->line_no);
+                    break;
+                case TEN_VDB_BUDGET:
+                    vdb_budget((int)getScalar(0), getScalar(1), pc->line_no);
+                    break;
+                case TEN_VDB_BYTES:
+                {
+                    res = (int)dmem.size();
+                    dmem.push_back(vdb_bytes((int)getScalar(0), pc->line_no));
+                    next_double_available++;
+                    break;
+                }
+                case TEN_VDB_DELETE:
+                    vdb_delete((int)getScalar(0), (int)getScalar(1), pc->line_no);
+                    break;
+                case TEN_VDB_LIVE:
+                    res = vdb_live((int)getScalar(0), pc->line_no);
+                    break;
+                case TEN_VDB_SET_TAG:
+                    vdb_set_tag((int)getScalar(0), (int)getScalar(1), (int)getScalar(2), pc->line_no);
+                    break;
+                case TEN_VDB_SEARCH_TAGGED:
+                {
+                    int k = (int)getScalar(2);
+                    res = vdb_search_tagged((int)getScalar(0), mem[a[1]], k, (int)getScalar(3),
+                                            tc.num_args > 4 ? (int)getScalar(4) : std::max(k, 64), pc->line_no);
+                    break;
+                }
+                case TEN_VDB_QUANTIZE:
+                    vdb_quantize((int)getScalar(0), pc->line_no);
+                    break;
                 // NovaLM (lm.cc): a string result is its index in strMem
                 case TEN_LM_OPEN:
                     res = lm_open(strMem[mem[a[0]]], pc->line_no);
@@ -585,7 +617,7 @@ InstructionNode* exec_tensor_call(InstructionNode* pc)
                 // a tensor handle, int result directly in mem[] as before.
                 switch (tc.op)
                 {
-                    case TEN_SUM: case TEN_MEAN: case TEN_MAX: case TEN_GET:
+                    case TEN_SUM: case TEN_MEAN: case TEN_MAX: case TEN_GET: case TEN_VDB_BYTES:
                     {
                         dmem[tc.result_slot] = dmem[res];
                         break;

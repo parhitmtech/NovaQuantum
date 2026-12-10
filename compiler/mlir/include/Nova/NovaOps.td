@@ -121,6 +121,20 @@ def Nova_SliceRowsOp : Nova_Op<"slice_rows", [AllTypesMatch<["tensor", "result"]
     let assemblyFormat = "$tensor `,` $start `,` $end attr-dict `:` qualified(type($result))";
 }
 
+// A call of NovaDB, the vector database (Nova's vdb_* built-ins, NovaDB V3 to V5), lowered to the runtime's
+// nova_vdb_<fn>(line, texts..., args...):
+//   %db = nova.vdb "hnsw" ["l2"] (%dim) : (i32) -> i32
+//   %hits = nova.vdb "search" [] (%db, %q, %k, %ef) : (i32, !nova.tensor<f64>, i32, i32) -> !nova.tensor<f64>
+// texts are the call's string arguments, which compiled code takes as literals (an index's metric, a file's path).
+// Its effects, by hand (NovaOps.cpp): it reads and writes NovaDB's indexes (a resource of their own), may stop the
+// program, reads its tensor operands and allocates its tensor results (a search's k x 2 ids and distances).
+def Nova_VdbOp : Nova_Op<"vdb", [DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+    let summary = "a NovaDB call";
+    let arguments = (ins StrAttr:$fn, StrArrayAttr:$texts, Variadic<AnyType>:$args);
+    let results = (outs Variadic<AnyType>:$results);
+    let assemblyFormat = "$fn $texts `(` $args `)` attr-dict `:` functional-type($args, $results)";
+}
+
 // %l = nova.mse_loss %pred, %target : !nova.tensor<f64>   (Nova's mse_loss: the mean squared difference, a 1 x 1
 // tensor; a runtime error if the two have different numbers of elements)
 def Nova_MseLossOp : Nova_Op<"mse_loss", [AllTypesMatch<["pred", "target", "result"]>, CanFail]> {

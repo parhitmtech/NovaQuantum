@@ -11,5 +11,13 @@ int vdb_search(int db, int tensor, int k, int ef, int line);         // a k x 2 
 void vdb_save(int db, const std::string& path, int line);
 int vdb_len(int db, int line);
 void vdb_free(int db, int line);
+int vdb_auto(int dim, const std::string& metric, double vectors, double queries, int line);  // NovaDB V4
+void vdb_budget(int db, double bytes, int line);
+double vdb_bytes(int db, int line);
+void vdb_delete(int db, int id, int line);                                                   // NovaDB V5
+int vdb_live(int db, int line);
+void vdb_set_tag(int db, int id, int tag, int line);
+int vdb_search_tagged(int db, int tensor, int k, int tag, int ef, int line);
+void vdb_quantize(int db, int line);
 
 #endif

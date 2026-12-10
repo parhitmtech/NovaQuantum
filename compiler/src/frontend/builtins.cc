@@ -70,6 +70,14 @@ extern const map<string, TensorOp> TENSOR_OP_MAP = {
     {"vdb_save", TEN_VDB_SAVE},
     {"vdb_len", TEN_VDB_LEN},
     {"vdb_free", TEN_VDB_FREE},
+    {"vdb_auto", TEN_VDB_AUTO},
+    {"vdb_budget", TEN_VDB_BUDGET},
+    {"vdb_bytes", TEN_VDB_BYTES},
+    {"vdb_delete", TEN_VDB_DELETE},
+    {"vdb_live", TEN_VDB_LIVE},
+    {"vdb_set_tag", TEN_VDB_SET_TAG},
+    {"vdb_search_tagged", TEN_VDB_SEARCH_TAGGED},
+    {"vdb_quantize", TEN_VDB_QUANTIZE},
     // NovaLM: a model is an int handle (src/runtime/lm.cc)
     {"lm_open", TEN_LM_OPEN},
     {"lm_generate", TEN_LM_GENERATE},
@@ -92,7 +100,8 @@ extern const set<TensorOp> TENSOR_VOID_OPS = {
     TEN_PROGRESS_UPDATE, TEN_PROGRESS_DONE,
     TEN_REQUIRES_GRAD, TEN_BACKWARD, TEN_ZERO_GRAD,
     TEN_GRAD_STEP,  // updates the tensor in place; used as a statement
-    TEN_VDB_SAVE, TEN_VDB_FREE, TEN_LM_FREE, TEN_LM_TINY
+    TEN_VDB_SAVE, TEN_VDB_FREE, TEN_LM_FREE, TEN_LM_TINY,
+    TEN_VDB_BUDGET, TEN_VDB_DELETE, TEN_VDB_SET_TAG, TEN_VDB_QUANTIZE
 };
 
 // ops that return a plain int (a size, a random int, a progress-bar id), not a tensor handle.
@@ -102,7 +111,8 @@ extern const set<TensorOp> TENSOR_INT_OPS = {
     TEN_ROWS, TEN_COLS, TEN_RAND_INT, TEN_PROGRESS_BAR, TEN_LIVE_COUNT,
     TEN_RANK, TEN_DIM,
     TEN_VDB_FLAT, TEN_VDB_HNSW, TEN_VDB_OPEN, TEN_VDB_LOAD, TEN_VDB_ADD, TEN_VDB_LEN,  // a NovaDB handle, an id, a count
-    TEN_LM_OPEN, TEN_LM_TOKENS, TEN_LM_BUDGET  // a NovaLM handle, counts
+    TEN_LM_OPEN, TEN_LM_TOKENS, TEN_LM_BUDGET,  // a NovaLM handle, counts
+    TEN_VDB_AUTO, TEN_VDB_LIVE
 };
 
 // ops that return a string (its index in strMem)
@@ -115,7 +125,7 @@ extern const set<TensorOp> TENSOR_STRING_OPS = {
 // return a tensor handle (1x1), in both grad and non-grad mode, so their type doesn't depend on
 // a runtime flag.
 extern const set<TensorOp> TENSOR_DOUBLE_OPS = {
-    TEN_SUM, TEN_MEAN, TEN_MAX, TEN_GET, CON_GET_D, CON_POP_D, CON_MIN_D, CON_MAX_D, CON_SUM_D, OBJ_GET_D
+    TEN_SUM, TEN_MEAN, TEN_MAX, TEN_GET, TEN_VDB_BYTES, CON_GET_D, CON_POP_D, CON_MIN_D, CON_MAX_D, CON_SUM_D, OBJ_GET_D
 };
 
 // What each argument of a tensor built-in must be: 'T' a Tensor, 'n' a number (int, float, double
@@ -147,6 +157,11 @@ const char* tensor_op_signature(TensorOp op)
         case TEN_VDB_SAVE:                                        return "ns";
         case TEN_VDB_LEN: case TEN_VDB_FREE:                      return "n";
         case TEN_LM_OPEN:                                         return "s";
+        case TEN_VDB_AUTO:                                        return "nsnn";
+        case TEN_VDB_BUDGET: case TEN_VDB_DELETE:                 return "nn";
+        case TEN_VDB_BYTES: case TEN_VDB_LIVE: case TEN_VDB_QUANTIZE: return "n";
+        case TEN_VDB_SET_TAG:                                     return "nnn";
+        case TEN_VDB_SEARCH_TAGGED:                               return "nTnn*";  // k, tag, then ef if given
         case TEN_LM_GENERATE:                                     return "nsn";
         case TEN_LM_EMBED: case TEN_LM_TOKENS:                    return "ns";
         case TEN_LM_BUDGET:                                       return "nn";

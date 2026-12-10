@@ -170,6 +170,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: true  # NovaDB and NovaLM: the vdb_* built-ins in compiled code (test/Run/vdb.nova)
       # LLVM/MLIR 20 from apt.llvm.org, the same packages as the local WSL build; clang links the binaries the
       # test/Run tests compile and run
       - name: Install LLVM and MLIR 20
