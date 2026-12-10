@@ -27,7 +27,13 @@ for k in embed norm_matvec matvec_add swiglu_matvec_add rope kv_store attend arg
 done
 "$NOVALM" gpu-check "$MODEL" llama-cubins
 if [ -n "$PROFILE" ]; then
-    command -v nsys >/dev/null || module load cuda 2>/dev/null || true
+    # Nsight Systems comes with NVIDIA's HPC SDK (SOL's nvhpc modules); inside it, under profilers/
+    command -v nsys >/dev/null || module load "${NVHPC_MODULE:-nvhpc/24.7-cuda12}" 2>/dev/null || true
+    if ! command -v nsys >/dev/null && [ -n "$NVHPC_ROOT" ]; then
+        found=$(find "$NVHPC_ROOT" -path '*Nsight_Systems*' -name nsys -type f 2>/dev/null | head -1)
+        [ -n "$found" ] && PATH="$(dirname "$found"):$PATH"
+    fi
+    command -v nsys >/dev/null || { echo "no nsys: set NVHPC_MODULE to an nvhpc module (module avail nvhpc)"; exit 0; }
     # Each kernel's share of the GPU's time over a short generation: where a token's time goes
     nsys profile --stats=false -o nova-llama-profile --force-overwrite true "$NOVALM" gpu-check "$MODEL" llama-cubins --tokens 16 >/dev/null
     nsys stats --report cuda_gpu_kern_sum --format table nova-llama-profile.nsys-rep
