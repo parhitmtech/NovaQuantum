@@ -1,5 +1,6 @@
 # REQUIRES: triton, novalm
 # RUN: %llama_check --novalm %novalm --nova-compile nova-compile | FileCheck %s
+# RUN: %llama_check --novalm %novalm --nova-compile nova-compile --bf16 | FileCheck %s --check-prefix=BF16
 # RUN: rm -rf %t && mkdir -p %t
 # RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=embed -o %t/embed.ttir
 # RUN: %compile_ttir %t/embed.ttir --out %t | FileCheck %s --check-prefix=TRITON-EMBED
@@ -7,6 +8,8 @@
 # RUN: %compile_ttir %t/norm_matvec.ttir --out %t | FileCheck %s --check-prefix=TRITON-NORM-MATVEC
 # RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=matvec_head -o %t/matvec_head.ttir
 # RUN: %compile_ttir %t/matvec_head.ttir --out %t | FileCheck %s --check-prefix=TRITON-MATVEC-HEAD
+# RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=matvec_bf16 -o %t/matvec_bf16.ttir
+# RUN: %compile_ttir %t/matvec_bf16.ttir --out %t | FileCheck %s --check-prefix=TRITON-MATVEC-BF16
 # RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=matvec_add -o %t/matvec_add.ttir
 # RUN: %compile_ttir %t/matvec_add.ttir --out %t | FileCheck %s --check-prefix=TRITON-MATVEC-ADD
 # RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=swiglu_matvec_add -o %t/swiglu_matvec_add.ttir
@@ -31,15 +34,22 @@
 # CPU through their Triton IR (compiler/kernels/nova/llama_check.py), each position's logits against NovaLM's own
 # forward pass on its tiny model (head dimension 8, so the 64-wide blocks are masked).
 
-# CHECK: NovaLM's tiny model (2 layers, hidden 32, 4 heads on 2 KV heads of 8): 8 tokens
+# CHECK: NovaLM's tiny model (2 layers, hidden 32, 4 heads on 2 KV heads of 8), f32 matrices: 8 tokens
 # CHECK: the same next token at 8 of 8 positions (the argmax kernel's too); 22 launches a token
 # CHECK: split attention, 300 of 300 positions in 10 parts
 # CHECK: split attention, 45 of 300 positions in 10 parts
 # CHECK: ok
+
+# The same with the matrices in bf16 (the *_bf16 kernels, tile.load_bf16) on the tiny model stored in bf16: the same
+# weights as NovaLM's, so the same logits
+# BF16: NovaLM's tiny model (2 layers, hidden 32, 4 heads on 2 KV heads of 8), bf16 matrices: 8 tokens
+# BF16: the same next token at 8 of 8 positions (the argmax kernel's too); 22 launches a token
+# BF16: ok
 # Every kernel through Triton's compiler to a cubin with its launch facts, as NovaLM's GPU forward pass loads them
 # TRITON-EMBED: sm_80: embed;
 # TRITON-NORM-MATVEC: sm_80: norm_matvec;
 # TRITON-MATVEC-HEAD: sm_80: matvec_head;
+# TRITON-MATVEC-BF16: sm_80: matvec_bf16;
 # TRITON-MATVEC-ADD: sm_80: matvec_add;
 # TRITON-SWIGLU-MATVEC-ADD: sm_80: swiglu_matvec_add;
 # TRITON-ROPE-STORE: sm_80: rope_store;
