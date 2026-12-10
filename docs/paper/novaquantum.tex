@@ -569,6 +569,14 @@ The output layer is the exception: in FP32 it reads 113\,MB at 1.48\,TB/s, near 
 large gain needs fewer and larger kernels, not fewer bytes. And a change of element type needs its own search of
 block shapes.
 
+As a reference, Hugging Face \texttt{transformers} (version 4.57, with PyTorch 2.6) on the same A100, run the usual
+way in eager PyTorch, decodes 38.5 tokens per second in FP32 and 41.4 in bf16; Nova's kernels are $19\times$ faster in
+FP32. Its FP32 output is the same text, word for word, an independent check of the GPU path. Its bf16 text differs
+because it also computes in bf16, whereas our bf16 path reads bf16 weights into FP32 arithmetic and keeps the CPU's
+tokens. Eager PyTorch launches hundreds of small operations from Python each step, so this comparison mostly measures
+that overhead; the fairer reference, \texttt{transformers} compiled with \texttt{torch.compile} and CUDA graphs, is
+being measured.
+
 \subsection{NovaLM and NovaDB}
 
 NovaLM's logits match \texttt{transformers} to $2.2 \times 10^{-5}$ on SmolLM2-135M. Its paged KV cache gives the
