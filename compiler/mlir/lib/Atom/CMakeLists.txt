@@ -1,6 +1,8 @@
-# The atom dialect (timed hardware instructions) and the passes to and on it: --qnova-to-atom, --atom-timing
+# The atom dialect (timed hardware instructions) and the passes to and on it: --qnova-to-atom, --atom-timing,
+# --atom-fidelity
 add_mlir_dialect_library(MLIRAtom
     AtomDialect.cpp
+    Fidelity.cpp
     QNovaToAtom.cpp
 
     ADDITIONAL_HEADER_DIRS

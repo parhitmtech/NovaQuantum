@@ -209,6 +209,9 @@ How it differs from the layer above:
 - **Zones are registers.** On a machine with a storage zone and an entangling zone, atoms live in storage and come to
   the entangling zone's slots for their cz; the atom used again sooner stays, and when the slots are full the one
   used furthest in the future leaves (Belady's rule, QUANTUM_MACHINE.md, QM3).
+- **Fidelity is budgeted like bytes.** `@fidelity(0.95)` on a function (or `--fidelity-budget`) is the least
+  fidelity its circuit may be estimated at on the machine, from the machine's error rates and the program's run
+  time; under it is an error naming where the fidelity goes (QUANTUM_MACHINE.md, QM4).
 
 The timing model's parameters are options of the pass. The defaults are illustrative orders of magnitude, not one
 machine's numbers:

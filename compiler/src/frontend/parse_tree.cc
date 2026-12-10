@@ -1,5 +1,7 @@
 // The parse tree's navigation and its printed form (--dump-tree). The parser that builds it is parse.cc.
 #include <algorithm>
+#include <cstdlib>
+#include <string>
 #include "parse_tree.h"
 
 using namespace std;
@@ -9,6 +11,7 @@ using namespace std;
 static const struct { const char* name; bool spelled; bool ownLine; } kinds[] = {
     {"File", false, true},          {"FunctionDecl", true, true},  {"ParamList", false, false},
     {"Param", true, false},        {"ReturnTypes", false, false}, {"Memory", true, false},
+    {"Fidelity", true, false},
     {"StructDecl", true, true},
     {"ClassDecl", true, true},      {"TypeParams", false, false},  {"TypeParam", true, false},
     {"Extends", false, false},      {"FieldDecl", true, true},     {"Ignite", false, true},
@@ -79,6 +82,15 @@ void ParseTree::print(ostream& out) const
 {
     print_node(*this, root(), 0, out);
     out << '\n';
+}
+
+optional<double> fidelity_value(const vector<LexToken>& tokens, uint32_t number)
+{
+    string text(sourceManager.text_at(tokens[number].loc), tokens[number].length);
+    char* end = nullptr;
+    double p = strtod(text.c_str(), &end);
+    if (end != text.c_str() + text.size() || !(p > 0 && p <= 1)) return nullopt;
+    return p;
 }
 
 optional<int64_t> memory_bytes(const vector<LexToken>& tokens, uint32_t amount)

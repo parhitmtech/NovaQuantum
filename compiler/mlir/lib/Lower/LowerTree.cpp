@@ -296,6 +296,8 @@ void Lowerer::function(uint32_t d, uint32_t body, const std::vector<uint32_t>& p
     {
         if (tree.kind(k) == NodeKind::Memory)
             f->setAttr("nova.memory", builder.getI64IntegerAttr(*memory_bytes(*tree.tokens, tree.nodes[k].token)));
+        if (tree.kind(k) == NodeKind::Fidelity)  // @fidelity(0.9): for --atom-fidelity
+            f->setAttr("nova.fidelity", builder.getF64FloatAttr(*fidelity_value(*tree.tokens, tree.nodes[k].token)));
     }
     mlir::Block* entry = f.addEntryBlock();
     builder.setInsertionPointToStart(entry);
