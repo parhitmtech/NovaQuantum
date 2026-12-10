@@ -5,6 +5,8 @@
 // superconducting chip, whose qubits are fixed and talk through chains of SWAP gates, a neutral-atom machine can
 // carry an atom to another site with an optical tweezer, its state intact. So routing is moving:
 //
+// The machine (QNova/Machine.h, --machine=): the grid's width, the interaction and blockade radii.
+//
 //   1. Placement. The qubits go, in the order they are allocated, to the black squares of a checkerboard on a grid
 //      w sites wide (--width, or one with about twice as many sites as qubits, as a real array has spare sites):
 //      each atom then has four diagonal neighbours to interact with and four free sites beside it.
@@ -26,6 +28,7 @@
 #include <map>
 #include <set>
 
+#include "QNova/Machine.h"
 #include "QNova/QNovaOps.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Builders.h"
@@ -55,8 +58,12 @@ struct Schedule : PassWrapper<Schedule, OperationPass<func::FuncOp>>
     Schedule() = default;
     Schedule(const Schedule& other) : PassWrapper(other) {}
 
-    Option<int64_t> width{*this, "width", llvm::cl::desc("Sites per row of the atom grid (0: twice the qubits)"),
+    Option<int64_t> width{*this, "width", llvm::cl::desc("Sites per row of the atom grid (0: the machine's, or twice the "
+                                                         "qubits)"),
                           llvm::cl::init(0)};
+    Option<std::string> machine{*this, "machine",
+                                llvm::cl::desc("A machine description (JSON, docs/QUANTUM_MACHINE.md); none: the default"),
+                                llvm::cl::init("")};
 
     StringRef getArgument() const override { return "qnova-schedule"; }
     StringRef getDescription() const override
@@ -75,9 +82,19 @@ struct Schedule : PassWrapper<Schedule, OperationPass<func::FuncOp>>
         bool controlFlow = false;
         f.walk([&](Operation* op) { controlFlow |= op != f.getOperation() && op->getNumRegions() > 0; });
         if (controlFlow) return;
+        llvm::Expected<Machine> loaded = machineFor(machine);
+        if (!loaded)
+        {
+            f.emitError(llvm::toString(loaded.takeError()));
+            return signalPassFailure();
+        }
+        const Machine& m = *loaded;
+        const int64_t reach = m.interaction_radius, blockade = m.blockade_radius;
         // A w x w grid with about twice as many sites as atoms, as a real array has spare sites to move atoms to
         int64_t n = int64_t(allocs.size());
-        int64_t w = width > 0 ? int64_t(width) : std::max<int64_t>(2, int64_t(std::ceil(std::sqrt(2.0 * n))));
+        int64_t w = width > 0    ? int64_t(width)
+                    : m.width > 0 ? m.width
+                                  : std::max<int64_t>(2, int64_t(std::ceil(std::sqrt(2.0 * n))));
         OpBuilder b(&getContext());
 
         // 1. Placement: on a checkerboard, so each atom has four diagonal neighbours to interact with at once and
@@ -99,8 +116,8 @@ struct Schedule : PassWrapper<Schedule, OperationPass<func::FuncOp>>
         // The free site on the grid next to the atom at 'to' nearest the atom at 'from', if there is one
         auto free_next_to = [&](Site to, Site from) -> std::optional<Site> {
             std::optional<Site> best;
-            for (int64_t dx = -1; dx <= 1; dx++)
-                for (int64_t dy = -1; dy <= 1; dy++)
+            for (int64_t dx = -reach; dx <= reach; dx++)
+                for (int64_t dy = -reach; dy <= reach; dy++)
                 {
                     Site s{to.first + dx, to.second + dy};
                     bool onGrid = s.first >= 0 && s.first < w && s.second >= 0 && s.second < std::max(h, w);
@@ -134,7 +151,7 @@ struct Schedule : PassWrapper<Schedule, OperationPass<func::FuncOp>>
                     distance += euclid(from, to);
                 };
                 Site sa = site.lookup(cz.getA()), sb = site.lookup(cz.getB());
-                if (chebyshev(sa, sb) > 1)
+                if (chebyshev(sa, sb) > reach)
                 {
                     // The second atom moves next to the first; if the first is boxed in, the first next to the
                     // second; if both are, the first moves to the free site nearest the second that has room beside
@@ -208,7 +225,7 @@ struct Schedule : PassWrapper<Schedule, OperationPass<func::FuncOp>>
                 if (*kind != Kind::Rydberg) return true;
                 for (auto& [p, q] : l.pairs)  // no other gate's atoms within the blockade of this one's
                     for (Site s : {p, q})
-                        if (chebyshev(s, pair.first) <= 2 || chebyshev(s, pair.second) <= 2) return false;
+                        if (chebyshev(s, pair.first) <= blockade || chebyshev(s, pair.second) <= blockade) return false;
                 return true;
             };
             int64_t at = earliest;
@@ -227,4 +244,9 @@ struct Schedule : PassWrapper<Schedule, OperationPass<func::FuncOp>>
 };
 }  // namespace
 
-std::unique_ptr<Pass> qnova::createSchedulePass() { return std::make_unique<Schedule>(); }
+std::unique_ptr<Pass> qnova::createSchedulePass(llvm::StringRef machine)
+{
+    auto pass = std::make_unique<Schedule>();
+    pass->machine = machine.str();
+    return pass;
+}

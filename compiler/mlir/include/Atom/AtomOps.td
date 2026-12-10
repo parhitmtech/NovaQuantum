@@ -30,11 +30,12 @@ def Atom_ShiftOp : Atom_TimedOp<"shift"> {
     let assemblyFormat = "$site `theta` $theta `at` $start `for` $duration attr-dict";
 }
 
-// atom.rydberg [x0, y0, x1, y1, ...] : one global Rydberg pulse, a cz on every pair listed (each pair's atoms are
-// neighbours, and the pairs far apart: the scheduler made sure)
+// atom.rydberg [x0, y0, x1, y1, ...] : one global Rydberg pulse, a cz on every pair listed (each pair's atoms within
+// the machine's interaction radius, 1 unless {radius = r} says, and the pairs far apart: the scheduler made sure)
 def Atom_RydbergOp : Atom_TimedOp<"rydberg"> {
-    let summary = "a global Rydberg pulse: cz on each pair of neighbouring atoms";
-    let arguments = (ins DenseI64ArrayAttr:$pairs, I64Attr:$start, I64Attr:$duration);
+    let summary = "a global Rydberg pulse: cz on each pair of atoms within the interaction radius";
+    let arguments = (ins DenseI64ArrayAttr:$pairs, I64Attr:$start, I64Attr:$duration,
+                         DefaultValuedAttr<I64Attr, "1">:$radius);
     let assemblyFormat = "$pairs `at` $start `for` $duration attr-dict";
     let hasVerifier = 1;
 }

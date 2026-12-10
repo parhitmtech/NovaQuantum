@@ -4,6 +4,7 @@ add_mlir_dialect_library(MLIRQNova
     QNovaOps.cpp
     Decompose.cpp
     Schedule.cpp
+    Machine.cpp
     Stats.cpp
     Qubits.cpp
 

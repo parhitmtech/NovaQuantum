@@ -25,15 +25,17 @@ void AtomDialect::initialize()
         >();
 }
 
-// A Rydberg pulse's pairs: four numbers each, two neighbouring sites (within the interaction radius)
+// A Rydberg pulse's pairs: four numbers each, two different sites within the interaction radius (Chebyshev distance)
 LogicalResult RydbergOp::verify()
 {
     ArrayRef<int64_t> p = getPairs();
     if (p.empty() || p.size() % 4 != 0) return emitOpError("needs pairs of sites, four numbers each");
+    if (getRadius() < 1) return emitOpError("needs an interaction radius of at least 1");
     for (size_t k = 0; k < p.size(); k += 4)
     {
-        if (std::max(std::abs(p[k] - p[k + 2]), std::abs(p[k + 1] - p[k + 3])) != 1)
-            return emitOpError("pairs atoms that are not neighbours: (") << p[k] << ", " << p[k + 1] << ") and ("
+        int64_t d = std::max(std::abs(p[k] - p[k + 2]), std::abs(p[k + 1] - p[k + 3]));
+        if (d < 1 || d > getRadius())
+            return emitOpError("pairs atoms that are not within the interaction radius: (") << p[k] << ", " << p[k + 1] << ") and ("
                                                                          << p[k + 2] << ", " << p[k + 3] << ")";
     }
     return success();

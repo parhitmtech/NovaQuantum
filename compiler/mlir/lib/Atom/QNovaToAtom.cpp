@@ -25,6 +25,7 @@
 #include <map>
 
 #include "Atom/AtomOps.h"
+#include "QNova/Machine.h"
 #include "QNova/QNovaOps.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Builders.h"
@@ -50,17 +51,21 @@ struct QNovaToAtom : PassWrapper<QNovaToAtom, OperationPass<func::FuncOp>>
     QNovaToAtom(const QNovaToAtom& other) : PassWrapper(other) {}
 
     Option<int64_t> ramanPiNs{*this, "raman-pi-ns", llvm::cl::desc("A Raman rotation by pi, in ns"),
-                              llvm::cl::init(1000)};
+                              llvm::cl::init(-1)};
     Option<int64_t> shiftPiNs{*this, "shift-pi-ns", llvm::cl::desc("A light-shift rotation by pi, in ns"),
-                              llvm::cl::init(500)};
+                              llvm::cl::init(-1)};
     Option<int64_t> rydbergNs{*this, "rydberg-ns", llvm::cl::desc("A global Rydberg pulse, in ns"),
-                              llvm::cl::init(400)};
+                              llvm::cl::init(-1)};
     Option<int64_t> moveSiteNs{*this, "move-site-ns", llvm::cl::desc("Carrying an atom one site's distance, in ns"),
-                               llvm::cl::init(10000)};
+                               llvm::cl::init(-1)};
     Option<int64_t> moveOverheadNs{*this, "move-overhead-ns",
-                                   llvm::cl::desc("Picking up and dropping an atom, in ns"), llvm::cl::init(15000)};
+                                   llvm::cl::desc("Picking up and dropping an atom, in ns"), llvm::cl::init(-1)};
     Option<int64_t> measureNs{*this, "measure-ns", llvm::cl::desc("Imaging the atoms, in ns"),
-                              llvm::cl::init(1000000)};
+                              llvm::cl::init(-1)};
+    Option<std::string> machine{*this, "machine",
+                                llvm::cl::desc("A machine description (JSON): its timings, unless an option above gives "
+                                               "one"),
+                                llvm::cl::init("")};
     Option<bool> skipUnscheduled{*this, "skip-unscheduled",
                                  llvm::cl::desc("Leave a circuit the scheduler did not place (one with control flow) "
                                                 "at native gates, instead of failing"),
@@ -87,6 +92,17 @@ struct QNovaToAtom : PassWrapper<QNovaToAtom, OperationPass<func::FuncOp>>
         bool any = false;
         f.walk([&](qnova::AllocOp) { any = true; });
         if (!any) return;
+        // The timings: each option given, else the machine's (the default machine's are the defaults these options had)
+        llvm::Expected<qnova::Machine> loaded = qnova::machineFor(machine);
+        if (!loaded)
+        {
+            f.emitError(llvm::toString(loaded.takeError()));
+            return signalPassFailure();
+        }
+        auto pick = [](int64_t option, int64_t fromMachine) { return option >= 0 ? option : fromMachine; };
+        const int64_t ramanPi = pick(ramanPiNs, loaded->raman_pi_ns), shiftPi = pick(shiftPiNs, loaded->shift_pi_ns);
+        const int64_t rydberg = pick(rydbergNs, loaded->rydberg_ns), measure = pick(measureNs, loaded->measure_ns);
+        const int64_t moveSite = pick(moveSiteNs, loaded->move_site_ns), pickup = pick(moveOverheadNs, loaded->pickup_ns);
         if (!f->hasAttr("qnova.depth"))
         {
             if (skipUnscheduled) return;  // its native gates run as they are
@@ -177,7 +193,7 @@ struct QNovaToAtom : PassWrapper<QNovaToAtom, OperationPass<func::FuncOp>>
                 int64_t ns = 0;
                 if (auto r = dyn_cast<qnova::ROp>(op))
                 {
-                    ns = rotation_ns(angle(op, r.getTheta()), ramanPiNs);
+                    ns = rotation_ns(angle(op, r.getTheta()), ramanPi);
                     b.create<atom::RamanOp>(op->getLoc(), sites({site.lookup(r.getIn())}),
                                             b.getF64FloatAttr(angle(op, r.getTheta())),
                                             b.getF64FloatAttr(angle(op, r.getPhi())), b.getI64IntegerAttr(now),
@@ -185,7 +201,7 @@ struct QNovaToAtom : PassWrapper<QNovaToAtom, OperationPass<func::FuncOp>>
                 }
                 else if (auto z = dyn_cast<qnova::RzOp>(op))
                 {
-                    ns = rotation_ns(angle(op, z.getTheta()), shiftPiNs);
+                    ns = rotation_ns(angle(op, z.getTheta()), shiftPi);
                     b.create<atom::ShiftOp>(op->getLoc(), sites({site.lookup(z.getIn())}),
                                             b.getF64FloatAttr(angle(op, z.getTheta())), b.getI64IntegerAttr(now),
                                             b.getI64IntegerAttr(ns));
@@ -195,25 +211,25 @@ struct QNovaToAtom : PassWrapper<QNovaToAtom, OperationPass<func::FuncOp>>
                     kind = Rydberg;
                     Site p = site.lookup(cz.getA()), q = site.lookup(cz.getB());
                     pairs.insert(pairs.end(), {p.first, p.second, q.first, q.second});
-                    ns = rydbergNs;
+                    ns = rydberg;
                 }
                 else if (auto m = dyn_cast<qnova::MoveOp>(op))
                 {
                     kind = Move;
                     Site from = site.lookup(m.getIn()), to = {m.getTo()[0], m.getTo()[1]};
                     double distance = std::hypot(double(to.first - from.first), double(to.second - from.second));
-                    ns = moveOverheadNs + int64_t(std::llround(distance * double(moveSiteNs)));
+                    ns = pickup + int64_t(std::llround(distance * double(moveSite)));
                     b.create<atom::MoveOp>(op->getLoc(), sites({from}), sites({to}), b.getI64IntegerAttr(now),
                                            b.getI64IntegerAttr(ns));
                 }
                 else if (auto m = dyn_cast<qnova::MeasureOp>(op))
                 {
                     kind = Readout;
-                    ns = measureNs;
-                    auto measure = b.create<atom::MeasureOp>(op->getLoc(), b.getI1Type(),
+                    ns = measure;
+                    auto read = b.create<atom::MeasureOp>(op->getLoc(), b.getI1Type(),
                                                              sites({site.lookup(m.getIn())}), b.getI64IntegerAttr(now),
                                                              b.getI64IntegerAttr(ns));
-                    m.getBit().replaceAllUsesWith(measure.getBit());
+                    m.getBit().replaceAllUsesWith(read.getBit());
                 }
                 else
                 {
@@ -226,7 +242,7 @@ struct QNovaToAtom : PassWrapper<QNovaToAtom, OperationPass<func::FuncOp>>
             if (!pairs.empty())  // the layer's cz: one global pulse
             {
                 b.create<atom::RydbergOp>(loc, b.getDenseI64ArrayAttr(pairs), b.getI64IntegerAttr(now),
-                                          b.getI64IntegerAttr(rydbergNs));
+                                          b.getI64IntegerAttr(rydberg), b.getI64IntegerAttr(loaded->interaction_radius));
                 instructions++;
             }
             byKind[kind] += longest;
@@ -242,9 +258,9 @@ struct QNovaToAtom : PassWrapper<QNovaToAtom, OperationPass<func::FuncOp>>
                 v.push_back(s.second);
             }
             b.create<atom::ReadoutOp>(p.getLoc(), b.getDenseI64ArrayAttr(v), b.getI64IntegerAttr(now),
-                                      b.getI64IntegerAttr(measureNs));
-            byKind[Readout] += measureNs;
-            now += measureNs;
+                                      b.getI64IntegerAttr(measure));
+            byKind[Readout] += measure;
+            now += measure;
             instructions++;
         }
         if (failed) return signalPassFailure();
@@ -289,10 +305,11 @@ struct Timing : PassWrapper<Timing, OperationPass<func::FuncOp>>
 };
 }  // namespace
 
-std::unique_ptr<Pass> atom::createQNovaToAtomPass(bool skipUnscheduled)
+std::unique_ptr<Pass> atom::createQNovaToAtomPass(bool skipUnscheduled, llvm::StringRef machine)
 {
     auto pass = std::make_unique<QNovaToAtom>();
     pass->skipUnscheduled = skipUnscheduled;
+    pass->machine = machine.str();
     return pass;
 }
 std::unique_ptr<Pass> atom::createTimingPass() { return std::make_unique<Timing>(); }

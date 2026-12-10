@@ -2,7 +2,7 @@
 
 // A Rydberg pulse drives pairs of neighbouring atoms: a pair two sites apart is not in its interaction radius
 func.func @far() {
-  // expected-error @+1 {{'atom.rydberg' op pairs atoms that are not neighbours: (0, 0) and (2, 0)}}
+  // expected-error @+1 {{'atom.rydberg' op pairs atoms that are not within the interaction radius: (0, 0) and (2, 0)}}
   atom.rydberg [0, 0, 2, 0] at 0 for 400
   return
 }

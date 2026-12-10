@@ -14,7 +14,7 @@ std::unique_ptr<mlir::Pass> createDecomposePass();
 
 // --qnova-schedule: places the atoms on a grid, moves an atom next to its partner before each cz that needs it, and
 // gives each op the hardware layer it runs in ({layer = n}), under the machine's constraints
-std::unique_ptr<mlir::Pass> createSchedulePass();
+std::unique_ptr<mlir::Pass> createSchedulePass(llvm::StringRef machine = "");  // a machine file, or the default
 
 // --qnova-stats: prints each function's qubits, gates by kind, two-qubit gates, moves and depth
 std::unique_ptr<mlir::Pass> createStatsPass();
@@ -36,7 +36,7 @@ int64_t stateBytes(int64_t qubits);
 std::unique_ptr<mlir::Pass> createQubitLimitPass(int64_t limit);
 
 // The --qnova-to-native pipeline: decompose, canonicalize (cancel and merge gates), schedule
-void buildToNativePipeline(mlir::OpPassManager& pm);
+void buildToNativePipeline(mlir::OpPassManager& pm, llvm::StringRef machine = "");
 
 // Registers the passes and the pipeline with nova-opt's command line
 void registerPasses();

@@ -363,4 +363,8 @@ qubits the GPU is 256–529× faster than one CPU core and 21–37× faster than
   resynthesis.
 - **A move-aware router.** Moves dominate the run time (above), so the next optimization is routing that moves atoms
   less: placement from the circuit's interaction graph, parallel moves in one tweezer sweep, and moving atoms back.
-- **Pulse shapes under the instructions,** and a machine description file for the timing model instead of options.
+- **Pulse shapes under the instructions.**
+
+A machine description file now replaces the timing options (`--machine=`, QM1): the grid, zones, interaction and
+blockade radii, AOD limits, timings and error rates. The richer machine model, AOD sweeps, zones as register
+allocation, fidelity budgets and circuit gradients are planned in [QUANTUM_MACHINE.md](QUANTUM_MACHINE.md).

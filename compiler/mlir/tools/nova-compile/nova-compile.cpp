@@ -13,6 +13,7 @@
 //   --memory-report                             print each function's tensors, their sizes and its peak memory, as
 //                                               predicted before running
 //   --memory-budget=8GiB                        an error if the program can need more memory than that for its tensors
+//   --machine=m.json                            the neutral-atom machine to compile for (docs/QUANTUM_MACHINE.md)
 //   --hardware                                  compile a circuit down to the machine's timed instructions (the atom
 //                                               dialect), which the simulator runs by site; with --qnova-stats, it
 //                                               prints their run time too
@@ -75,6 +76,8 @@ static cl::opt<bool> noOptimize("O0", cl::desc("Have clang compile without optim
 static cl::opt<bool> logical("logical", cl::desc("Run a circuit as written, without compiling it for the machine"));
 static cl::opt<bool> stats("qnova-stats", cl::desc("Print each circuit's gates, moves and depth as compiled"));
 static cl::opt<bool> hardware("hardware", cl::desc("Compile a circuit down to the machine's timed instructions"));
+static cl::opt<std::string> machine("machine", cl::desc("A neutral-atom machine description (JSON, docs/QUANTUM_MACHINE.md)"),
+                                    cl::init(""));
 static cl::opt<bool> run("run", cl::desc("Compile in memory (JIT) and run, writing nothing"));
 static cl::opt<bool> gpu("gpu", cl::desc("Link with the GPU runtime (runtime/gpu): circuits run on the GPU"));
 static cl::opt<bool> memoryReport("memory-report", cl::desc("Print each function's tensors and its peak memory"));
@@ -164,11 +167,11 @@ int main(int argc, char** argv)
 
     // A circuit compiled for the machine: decomposed, optimized, routed and scheduled (--qnova-to-native)
     mlir::PassManager native(&context, mlir::ModuleOp::getOperationName());
-    if (!logical) qnova::buildToNativePipeline(native);
+    if (!logical) qnova::buildToNativePipeline(native, machine);
     if (stats) native.addNestedPass<mlir::func::FuncOp>(qnova::createStatsPass());
     if (hardware && !logical)
     {
-        native.addNestedPass<mlir::func::FuncOp>(atom::createQNovaToAtomPass(/*skipUnscheduled=*/true));
+        native.addNestedPass<mlir::func::FuncOp>(atom::createQNovaToAtomPass(/*skipUnscheduled=*/true, machine));
         if (stats) native.addNestedPass<mlir::func::FuncOp>(atom::createTimingPass());
     }
     if (mlir::failed(native.run(*module)))
