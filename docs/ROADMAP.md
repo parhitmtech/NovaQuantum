@@ -269,7 +269,13 @@ RoPE, the paged KV write, attention, SwiGLU, the residuals). They match NovaLM's
 NovaLM's side is written too (`src/gpu.rs`): the kernels as cubins, launched through the CUDA driver, which is opened
 at run time so NovaLM has no dependency on it. `novalm gpu-check` compares the GPU's forward pass with the CPU's.
 
-Next, both on SOL: that check (`run_llama_sol.sh`), and the timings of D1–D4 (`run_sol.sh`).
+On an A100 (SOL) both ran:
+- **L7:** NovaLM's GPU path generates exactly the CPU's tokens (73 of 73, logits within 7.7e-6), at 72.8 tokens/s
+  against the CPU's 57.6, launch-bound at 483 launches a token.
+- **D1–D4:** every kernel matches PyTorch. Their speeds are in KERNELS.md §8.
+
+Next: fewer launches (fusion, a CUDA graph), full occupancy, and batching, then the kernel gaps (TF32 tile sizes,
+decode per KV head).
 
 **E. A Triton backend for a simulated accelerator.**
 - A small accelerator defined for the project: a scratchpad memory, a DMA engine between it and main memory, a
