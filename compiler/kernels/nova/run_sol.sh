@@ -8,11 +8,14 @@
 #SBATCH --gres=gpu:a100:1
 #SBATCH --time=0-00:30:00
 #SBATCH --output=nova-kernels-%j.out
-set -e
 cd "${SLURM_SUBMIT_DIR:-.}"
 source ./python_env.sh
-"$PYTHON" run_kernel.py ttir/add.ttir add
+# Every kernel runs, whatever the one before did; the job fails at the end if any did
+failed=""
+"$PYTHON" run_kernel.py ttir/add.ttir add || failed="$failed add"
 for k in matmul matmul_tf32 attention attention_tf32 decode; do
-    "$PYTHON" compile_ttir.py ttir/$k.ttir
-    "$PYTHON" run_kernel.py ttir/$k.ttir $k
+    "$PYTHON" compile_ttir.py ttir/$k.ttir || failed="$failed $k"
+    "$PYTHON" run_kernel.py ttir/$k.ttir $k || failed="$failed $k"
 done
+if [ -n "$failed" ]; then echo "FAILED:$failed"; exit 1; fi
+echo "all kernels match PyTorch"

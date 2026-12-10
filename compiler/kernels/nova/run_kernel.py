@@ -28,7 +28,7 @@ def add_case(n, _):
         "result": out,
         "reference": lambda: x + y,
         "rate": lambda ms: "%.0f GB/s" % (3 * n * 4 / ms / 1e6),  # two reads and a write of n floats
-        "tolerance": (1e-6, 1e-6),
+        "tolerance": 1e-6,
     }
 
 
@@ -44,7 +44,7 @@ def matmul_case(n, kernel, shape=None):
         "result": c,
         "reference": lambda: a @ b,
         "rate": lambda ms: "%.1f TFLOP/s" % (2 * m * nn * k / ms / 1e9),
-        "tolerance": (2e-2, 2e-2) if tf32 else (1e-3, 1e-3),
+        "tolerance": 1e-2 if tf32 else 1e-4,
         "configs": [(4, 2), (4, 3), (4, 4), (8, 3)],  # (warps, stages)
     }
 
@@ -64,7 +64,7 @@ def attention_case(n, kernel):
         "reference": ref,
         # two products of n x n x d per head; the exponentials not counted, as FlashAttention's papers count
         "rate": lambda ms: "%.1f TFLOP/s" % (4 * h * n * n * d / ms / 1e9),
-        "tolerance": (2e-2, 2e-2) if tf32 else (1e-4, 1e-4),
+        "tolerance": 1e-2 if tf32 else 1e-4,
         "configs": [(4, 1), (4, 2), (4, 3), (8, 2)],
     }
 
@@ -98,7 +98,7 @@ def decode_case(n, kernel):
         "reference": reference,
         # decoding is memory-bound: the keys and values read, each once per query head that shares them
         "rate": lambda ms: "%.0f GB/s" % (2 * seqs * n * kv_heads * d * 4 / ms / 1e6),
-        "tolerance": (1e-4, 1e-4),
+        "tolerance": 1e-4,
         "configs": [(4, 1), (4, 2), (8, 2)],
     }
 
@@ -116,10 +116,14 @@ def run(path, kernel, size, shape=None):
         launch()
         torch.cuda.synchronize()
         expected = case["reference"]()
-        rtol, atol = case["tolerance"]
-        if not torch.allclose(case["result"], expected, rtol=rtol, atol=atol):
-            print("MISMATCH (%d warps, %d stages): largest difference %g"
-                  % (warps, stages, (case["result"] - expected).abs().max().item()))
+        # Within a tolerance relative to the result's largest magnitude: TF32 keeps a 10-bit mantissa, and two TF32
+        # implementations round at different points, so a sum of K products differs by about 2^-11 sqrt(K) of its
+        # scale, which no absolute tolerance holds for every K
+        diff = (case["result"] - expected).abs().max().item()
+        scale = expected.abs().max().item() or 1.0
+        if diff > case["tolerance"] * scale:
+            print("MISMATCH (%d warps, %d stages): largest difference %g, %.1e of the largest value (allowed %.0e)"
+                  % (warps, stages, diff, diff / scale, case["tolerance"]))
             return 1
         ms = do_bench(launch)
         if best is None or ms < best[0]:
