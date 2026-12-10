@@ -379,7 +379,9 @@ Measured on the A100 (SOL, SmolLM2-135M), every version giving the CPU's tokens:
 | Two-stage argmax | 214 | 357.0 |
 | The same, one CUDA graph a step | 1 | 393.4 |
 | **The sweep's shapes: 1 row a program (8 for the output layer), 8 warps** | 215 | **437.2** |
-| **The same, one CUDA graph a step** | 1 | **517.0** |
+| The same, one CUDA graph a step | 1 | 517.0 |
+| **RMSNorm once for gate/up and the output layer** | 246 | **532.1** |
+| **The same, one CUDA graph a step** | 1 | **629.1** |
 | CPU, one thread (the reference) | | 56-58 |
 
 The wide blocks gave 2.4x, where the graph had given 4%: the cost was each program's chain of loads, as the graph's
@@ -439,6 +441,23 @@ Still to do, by expected payoff:
   and gate/up (`matvec`) and the output layer (`matvec_head`) are the plain matvec the sweep timed. A launch more a
   layer and one at the end (246 a token for SmolLM2; one graph either way). q/k/v keep their norm inside
   (`norm_matvec`, 960 rows, 8.9 µs, at the sweep's time).
+- **Measured with the norm once** (`PROFILE=1`, 50 steps, about 1.5 ms of GPU time a token): 629 tokens/s with the
+  graph, 11x one CPU thread, the CPU's tokens (logits within 4.0e-6).
+
+| Kernel | Share | Calls a step | Mean | |
+|---|---:|---:|---:|---|
+| `matvec` | 20% | 30 | 9.8 µs | gate/up (with `rmsnorm`, 13.1 µs; it was about 20) |
+| `norm_matvec` | 17% | 30 | 8.6 µs | q/k/v |
+| `attend` | 16% | 30 | 8.1 µs | 9 programs (one a head) on 108 multiprocessors |
+| `swiglu_matvec_add` | 16% | 30 | 8.1 µs | |
+| `matvec_add` | 9% | 30 | 4.7 µs | |
+| `rmsnorm` | 7% | 31 | 3.3 µs | |
+| `matvec_head` | 5% | 1 | **76 µs** | 275 µs with the norm inside; the sweep's 91 |
+| `kv_store`, `rope` | 9% | 60 | 2.1-2.3 µs | |
+
+  The projections are now 67% of the time, at the sweep's speed or better. Next: `attend` split along the sequence
+  as well as by head (flash-decoding: each program a part of the keys, the parts combined at the end), fewer small
+  launches (`rmsnorm`, `rope`, `kv_store` are 16% together and do little work), and bf16 weights.
 - **Split-K for the widest projections** (the 49,152-row output layer, the down projection), and loads staged
   ahead.
 - **bf16 weights,** half the bytes, once latency no longer dominates.
