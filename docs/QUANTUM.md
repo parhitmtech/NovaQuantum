@@ -199,7 +199,13 @@ How it differs from the layer above:
 - **Times instead of order.** Every instruction carries `start` and `duration` in nanoseconds. Layers run one after
   another, each as long as its longest instruction.
 - **The Rydberg pulse is global.** A layer's `cz` gates become *one* `atom.rydberg` naming all their pairs, which is
-  how the hardware drives them. The verifier checks that each pair is neighbouring atoms.
+  how the hardware drives them. The verifier checks that each pair is within the interaction radius.
+- **Moves are sweeps of the tweezers.** The AOD selects rows and columns and carries them as wholes, so a layer's
+  moves become `atom.sweep` instructions, each a set of moves whose rows keep their order and columns theirs and whose
+  rows and columns cross at no atom that stays (it would be picked up too). The layer's moves are split greedily into
+  as few sweeps as are legal, run one after another (a sweep of one move is an `atom.move`); the verifier checks each
+  sweep's order, and the simulator picks up every atom of a sweep before setting any down, so a row can shift into
+  its own sites. The machine's `aod.max_rows` and `max_cols` limit a sweep (QUANTUM_MACHINE.md, QM2).
 
 The timing model's parameters are options of the pass. The defaults are illustrative orders of magnitude, not one
 machine's numbers:

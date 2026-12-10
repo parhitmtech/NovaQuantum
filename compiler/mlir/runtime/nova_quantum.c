@@ -273,6 +273,24 @@ void nova_hw_move(int32_t x0, int32_t y0, int32_t x1, int32_t y1)
     at_site[x1][y1] = q + 1;
 }
 
+// A sweep of the tweezers: every atom picked up (nova_hw_pick, in order), then each set down (nova_hw_drop, in the
+// same order), so atoms of one sweep may move into each other's sites
+static int32_t held[GRID * GRID], held_count, dropped;
+
+void nova_hw_pick(int32_t x, int32_t y)
+{
+    if (dropped) held_count = dropped = 0;  // a new sweep
+    held[held_count++] = atom_at(x, y);
+    at_site[x][y] = 0;
+}
+
+void nova_hw_drop(int32_t x, int32_t y)
+{
+    if (dropped >= held_count) fail("a sweep set down more atoms than it picked up");
+    if (x < 0 || y < 0 || x >= GRID || y >= GRID || at_site[x][y]) fail("an atom moved onto another");
+    at_site[x][y] = held[dropped++] + 1;
+}
+
 int32_t nova_hw_measure(int32_t x, int32_t y) { return nova_q_measure(atom_at(x, y)); }
 
 // The probabilities of the atoms at n sites (x, y pairs), as nova_q_probs prints them
