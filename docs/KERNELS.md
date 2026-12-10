@@ -13,9 +13,9 @@ Status:
 - **D4 built:** `tile.load_int`, and decode attention over NovaLM's paged KV cache, written in Nova (§6).
 - **L7, the CPU-checkable part, built:** NovaLM's whole decode step written as Nova kernels, checked against NovaLM
   on SmolLM2-135M (§7).
-- **L7, the GPU side, written:** NovaLM launches these kernels through the CUDA driver (§7). It is not yet run on a
-  GPU.
-- **Next:** that run on SOL (`run_llama_sol.sh`), and the timings of D1–D4 (`run_sol.sh`).
+- **L7, on a GPU:** NovaLM launches these kernels through the CUDA driver. On an A100 it generates SmolLM2-135M's
+  tokens exactly as its CPU path does, 73 of 73 (§7).
+- **Next:** speed, starting with launches and occupancy (§7, §8).
 
 ## 1. A kernel
 
@@ -284,10 +284,32 @@ Compiling every kernel to a cubin found a bug the CPU check could not: Triton's 
 `arith.negf` on blocks (Triton's own front end writes `0 - x`), and SwiGLU's `exp(-g)` used it. The export now
 writes negation as `0 - x`, and CI compiles all eight kernels to cubins, not just one.
 
-What a GPU run will show, and what comes after:
-- **Launch overhead first.** About 360 small launches per token for SmolLM2 at batch 1. The fixes are fusing them
-  (RMSNorm into the next projection, the three projections into one) and CUDA graphs.
-- **Batching:** the L4 scheduler's sequences become `attend`'s grid axis, and the projections become `tile.dot`.
+**On the GPU** (`run_llama_sol.sh` on SOL, one A100-SXM4-80GB, SmolLM2-135M, a 12-token prompt then greedy
+decoding, the GPU and the CPU side by side):
+
+| | |
+|---|---|
+| Weights to the GPU | 0.82 s |
+| Logits against the CPU's | within 7.7e-6 (relative), every step |
+| Next token | the same at 73 of 73 steps, and the same text |
+| CPU (one thread) | 57.6 tokens/s |
+| GPU | 72.8 tokens/s, 483 kernel launches a token |
+
+Every kernel, written in Nova and compiled through MLIR to Triton IR and by Triton to a cubin, gives the CPU's
+answer on a real model. The speed is overhead, not arithmetic:
+- **Launches.** 483 per token at batch 1, each a few microseconds of fixed cost.
+- **Idle multiprocessors.** `matvec`'s 64 rows a program make 9 programs for a 576-row projection, on 108
+  multiprocessors.
+- **Host round trips.** RoPE's angles and the length are copied in every token, and all 49,152 logits copied out
+  for the argmax.
+
+Next, by payoff:
+1. **Fewer launches.** Fuse q, k and v into one projection, and gate with up; fold RMSNorm into the projection after
+   it; then one CUDA graph per step.
+2. **Full occupancy.** 16 rows a program in `matvec`, or the columns split across programs.
+3. **Stay on the device.** A RoPE table on the GPU, and the argmax there, so one int comes back per token.
+4. **Batching.** The L4 scheduler's sequences become `attend`'s grid axis, and the projections become `tile.dot`
+   (tensor cores).
 
 ## 8. On the GPU: the first measurements
 
