@@ -22,9 +22,9 @@ if [ ! -x "$NOVALM" ]; then
     cargo build --release --manifest-path ../../third_party/NovaLM/Cargo.toml --bin novalm
 fi
 mkdir -p llama-cubins
-for k in embed norm_matvec norm_matvec_head matvec_add swiglu_matvec_add rope kv_store attend argmax_blocks argmax_final advance; do
+for k in embed norm_matvec rmsnorm matvec matvec_head matvec_add swiglu_matvec_add rope kv_store attend argmax_blocks argmax_final advance; do
     # The projections at 8 warps, the shape run_sweep.py found fastest on an A100; the rest at 4
-    case $k in norm_matvec*|matvec_add|swiglu_matvec_add) warps=8 ;; *) warps=4 ;; esac
+    case $k in norm_matvec|matvec|matvec_head|matvec_add|swiglu_matvec_add) warps=8 ;; *) warps=4 ;; esac
     "$PYTHON" compile_ttir.py ttir/llama-$k.ttir --arch 80 --num-warps $warps --out llama-cubins
 done
 "$NOVALM" gpu-check "$MODEL" llama-cubins

@@ -241,8 +241,10 @@ arithmetic:
 | Kernel | Does | Its form |
 |---|---|---|
 | `embed` | the token's row of the embedding table | the token read from the device (the last argmax), `int(...)` of a block |
-| `norm_matvec` | `y = W (RMSNorm(x) * w)`: q/k/v (one joined matrix), gate/up (joined) | each program recomputes the norm (`tile.sqrt`), then 1 row over 1024 columns at a time, 8 warps |
-| `norm_matvec_head` | the same for the output layer (49,152 rows for SmolLM2) | 8 rows a program, 1024 columns at a time, 8 warps |
+| `norm_matvec` | `y = W (RMSNorm(x) * w)`: q/k/v (one joined matrix) | each program recomputes the norm (`tile.sqrt`), then 1 row over 1024 columns at a time, 8 warps |
+| `rmsnorm` | `RMSNorm(x) * w` once, one program | the input of gate/up and of the output layer |
+| `matvec` | `y = W x`: gate/up (joined) | 1 row a program, 1024 columns at a time, 8 warps |
+| `matvec_head` | the same for the output layer (49,152 rows for SmolLM2) | 8 rows a program, 8 warps |
 | `rope` | every head rotated, `rotate_half` | q's heads and k's side by side, one launch; the angles a table indexed by position |
 | `kv_store` | this position's key and value into the paged pool | NovaLM's `kv.rs` layout |
 | `attend` | decode attention over the pool | D4's kernel, for any head dimension up to 64 (masked) |
@@ -251,7 +253,7 @@ arithmetic:
 | `argmax_blocks`, `argmax_final` | the next token, on the device | each block of 1024 logits' largest value and its first index in parallel, then the blocks: the first index of the largest value, as NovaLM's argmax; one number comes back |
 | `advance` | the position and the length, one on | the state `rope`, `kv_store` and `attend` read |
 
-A layer is 7 launches. The first GPU version, with a kernel per operation (`rmsnorm`, `matvec`, `swiglu`,
+A layer is 8 launches. The first GPU version, with a kernel per operation (`rmsnorm`, `matvec`, `swiglu`,
 `residual`), took 16, and its measurements below are of that version.
 
 The sizes are arguments and blocks are 64 wide and masked, so one file serves any Llama. 
@@ -373,7 +375,11 @@ Measured on the A100 (SOL, SmolLM2-135M), every version giving the CPU's tokens:
 | Fused, the token on the device | 214 | 155.3 |
 | Fused, one CUDA graph a step | 1 | 161.5 |
 | **Projections 1024 columns at a time, 4 rows a program** | 214 | **349.0** |
-| **The same, one CUDA graph a step** | 1 | **384.3** |
+| The same, one CUDA graph a step | 1 | 384.3 |
+| Two-stage argmax | 214 | 357.0 |
+| The same, one CUDA graph a step | 1 | 393.4 |
+| **The sweep's shapes: 1 row a program (8 for the output layer), 8 warps** | 215 | **437.2** |
+| **The same, one CUDA graph a step** | 1 | **517.0** |
 | CPU, one thread (the reference) | | 56-58 |
 
 The wide blocks gave 2.4x, where the graph had given 4%: the cost was each program's chain of loads, as the graph's
@@ -412,8 +418,27 @@ Still to do, by expected payoff:
   These match or beat cuBLAS. The kernels now take them: one row a program at 1024 columns for the layers'
   projections, a separate `norm_matvec_head` at 8 rows for the output layer, 8 warps for all four (one
   compiled kernel serves projections that preferred 4 and 8). One row a program repeats the x load and the norm
-  in every program, but the programs are many and short, and each row's 1024 columns are spread over all the warps. Expected saving:
-  about 1 ms of the 2.5 ms a token.
+  in every program, but the programs are many and short, and each row's 1024 columns are spread over all the warps.
+- **Measured with those shapes** (`PROFILE=1`, 50 steps, about 2.0 ms of GPU time a token, down from 2.5): 517
+  tokens/s with the graph, 9x one CPU thread.
+
+| Kernel | Share | Calls a step | Mean | Before | Sweep's plain matvec |
+|---|---:|---:|---:|---:|---:|
+| `norm_matvec` (q/k/v, gate/up) | 44% | 60 | 14.5 µs (8.9-19.8) | 21 µs | 9.0 / 14.0 µs |
+| `norm_matvec_head` | 14% | 1 | **275 µs** | 190 µs | 91 µs |
+| `swiglu_matvec_add` | 13% | 30 | 8.8 µs | 11.6 µs | 10.7 µs |
+| `attend` | 13% | 30 | 8.7 µs | 8.2 µs | |
+| `matvec_add` | 8% | 30 | 5.2 µs | 12.8 µs | 8.0 µs |
+| `kv_store`, `rope` | 8% | 60 | 2.3-2.8 µs | | |
+| `argmax_blocks` + `argmax_final` | 0.4% | 2 | 7 µs together | 81 µs | |
+
+  The projections without a norm beat the sweep. The two with one did not: the output layer got slower (275 µs
+  against 190 at 4 rows) and gate/up took about 20 µs against the sweep's 14. With one row (or 8) a program, the
+  output layer is 6,144 programs and gate/up 3,072, each loading x and reducing it again for the norm.
+- **Done since:** the norm computed once where the rows are many: `rmsnorm` (one program) writes the normalized x,
+  and gate/up (`matvec`) and the output layer (`matvec_head`) are the plain matvec the sweep timed. A launch more a
+  layer and one at the end (246 a token for SmolLM2; one graph either way). q/k/v keep their norm inside
+  (`norm_matvec`, 960 rows, 8.9 µs, at the sweep's time).
 - **Split-K for the widest projections** (the 49,152-row output layer, the down projection), and loads staged
   ahead.
 - **bf16 weights,** half the bytes, once latency no longer dominates.
