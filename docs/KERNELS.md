@@ -245,16 +245,15 @@ arithmetic:
 | `rmsnorm` | `RMSNorm(x) * w` once, one program | the input of gate/up and of the output layer |
 | `matvec` | `y = W x`: gate/up (joined) | 1 row a program, 1024 columns at a time, 8 warps |
 | `matvec_head` | the same for the output layer (49,152 rows for SmolLM2) | 8 rows a program, 8 warps |
-| `rope` | every head rotated, `rotate_half` | q's heads and k's side by side, one launch; the angles a table indexed by position |
-| `kv_store` | this position's key and value into the paged pool | NovaLM's `kv.rs` layout |
+| `rope_store` | every head rotated (`rotate_half`), and this position's key and value into the paged pool | q's heads and k's side by side, one launch; the angles a table indexed by position; the programs of k's heads also write the rotated key and its value, in NovaLM's `kv.rs` layout |
 | `attend_split` | decode attention over the pool, split along the sequence | program (part, head) takes a part of the positions, 16 at a time, and leaves its largest score, sum of weights and weighted values; up to 16 parts; any head dimension up to 64 (masked) |
 | `attend_combine` | each head's parts summed | rescaled to the largest score of all parts, as FlashAttention's online softmax does between blocks |
 | `matvec_add` | `y += W x`: the output projection into the residual | 1 row a program, 1024 columns at a time, 8 warps |
 | `swiglu_matvec_add` | `y += W (silu(gate) * up)`: the down projection into the residual | SwiGLU computed as the projection reads its input; 1 row a program, 1024 columns, 8 warps |
 | `argmax_blocks`, `argmax_final` | the next token, on the device | each block of 1024 logits' largest value and its first index in parallel, then the blocks: the first index of the largest value, as NovaLM's argmax; one number comes back |
-| `advance` | the position and the length, one on | the state `rope`, `kv_store` and `attend_split` read |
+| `advance` | the position and the length, one on | the state `rope_store` and `attend_split` read |
 
-A layer is 9 launches. The first GPU version, with a kernel per operation (`rmsnorm`, `matvec`, `swiglu`,
+A layer is 8 launches. The first GPU version, with a kernel per operation (`rmsnorm`, `matvec`, `swiglu`,
 `residual`), took 16, and its measurements below are of that version.
 
 The sizes are arguments and blocks are 64 wide and masked, so one file serves any Llama. 
@@ -475,7 +474,10 @@ Still to do, by expected payoff:
   then fit in one 64-position step, where the timed run's took two. The gain is in the timed run, and grows with
   the context. The profile should run the timed run's length.
 - **Next: fewer small launches.** `rmsnorm`, `attend_combine`, `kv_store` and `rope` are 21% of the time, 2-3 µs
-  each for little work; `rope` and `kv_store` can be one kernel.
+  each for little work.
+- **Done since:** `rope` and `kv_store` are one kernel, `rope_store`: the programs of k's heads write the key they
+  have just rotated, and its value, into the pool, so a layer is 8 launches (246 a token for SmolLM2). And the
+  profile now runs the timed run's length, so the two agree.
 - **Split-K for the widest projections** (the 49,152-row output layer, the down projection), and loads staged
   ahead.
 - **bf16 weights,** half the bytes, once latency no longer dominates.

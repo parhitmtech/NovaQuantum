@@ -58,8 +58,8 @@ class Llama:
     graph that replays them needs."""
 
     def __init__(self, nova_compile, source, weights_dir):
-        names = ["embed", "norm_matvec", "rmsnorm", "matvec", "matvec_head", "matvec_add", "swiglu_matvec_add", "rope",
-                 "kv_store", "attend_split", "attend_combine", "argmax_blocks", "argmax_final", "advance"]
+        names = ["embed", "norm_matvec", "rmsnorm", "matvec", "matvec_head", "matvec_add", "swiglu_matvec_add",
+                 "rope_store", "attend_split", "attend_combine", "argmax_blocks", "argmax_final", "advance"]
         self.k = {n: emit(nova_compile, source, n) for n in names}
         self.c = json.load(open(os.path.join(weights_dir, "config.json")))
         self.w = lambda name: np.load(os.path.join(weights_dir, name + ".npy")).ravel().astype(F32)
@@ -113,9 +113,8 @@ class Llama:
                 wqkv, wgu = self.joined[l]
                 self.run("norm_matvec", [P(x), P(self.w(p + "input_layernorm.weight")), P(wqkv), P(qkv),
                                          I32(qkv_rows), I32(hid), self.eps], (cdiv(qkv_rows, ROWS), 1, 1))
-                self.run("rope", [P(qkv), P(cos), P(sin), P(state), I32(D)], (H + KV, 1, 1))
-                self.run("kv_store", [P(qkv[H * D:]), P(qkv[H * D + kv_dim:]), P(pool_k), P(pool_v), P(table),
-                                      P(state), I32(l), I32(L), I32(kv_dim)], (cdiv(kv_dim, 64), 1, 1))
+                self.run("rope_store", [P(qkv), P(cos), P(sin), P(state), P(pool_k), P(pool_v), P(table), I32(H),
+                                        I32(KV), I32(D), I32(l), I32(L)], (H + KV, 1, 1))
                 attend(self.run, qkv, pool_k, pool_v, table, state[1:], att, capacity, l, L, H, KV, D)
                 self.run("matvec_add", [P(self.w(p + "self_attn.o_proj.weight")), P(att), P(x), I32(hid), I32(H * D)],
                          (cdiv(hid, ROWS), 1, 1))
