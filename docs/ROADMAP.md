@@ -262,7 +262,11 @@ D4 is done too: decode attention over NovaLM's paged KV cache written in Nova. T
 the block tables in NovaLM's layout, with grouped-query heads, and it matches plain attention to 2.9e-7 in the NumPy
 check.
 
-Next: NovaLM on the GPU with these kernels (L7). Then GPU timings for all of D on SOL.
+L7's CPU-checkable part is done: NovaLM's whole decode step written as Nova kernels (embed, RMSNorm, the projections,
+RoPE, the paged KV write, attention, SwiGLU, the residuals). They match NovaLM's own logits on SmolLM2-135M to
+2.6e-6, with the same next token at every position.
+
+Next: launching them from NovaLM on a GPU (the rest of L7), and GPU timings for all of D, both on SOL.
 
 **E. A Triton backend for a simulated accelerator.**
 - A small accelerator defined for the project: a scratchpad memory, a DMA engine between it and main memory, a

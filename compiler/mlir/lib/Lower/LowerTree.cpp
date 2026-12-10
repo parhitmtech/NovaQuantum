@@ -696,11 +696,13 @@ mlir::Value Lowerer::kernel_call(uint32_t n)
         auto r = mlir::RankedTensorType::get(shape, t.getElementType());
         return builder.create<tile::ReduceOp>(at, r, b, builder.getStringAttr(method), builder.getI32IntegerAttr(axis));
     }
-    if (method == "exp")
+    if (method == "exp" || method == "sqrt")
     {
         mlir::Value b = kernel_expr(args[0]);
         if (!ok()) return nullptr;
-        if (!llvm::isa<mlir::RankedTensorType>(b.getType())) return fail(n, "tile.exp of a number (it takes a block)");
+        if (!llvm::isa<mlir::RankedTensorType>(b.getType()))
+            return fail(n, "tile." + method + " of a number (it takes a block)");
+        if (method == "sqrt") return builder.create<tile::SqrtOp>(at, b.getType(), b);
         return builder.create<tile::ExpOp>(at, b.getType(), b);
     }
     if (method == "maximum" || method == "where")

@@ -1,0 +1,14 @@
+# REQUIRES: triton, novalm
+# RUN: %llama_check --novalm %novalm --nova-compile nova-compile | FileCheck %s
+# RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=attend -o %t.ttir
+# RUN: %compile_ttir %t.ttir | FileCheck %s --check-prefix=TRITON
+#
+# NovaLM's decode step as Nova kernels (examples/kernels/llama.nova; docs/KERNELS.md, L7): embed, RMSNorm, the
+# projections, RoPE, the key and value written to a paged pool, attention over it, SwiGLU and the residuals, run on the
+# CPU through their Triton IR (compiler/kernels/nova/llama_check.py), each position's logits against NovaLM's own
+# forward pass on its tiny model (head dimension 8, so the 64-wide blocks are masked).
+
+# CHECK: NovaLM's tiny model (2 layers, hidden 32, 4 heads on 2 KV heads of 8): 8 tokens
+# CHECK: the same next token at 8 of 8 positions
+# CHECK: ok
+# TRITON: sm_80: attend;

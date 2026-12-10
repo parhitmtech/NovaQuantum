@@ -1636,7 +1636,7 @@ namespace {
             }
             return block_of(Float);
         }
-        if (method == "exp")
+        if (method == "exp" || method == "sqrt")
         {
             if (count(1, 1)) want(0, block_of(Float), "a Block<float>");
             return block_of(Float);
@@ -1656,7 +1656,7 @@ namespace {
             return block_of(Float);
         }
         error(n, DiagCode::NoMethod, "unknown tile method: tile." + method + "() (program_id, arange, load, store, column, row, "
-                 "zeros, dot, dot_tf32, max, sum, exp, maximum, where, load_int)");
+                 "zeros, dot, dot_tf32, max, sum, exp, sqrt, maximum, where, load_int)");
         return Unknown;
     }
 

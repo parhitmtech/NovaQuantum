@@ -11,7 +11,9 @@ Status:
 - **D3 built:** reductions, `exp`, `maximum` and `where`; FlashAttention's forward pass is written in Nova (§5).
 - **Checked on the CPU:** every kernel's Triton IR runs in a NumPy interpreter against NumPy (§3).
 - **D4 built:** `tile.load_int`, and decode attention over NovaLM's paged KV cache, written in Nova (§6).
-- **Next:** NovaLM on the GPU with these kernels (L7).
+- **L7, the CPU-checkable part, built:** NovaLM's whole decode step written as Nova kernels, checked against NovaLM
+  on SmolLM2-135M (§7).
+- **Next:** the rest of L7, launching these kernels from NovaLM on a GPU, which needs SOL.
 
 ## 1. A kernel
 
@@ -228,7 +230,44 @@ GB/s of keys and values read. Not yet run.
 Limits, as NovaLM's cache has them: blocks of 16 positions, head dimension 64, f32 keys and values. NovaLM's
 SmolLM2-135M has a head dimension of 64; a larger model would need a second size.
 
-## 7. Decisions
+## 7. NovaLM's decode step as Nova kernels (L7, on the CPU)
+
+`examples/kernels/llama.nova` is everything NovaLM's `model.rs` does for one token, as kernels in its layout and
+arithmetic:
+
+| Kernel | Does | Its form |
+|---|---|---|
+| `embed` | the token's row of the embedding table | a load at `token * hidden` |
+| `rmsnorm` | `x / sqrt(mean(x^2) + eps) * w` | two loops over 64 at a time; `tile.sqrt` (`math.sqrt`), new here |
+| `matvec` | every projection, and the output layer: `y = W x` | 64 rows a program, `sum(W * row(x), 1)` over 64 columns at a time |
+| `rope` | each head rotated, `rotate_half` | element i with `i + head_dim / 2`; the angles from NovaLM's formula |
+| `kv_store` | this position's key and value into the paged pool | NovaLM's `kv.rs` layout |
+| `attend` | decode attention over the pool | D4's kernel, for any head dimension up to 64 (masked) |
+| `swiglu` | `silu(gate) * up` | `g / (1 + exp(-g)) * u`, as NovaLM writes it |
+| `residual` | `x += y` | |
+
+The sizes are arguments and blocks are 64 wide and masked, so one file serves any Llama. 
+`compiler/kernels/nova/llama_check.py` runs them in `model.rs`'s order on the CPU, through their Triton IR and the NumPy
+interpreter:
+- **Inputs:** the weights as `novalm dump` writes them, a paged pool with shuffled blocks, and RoPE's angles
+  computed as NovaLM computes them.
+- **The comparison:** each position's logits against `novalm logits` on the same model.
+
+| Model | Layers, hidden, heads (KV), head dim | Tokens | Largest difference, relative | Same next token |
+|---|---|---|---|---|
+| NovaLM's tiny model (in CI) | 2, 32, 4 (2), 8 | 8 | 5.3e-7 | 8 of 8 |
+| SmolLM2-135M (locally, 38 s) | 30, 576, 9 (3), 64 | 5 | 2.6e-6 | 5 of 5 |
+
+The differences are summation order (NovaLM sums in eight lanes, a kernel in blocks of 64), well inside f32. So a
+GPU run of these kernels needs only the launches. That remains:
+- the weights copied to the GPU once;
+- Triton's compiled kernels loaded from NovaLM (Rust, through the CUDA driver) and launched in this order;
+- the pool on the GPU;
+- the L4 scheduler batching sequences per step (the grids gain a sequence axis, which `attend` has already).
+
+That part needs SOL to write and to check.
+
+## 8. Decisions
 
 | Decision | Chosen | Not chosen, and why |
 |---|---|---|
@@ -238,6 +277,6 @@ SmolLM2-135M has a head dimension of 64; a larger model would need a second size
 | Block sizes | Fixed at compile time, powers of two | Sizes from arguments: Triton specializes on them anyway (`tl.constexpr`); D2's autotuning picks among compiled sizes |
 | Scalars in kernels | int as i32, float as f32 | i64 and f64, as Nova's host code: GPU indices are 32-bit and f64 is 1/64 of the A100's FP32 rate |
 
-## 8. What comes next
+## 9. What comes next
 
-- **L7:** NovaLM on the GPU with these kernels, token for token against its CPU path.
+- **L7, the rest:** NovaLM on the GPU with these kernels, token for token against its CPU path.

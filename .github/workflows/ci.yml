@@ -194,7 +194,10 @@ jobs:
         run: |
           python3 -m venv /tmp/triton
           /tmp/triton/bin/pip install --quiet triton==3.2.0 setuptools numpy
-          NOVA_TRITON_PYTHON=/tmp/triton/bin/python lit -v build/mlir/test --filter Kernel
+          cargo build --release --quiet --manifest-path compiler/third_party/NovaLM/Cargo.toml --bin novalm
+          export NOVA_TRITON_PYTHON=/tmp/triton/bin/python
+          export NOVALM_BIN=$PWD/compiler/third_party/NovaLM/target/release/novalm
+          lit -v build/mlir/test --filter Kernel
       # Every program nova-compile compiles must behave as the interpreter does: the same stdout, stderr and exit
       # status (compiler/mlir/utils/difftest.py)
       - name: Build the interpreter

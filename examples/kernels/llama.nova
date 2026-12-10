@@ -1,0 +1,107 @@
+# A Llama decoder's decode step as GPU kernels (docs/KERNELS.md, L7): what NovaLM's forward pass does for one token,
+# written as Nova kernels, the layout and arithmetic of NovaLM's model.rs. compiler/kernels/nova/llama_check.py runs
+# them in order on the CPU (through Triton IR, ttir_interp.py) and checks each position's logits against NovaLM's.
+#
+#   embed      the token's row of the embedding table
+#   rmsnorm    x / sqrt(mean(x^2) + eps) * w
+#   matvec     y = W x, W rows x cols, row-major: every projection, and the output layer
+#   rope       each head rotated by position, Hugging Face's rotate_half (element i with i + head_dim / 2)
+#   kv_store   this position's key and value into NovaLM's paged pool
+#   attend     decode attention over the pool (D4's kernel, for any head dimension up to 64)
+#   swiglu     silu(gate) * up
+#   residual   x += y
+#
+# Sizes are arguments; blocks are 64 wide and masked, so the same kernels serve NovaLM's tiny model (hidden 32, head
+# dimension 8) and SmolLM2-135M (hidden 576, head dimension 64).
+
+@kernel
+def embed(Tensor table, Tensor out, int token, int hidden):
+    Block<int> r = tile.program_id(0) * 64 + tile.arange(0, 64)
+    tile.store(out, r, tile.load(table, token * hidden + r, r < hidden), r < hidden)
+
+@kernel
+def rmsnorm(Tensor x, Tensor w, Tensor out, int n, float eps):
+    Block<int> r = tile.arange(0, 64)
+    Block<float> squares = tile.zeros(1)
+    for (int c = 0; c < n; c += 64):
+        Block<float> part = tile.load(x, c + r, c + r < n)
+        squares = squares + tile.sum(tile.row(part * part), 1)
+    Block<float> inv = 1.0 / tile.sqrt(squares / float(n) + eps)
+    for (int d = 0; d < n; d += 64):
+        Block<int> i = d + r
+        tile.store(out, i, tile.load(x, i, i < n) * inv * tile.load(w, i, i < n), i < n)
+
+@kernel
+def matvec(Tensor w, Tensor x, Tensor y, int rows, int cols):
+    Block<int> r = tile.program_id(0) * 64 + tile.arange(0, 64)
+    Block<int> c0 = tile.arange(0, 64)
+    Block<float> acc = tile.zeros(64)
+    for (int c = 0; c < cols; c += 64):
+        Block<int> cc = c + c0
+        Block<float> wb = tile.load(w, tile.column(r) * cols + tile.row(cc), tile.column(r) < rows and tile.row(cc) < cols)
+        Block<float> xb = tile.load(x, cc, cc < cols)
+        acc = acc + tile.sum(wb * tile.row(xb), 1)
+    tile.store(y, r, acc, r < rows)
+
+@kernel
+def rope(Tensor x, Tensor cos, Tensor sin, int head_dim):
+    int base = tile.program_id(0) * head_dim
+    int half = head_dim / 2
+    Block<int> i = tile.arange(0, 64)
+    Block<bool> m = i < half
+    Block<float> a = tile.load(x, base + i, m)
+    Block<float> b = tile.load(x, base + half + i, m)
+    Block<float> c = tile.load(cos, i, m)
+    Block<float> s = tile.load(sin, i, m)
+    tile.store(x, base + i, a * c - b * s, m)
+    tile.store(x, base + half + i, b * c + a * s, m)
+
+@kernel
+def kv_store(Tensor k, Tensor v, Tensor keys, Tensor values, int block, int slot, int layer, int layers, int kv_dim):
+    Block<int> i = tile.program_id(0) * 64 + tile.arange(0, 64)
+    int at = ((block * layers + layer) * 16 + slot) * kv_dim
+    tile.store(keys, at + i, tile.load(k, i, i < kv_dim), i < kv_dim)
+    tile.store(values, at + i, tile.load(v, i, i < kv_dim), i < kv_dim)
+
+@kernel
+def attend(Tensor q, Tensor keys, Tensor values, Tensor tables, Tensor lens, Tensor out, int max_len, int max_blocks, int layer, int layers, int heads, int kv_heads, int head_dim, float scale):
+    int s = tile.program_id(0)
+    int h = tile.program_id(1)
+    int kvh = h / (heads / kv_heads)
+    Block<int> dims = tile.arange(0, 64)
+    Block<bool> dm = dims < head_dim
+    Block<float> qv = tile.load(q, (s * heads + h) * head_dim + dims, dm)
+    Block<int> len = tile.load_int(lens, s + dims * 0)
+    Block<float> m = tile.zeros(1) - 1.0e30
+    Block<float> l = tile.zeros(1)
+    Block<float> acc = tile.zeros(64)
+    for (int start = 0; start < max_len; start += 64):
+        Block<int> t = start + dims
+        Block<bool> live = t < len
+        Block<int> block = tile.load_int(tables, s * max_blocks + t / 16, live)
+        Block<int> base = ((block * layers + layer) * 16 + t % 16) * (kv_heads * head_dim) + kvh * head_dim
+        Block<float> kb = tile.load(keys, tile.column(base) + tile.row(dims), tile.column(live) and tile.row(dm))
+        Block<float> sc = tile.sum(tile.row(qv) * kb, 1) * scale
+        sc = tile.where(live, sc, -1.0e30)
+        Block<float> mnew = tile.maximum(m, tile.max(tile.row(sc), 1))
+        Block<float> p = tile.exp(tile.column(sc) - tile.row(mnew))
+        Block<float> alpha = tile.exp(m - mnew)
+        l = l * alpha + tile.sum(p, 0)
+        Block<float> vb = tile.load(values, tile.column(base) + tile.row(dims), tile.column(live) and tile.row(dm))
+        acc = acc * alpha + tile.sum(p * vb, 0)
+        m = mnew
+    tile.store(out, (s * heads + h) * head_dim + dims, acc / l, dm)
+
+@kernel
+def swiglu(Tensor g, Tensor u, Tensor out, int n):
+    Block<int> i = tile.program_id(0) * 64 + tile.arange(0, 64)
+    Block<float> gb = tile.load(g, i, i < n)
+    tile.store(out, i, gb / (1.0 + tile.exp(-gb)) * tile.load(u, i, i < n), i < n)
+
+@kernel
+def residual(Tensor x, Tensor y, int n):
+    Block<int> i = tile.program_id(0) * 64 + tile.arange(0, 64)
+    tile.store(x, i, tile.load(x, i, i < n) + tile.load(y, i, i < n), i < n)
+
+ignite:
+    print("a Llama decode step as kernels: compiler/kernels/nova/llama_check.py runs them against NovaLM")

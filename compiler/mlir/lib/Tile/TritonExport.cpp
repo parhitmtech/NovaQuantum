@@ -126,6 +126,11 @@ class Writer
                 out << pad << define(e) << " = math.exp " << name(e.getSrc()) << " : " << type(e.getType()) << "\n";
                 return success();
             }
+            if (auto r = dyn_cast<tile::SqrtOp>(op))
+            {
+                out << pad << define(r) << " = math.sqrt " << name(r.getSrc()) << " : " << type(r.getType()) << "\n";
+                return success();
+            }
             if (auto r = dyn_cast<tile::ReduceOp>(op))  // tt.reduce in its generic form, its region the combining op
             {
                 std::string src = name(r.getSrc()), a = "%ra" + std::to_string(next), b = "%rb" + std::to_string(next);
