@@ -247,7 +247,7 @@ mostly a fixed cost of a few microseconds, not memory traffic. Getting much fast
 
 For reference, Hugging Face `transformers` 4.57 on the same A100, run the usual way (eager PyTorch), decodes 38.5
 tokens per second in f32 and 41.4 in bf16, with the same f32 text. Its compiled path (`torch.compile` with CUDA
-graphs) is measured next.
+graphs, on a decoding step written out in PyTorch) is measured next.
 
 ## Memory budgets, language models and vector search
 

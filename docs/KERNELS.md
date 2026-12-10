@@ -286,11 +286,14 @@ GPU run of these kernels needs only the launches. That remains:
   compares every step's logits and next token, and prints both one's tokens per second.
 - **The SOL job.** `compiler/kernels/nova/run_llama_sol.sh MODEL` compiles the eight kernels on the node and runs
   the check.
-- **The reference.** `compiler/kernels/nova/run_reference_sol.sh` (`reference_llm.py`) decodes the same prompt with
-  Hugging Face `transformers` on the same GPU, in f32 and bf16, both eager and with its fastest single-sequence path
-  (a static KV cache and `torch.compile` with CUDA graphs). Its rate is per decoding step, from the difference of
-  generating N tokens and 1, so prefill is not counted, as NovaLM's rate is per step. Each configuration prints its
-  text, which for greedy f32 decoding is gpu-check's.
+- **The reference.** `compiler/kernels/nova/run_reference_sol.sh` (`reference_llm.py`) decodes the same prompt in
+  PyTorch on the same GPU, f32 and bf16, four ways: Hugging Face `transformers` as most people run it (eager), and
+  one decoding step written out in PyTorch as gpt-fast writes it, on the same weights (a static KV cache written in
+  place, the next token chosen on the GPU), run eagerly, captured as one CUDA graph, and compiled by `torch.compile`
+  (TorchInductor's Triton kernels) then captured: the strongest single-sequence PyTorch path. transformers' own
+  compiled path fails on torch 2.6 with transformers 4.57 (its cache update counts as a mutated input, so CUDA graphs
+  are skipped, and `generate` keeps an output a later replay overwrites). Rates are per decoding step, and each
+  configuration's tokens are compared with transformers' (f32 is gpu-check's text).
 
 Compiling every kernel to a cubin found a bug the CPU check could not: Triton's GPU lowering has no rule for
 `arith.negf` on blocks (Triton's own front end writes `0 - x`), and SwiGLU's `exp(-g)` used it. The export now
@@ -527,8 +530,10 @@ Still to do, by expected payoff:
   38.5 tokens/s in f32 (25.95 ms a step) and 41.4 in bf16, so Nova's kernels are 19x faster in f32. Its f32 text is
   gpu-check's, word for word; its bf16 text differs, as it computes in bf16, where NovaLM's bf16 matrices are read
   into f32 arithmetic and keep the CPU's tokens. The compiled path (a static cache and `torch.compile` with CUDA
-  graphs) failed with `fullgraph=True`: transformers 4.57's forward has an import TorchDynamo cannot capture. It now
-  allows graph breaks, and is measured next.
+  graphs) failed, first on an import TorchDynamo cannot capture, then, with graph breaks allowed, on CUDA graphs:
+  transformers' cache update counts as a mutated input, and `generate` keeps an output a later replay overwrites. The
+  reference now writes the decoding step out in PyTorch instead (gpt-fast's approach), compiled and captured as one
+  CUDA graph; measured next.
 - **Batching:** the L4 scheduler's sequences become `attend`'s grid axis, and the projections `tile.dot` (tensor
   cores).
 
