@@ -17,3 +17,8 @@ for k in matmul matmul_tf32; do
     $PY compile_ttir.py $k.ttir
     $PY run_kernel.py $k.ttir $k
 done
+for k in attention attention_tf32; do
+    $NOVA_COMPILE ../../../examples/kernels/attention.nova --emit=ttir --kernel=$k -o $k.ttir
+    $PY compile_ttir.py $k.ttir
+    $PY run_kernel.py $k.ttir $k
+done

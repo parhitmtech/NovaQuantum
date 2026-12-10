@@ -95,6 +95,19 @@ LogicalResult DotOp::verify()
     return success();
 }
 
+LogicalResult ReduceOp::verify()
+{
+    if (getKind() != "max" && getKind() != "sum") return emitOpError("reduces by max or sum, not ") << getKind();
+    auto in = getSrc().getType();
+    int64_t axis = getAxis();
+    if (axis >= in.getRank()) return emitOpError("has no axis ") << axis << " to reduce";
+    SmallVector<int64_t> shape(in.getShape());
+    shape.erase(shape.begin() + axis);
+    if (getResult().getType().getShape() != ArrayRef<int64_t>(shape))
+        return emitOpError("gives the block without axis ") << axis;
+    return success();
+}
+
 LogicalResult LoadOp::verify()
 {
     auto pointee = cast<PtrType>(getPtr().getType()).getPointee();

@@ -224,8 +224,11 @@ def matmul_tf32(Tensor a, Tensor b, Tensor c, int M, int N, int K):
 - **As text, by design.** Triton pins its own LLVM, so Nova writes Triton IR as text and Triton's compiler parses it.
 - **Checked in CI.** Triton 3.2 takes Nova's matmul to PTX for an A100: the K loop is software-pipelined (`cp.async`),
   and the TF32 version is on tensor cores (`mma.sync.m16n8k8.tf32`).
-- **Next.** The same kernels are timed against cuBLAS on SOL. FlashAttention's forward pass and paged decode
-  attention over NovaLM's KV cache follow. Design: [docs/KERNELS.md](docs/KERNELS.md).
+- **FlashAttention too.** `examples/kernels/attention.nova` is FlashAttention's forward pass (an online softmax with
+  `tile.max`, `tile.sum`, `tile.exp`). A NumPy interpreter of Nova's Triton IR checks every kernel's numbers in CI:
+  attention matches exact attention to 8.7e-8.
+- **Next.** The kernels are timed on SOL against cuBLAS and PyTorch's attention, then paged decode attention over
+  NovaLM's KV cache follows. Design: [docs/KERNELS.md](docs/KERNELS.md).
 
 ## 🧠 Memory budgets, language models and vector search
 
@@ -590,15 +593,15 @@ The kernels, what limits each step, and how to run them on SOL are in
 flowchart TB
     subgraph done["✅ Done"]
         direction LR
-        d1["Production front end<br/>lexer · tree · check · lowering"] --> A["A · GPU kernels<br/>CUDA by hand, then Triton"] --> C["C · MLIR dialect in SSA<br/>→ native code via LLVM"] --> Q["Q · qnova<br/>→ neutral-atom hardware"] --> M["M · Memory budgets<br/>autodiff in the compiler"] --> L["NovaLM · NovaDB<br/>KV cache · vector search"] --> QM["QM · Machine file, zones,<br/>fidelity, gradients"] --> D12["D1–D2 · Nova kernels<br/>→ Triton IR · matmul"]
+        d1["Production front end<br/>lexer · tree · check · lowering"] --> A["A · GPU kernels<br/>CUDA by hand, then Triton"] --> C["C · MLIR dialect in SSA<br/>→ native code via LLVM"] --> Q["Q · qnova<br/>→ neutral-atom hardware"] --> M["M · Memory budgets<br/>autodiff in the compiler"] --> L["NovaLM · NovaDB<br/>KV cache · vector search"] --> QM["QM · Machine file, zones,<br/>fidelity, gradients"] --> D12["D1–D3 · Nova kernels<br/>→ Triton IR · matmul<br/>· FlashAttention"]
     end
     subgraph now["🚧 Now"]
         direction LR
-        D3["D3 · FlashAttention<br/>forward pass in Nova"]
+        D4["D4 · Paged decode<br/>attention"]
     end
     subgraph next["Next"]
         direction LR
-        D4["D4 · Paged decode<br/>attention"] --> L7["L7 · NovaLM<br/>on the GPU"] --> E["E · Triton backend for a<br/>simulated accelerator"]
+        L7["L7 · NovaLM<br/>on the GPU"] --> E["E · Triton backend for a<br/>simulated accelerator"]
     end
     done --> now --> next
 
@@ -606,8 +609,8 @@ flowchart TB
     classDef now fill:#1b2033,stroke:#a5a2ff,color:#e6eaf2
     classDef next fill:#111725,stroke:#34415e,color:#99a6be
     class d1,A,C,Q,M,L,QM,D12 done
-    class D3 now
-    class D4,L7,E next
+    class D4 now
+    class L7,E next
     style done fill:#0c101b,stroke:#242e43,color:#76dac4
     style now fill:#0c101b,stroke:#242e43,color:#a5a2ff
     style next fill:#0c101b,stroke:#242e43,color:#99a6be
@@ -624,13 +627,12 @@ flowchart TB
   and RL rollouts.
 - **QM:** a machine description, AOD sweeps, zones as register allocation, fidelity budgets, and parameter-shift
   gradients with shared prefixes ([QUANTUM_MACHINE.md](docs/QUANTUM_MACHINE.md)).
-- **D1–D2:** `@kernel` functions lowered to Triton IR; the matmul in Nova, pipelined and on tensor cores
-  ([KERNELS.md](docs/KERNELS.md)).
+- **D1–D3:** `@kernel` functions lowered to Triton IR. The matmul and FlashAttention's forward pass are written in
+  Nova, pipelined and on tensor cores, and checked against NumPy on the CPU ([KERNELS.md](docs/KERNELS.md)).
 
-**Now:** D3, FlashAttention's forward pass written in Nova (an online softmax over streamed K and V tiles).
+**Now:** D4, decode attention reading NovaLM's paged KV blocks.
 
 **Next:**
-- D4, decode attention reading NovaLM's paged KV blocks;
 - NovaLM on the GPU with these kernels;
 - a Triton backend for a simulated AI accelerator.
 

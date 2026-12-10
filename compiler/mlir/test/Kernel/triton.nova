@@ -5,6 +5,8 @@
 # RUN: %compile_ttir %t.mm.ttir | FileCheck %s --check-prefix=FP32
 # RUN: nova-compile %S/../../../../examples/kernels/matmul.nova --emit=ttir --kernel=matmul_tf32 -o %t.tf32.ttir
 # RUN: %compile_ttir %t.tf32.ttir | FileCheck %s --check-prefix=TF32
+# RUN: nova-compile %S/../../../../examples/kernels/attention.nova --emit=ttir --kernel=attention_tf32 -o %t.att.ttir
+# RUN: %compile_ttir %t.att.ttir | FileCheck %s --check-prefix=ATT
 #
 # Nova's Triton IR given to Triton's own compiler (docs/KERNELS.md): it parses it with its dialects and takes it to
 # Triton GPU IR, LLVM IR, PTX and a cubin for an A100 (sm_80), no GPU needed. CI installs Triton for this. The
@@ -16,3 +18,6 @@
 # FP32: ptx: 0 mma, {{[1-9][0-9]*}} cp.async
 # TF32: sm_80: matmul_tf32;
 # TF32: ptx: {{[1-9][0-9]*}} mma, {{[1-9][0-9]*}} cp.async
+# FlashAttention's two products on tensor cores, its loop over keys pipelined
+# ATT: sm_80: attention_tf32;
+# ATT: ptx: {{[1-9][0-9]*}} mma, {{[1-9][0-9]*}} cp.async

@@ -89,3 +89,31 @@ func.func @repeat(%x: tensor<64x2xi32>) {
   %b = tile.broadcast %x : tensor<64x2xi32> -> tensor<64x32xi32>
   return
 }
+
+// -----
+
+// The softmax ops
+// CHECK-LABEL: func.func @softmax
+// CHECK: tile.reduce "max" %{{.*}} {axis = 1 : i32} : tensor<64x32xf32> -> tensor<64xf32>
+// CHECK: tile.exp %{{.*}} : tensor<64x32xf32>
+func.func @softmax(%s: tensor<64x32xf32>) {
+  %m = tile.reduce "max" %s {axis = 1 : i32} : tensor<64x32xf32> -> tensor<64xf32>
+  %e = tile.exp %s : tensor<64x32xf32>
+  return
+}
+
+// -----
+
+func.func @reduce_kind(%s: tensor<64x32xf32>) {
+  // expected-error @+1 {{reduces by max or sum, not min}}
+  %m = tile.reduce "min" %s {axis = 1 : i32} : tensor<64x32xf32> -> tensor<64xf32>
+  return
+}
+
+// -----
+
+func.func @reduce_shape(%s: tensor<64x32xf32>) {
+  // expected-error @+1 {{gives the block without axis 0}}
+  %m = tile.reduce "sum" %s {axis = 0 : i32} : tensor<64x32xf32> -> tensor<64xf32>
+  return
+}

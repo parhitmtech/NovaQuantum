@@ -1528,7 +1528,9 @@ namespace {
     // of two, as Triton's); tile.load(x, offsets[, mask]), the floats of a Tensor parameter at the offsets, 0 where the
     // mask is false; tile.store(x, offsets, values[, mask]). 2D blocks (D2): tile.column(b) and tile.row(b) make a 1D
     // block N x 1 or 1 x N, and blocks of those shapes broadcast against each other to N x M; tile.zeros(m, n) is a
-    // block of zeros; tile.dot(a, b, acc) is acc + a @ b on blocks (exact f32), tile.dot_tf32 the same on tensor cores
+    // block of zeros; tile.dot(a, b, acc) is acc + a @ b on blocks (exact f32), tile.dot_tf32 the same on tensor cores.
+    // For softmax (D3): tile.max(b, axis) and tile.sum(b, axis) reduce a Block<float> along an axis; tile.exp(b) and
+    // tile.maximum(a, b) are elementwise; tile.where(mask, a, b) takes a where the mask is true and b elsewhere
     TypeId Typer::call_tile(uint32_t n, const string& method, const vector<uint32_t>& args)
     {
         vector<TypeId> types;
@@ -1609,8 +1611,41 @@ namespace {
                 for (size_t i = 0; i < 3; i++) want(i, block_of(Float), "a Block<float>");
             return block_of(Float);
         }
+        auto floats = [&](size_t i) {  // a Block<float>, or a number (the same in every lane)
+            if (i < types.size() && types[i] != Unknown && element(types[i]) != Float && element(types[i]) != Double)
+                error(args[i], DiagCode::ArgumentType, "argument " + to_string(i + 1) + " of " + label +
+                         " expects floats, not " + name(types[i]));
+        };
+        if (method == "max" || method == "sum")
+        {
+            if (count(2, 2))
+            {
+                want(0, block_of(Float), "a Block<float>");
+                if (!literal(1)) error(args[1], DiagCode::ArgumentType, label + " takes the axis as a number: 0 or 1");
+            }
+            return block_of(Float);
+        }
+        if (method == "exp")
+        {
+            if (count(1, 1)) want(0, block_of(Float), "a Block<float>");
+            return block_of(Float);
+        }
+        if (method == "maximum")
+        {
+            if (count(2, 2)) floats(0), floats(1);
+            return block_of(Float);
+        }
+        if (method == "where")
+        {
+            if (count(3, 3))
+            {
+                want(0, block_of(Bool), "the mask, a Block<bool>");
+                floats(1), floats(2);
+            }
+            return block_of(Float);
+        }
         error(n, DiagCode::NoMethod, "unknown tile method: tile." + method + "() (program_id, arange, load, store, column, row, "
-                 "zeros, dot, dot_tf32)");
+                 "zeros, dot, dot_tf32, max, sum, exp, maximum, where)");
         return Unknown;
     }
 

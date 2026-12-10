@@ -92,4 +92,22 @@ def Tile_DotOp : Tile_Op<"dot", [Pure, AllTypesMatch<["acc", "result"]>]> {
     let hasVerifier = 1;
 }
 
+// %m = tile.reduce max %s {axis = 1} : tensor<64x64xf32> -> tensor<64xf32> : the largest (max) or the sum (sum)
+// along an axis, which the result loses; tile.max(b, axis) and tile.sum(b, axis) in Nova
+def Tile_ReduceOp : Tile_Op<"reduce", [Pure]> {
+    let summary = "a block reduced along an axis, by max or sum";
+    let arguments = (ins RankedTensorOf<[F32]>:$src, StrAttr:$kind, I32Attr:$axis);
+    let results = (outs RankedTensorOf<[F32]>:$result);
+    let assemblyFormat = "$kind $src attr-dict `:` type($src) `->` type($result)";
+    let hasVerifier = 1;
+}
+
+// %e = tile.exp %x : tensor<64x64xf32> : e to the power of each element (math.exp in Triton IR)
+def Tile_ExpOp : Tile_Op<"exp", [Pure, AllTypesMatch<["src", "result"]>]> {
+    let summary = "e to the power of each element";
+    let arguments = (ins RankedTensorOf<[F32]>:$src);
+    let results = (outs RankedTensorOf<[F32]>:$result);
+    let assemblyFormat = "$src attr-dict `:` type($src)";
+}
+
 #endif  // TILE_OPS
