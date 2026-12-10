@@ -241,12 +241,13 @@ arithmetic:
 | Kernel | Does | Its form |
 |---|---|---|
 | `embed` | the token's row of the embedding table | the token read from the device (the last argmax), `int(...)` of a block |
-| `norm_matvec` | `y = W (RMSNorm(x) * w)`: q/k/v (one joined matrix), gate/up (joined), the output layer | each program recomputes the norm (`tile.sqrt`), then 16 rows over 64 columns at a time |
+| `norm_matvec` | `y = W (RMSNorm(x) * w)`: q/k/v (one joined matrix), gate/up (joined) | each program recomputes the norm (`tile.sqrt`), then 1 row over 1024 columns at a time, 8 warps |
+| `norm_matvec_head` | the same for the output layer (49,152 rows for SmolLM2) | 8 rows a program, 1024 columns at a time, 8 warps |
 | `rope` | every head rotated, `rotate_half` | q's heads and k's side by side, one launch; the angles a table indexed by position |
 | `kv_store` | this position's key and value into the paged pool | NovaLM's `kv.rs` layout |
 | `attend` | decode attention over the pool | D4's kernel, for any head dimension up to 64 (masked) |
-| `matvec_add` | `y += W x`: the output projection into the residual | 16 rows a program |
-| `swiglu_matvec_add` | `y += W (silu(gate) * up)`: the down projection into the residual | SwiGLU computed as the projection reads its input |
+| `matvec_add` | `y += W x`: the output projection into the residual | 1 row a program, 1024 columns at a time, 8 warps |
+| `swiglu_matvec_add` | `y += W (silu(gate) * up)`: the down projection into the residual | SwiGLU computed as the projection reads its input; 1 row a program, 1024 columns, 8 warps |
 | `argmax_blocks`, `argmax_final` | the next token, on the device | each block of 1024 logits' largest value and its first index in parallel, then the blocks: the first index of the largest value, as NovaLM's argmax; one number comes back |
 | `advance` | the position and the length, one on | the state `rope`, `kv_store` and `attend` read |
 
@@ -398,8 +399,21 @@ Still to do, by expected payoff:
 - **Done since:** `argmax` in two stages (the blocks of logits in parallel, then the blocks), and a sweep of the
   projection's block shape to run on SOL: `make_sweep.py` writes the same matvec in Nova for 24 shapes (1-16 rows a
   program, 128-2048 columns a step). All are checked against NumPy on the CPU, and `run_sweep_sol.sh` times them at
-  1, 2, 4 and 8 warps on SmolLM2's five projection shapes against cuBLAS (`torch.mv`). Its result picks each
-  projection's shape.
+  1, 2, 4 and 8 warps on SmolLM2's five projection shapes against cuBLAS (`torch.mv`). Its result, on an A100:
+
+| Projection | Fastest shape | Its time | The 4 x 1024 shape's |
+|---|---|---:|---:|
+| q/k/v, 960 x 576 | 1 row x 1024, 4 warps | 9.0 µs | 16.1 µs |
+| gate/up, 3072 x 576 | 1 x 1024, 4 warps | 14.0 µs | 18.6 µs |
+| output, 576 x 576 | 1 x 1024, 8 warps | 8.0 µs | 15.1 µs |
+| down, 576 x 1536 | 1 x 2048, 8 warps (1 x 1024: 10.7) | 10.3 µs | 25.0 µs |
+| output layer, 49,152 x 576 | 8 x 1024, 8 warps | 91.2 µs | 159.5 µs |
+
+  These match or beat cuBLAS. The kernels now take them: one row a program at 1024 columns for the layers'
+  projections, a separate `norm_matvec_head` at 8 rows for the output layer, 8 warps for all four (one
+  compiled kernel serves projections that preferred 4 and 8). One row a program repeats the x load and the norm
+  in every program, but the programs are many and short, and each row's 1024 columns are spread over all the warps. Expected saving:
+  about 1 ms of the 2.5 ms a token.
 - **Split-K for the widest projections** (the 49,152-row output layer, the down projection), and loads staged
   ahead.
 - **bf16 weights,** half the bytes, once latency no longer dominates.

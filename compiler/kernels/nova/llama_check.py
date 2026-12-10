@@ -28,7 +28,8 @@ def cdiv(a, b):
     return (a + b - 1) // b
 
 
-ROWS = 4  # rows a projection's program takes (llama.nova's matvec kernels; NovaLM's gpu.rs ROWS)
+ROWS = 1       # rows a layer projection's program takes (llama.nova's matvec kernels; NovaLM's gpu.rs ROWS)
+HEAD_ROWS = 8  # and the output layer's (norm_matvec_head)
 
 
 class Llama:
@@ -39,7 +40,7 @@ class Llama:
     graph that replays them needs."""
 
     def __init__(self, nova_compile, source, weights_dir):
-        names = ["embed", "norm_matvec", "matvec_add", "swiglu_matvec_add", "rope", "kv_store", "attend",
+        names = ["embed", "norm_matvec", "norm_matvec_head", "matvec_add", "swiglu_matvec_add", "rope", "kv_store", "attend",
                  "argmax_blocks", "argmax_final", "advance"]
         self.k = {n: emit(nova_compile, source, n) for n in names}
         self.c = json.load(open(os.path.join(weights_dir, "config.json")))
@@ -106,8 +107,8 @@ class Llama:
                                          I32(2 * self.mlp), I32(hid), self.eps], (cdiv(2 * self.mlp, ROWS), 1, 1))
                 self.run("swiglu_matvec_add", [P(self.w(p + "mlp.down_proj.weight")), P(gu), P(x), I32(hid),
                                                I32(self.mlp)], (cdiv(hid, ROWS), 1, 1))
-            self.run("norm_matvec", [P(x), P(self.w("model.norm.weight")), P(head), P(logits), I32(self.vocab),
-                                     I32(hid), self.eps], (cdiv(self.vocab, ROWS), 1, 1))
+            self.run("norm_matvec_head", [P(x), P(self.w("model.norm.weight")), P(head), P(logits), I32(self.vocab),
+                                          I32(hid), self.eps], (cdiv(self.vocab, HEAD_ROWS), 1, 1))
             self.run("argmax_blocks", [P(logits), P(best), P(at), I32(self.vocab)], (nb, 1, 1))
             self.run("argmax_final", [P(best), P(at), P(token), I32(nb)], (1, 1, 1))
             self.run("advance", [P(state)], (1, 1, 1))
