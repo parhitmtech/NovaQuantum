@@ -644,7 +644,7 @@ flowchart TB
 - On an A100 it generates SmolLM2-135M's tokens exactly as the CPU does (73 of 73, logits within 7.7e-6).
 - Fused (213 launches a token, from 483) and with the next token chosen on the device, it runs at **157.8 tokens/s**.
   That is 2.9x the CPU and 2.2x the first GPU version, and generation on the GPU alone gives the CPU's tokens. A CUDA
-  graph per step, more work per launch, and batching come next.
+  graph per step (written, awaiting a SOL run), more work per launch, and batching come next.
 
 **Next:**
 - a Triton backend for a simulated AI accelerator.
