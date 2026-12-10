@@ -724,7 +724,7 @@ mlir::Value Lowerer::kernel_call(uint32_t n)
         if (!kernel_common(n, all)) return nullptr;
         return builder.create<mlir::arith::SelectOp>(at, all[0], all[1], all[2]);
     }
-    if (method == "load" || method == "store" || method == "load_int")
+    if (method == "load" || method == "store" || method == "load_int" || method == "load_bf16")
     {
         llvm::SmallVector<mlir::Value> v;
         for (uint32_t a : args) v.push_back(kernel_expr(a));
@@ -756,6 +756,15 @@ mlir::Value Lowerer::kernel_call(uint32_t n)
             mlir::Value p = builder.create<tile::PtrCastOp>(at, tile::PtrType::get(builder.getContext(), i32), v[0]);
             auto t = mlir::RankedTensorType::get(offsets.getShape(), i32);
             return builder.create<tile::LoadOp>(at, t, p, v[1], v.size() > 2 ? v[2] : mlir::Value());
+        }
+        if (method == "load_bf16")  // the same address as bf16 (tt.bitcast), a load, then each widened to f32
+        {
+            auto bf16 = builder.getBF16Type();
+            mlir::Value p = builder.create<tile::PtrCastOp>(at, tile::PtrType::get(builder.getContext(), bf16), v[0]);
+            auto t = mlir::RankedTensorType::get(offsets.getShape(), bf16);
+            mlir::Value x = builder.create<tile::LoadOp>(at, t, p, v[1], v.size() > 2 ? v[2] : mlir::Value());
+            auto f = mlir::RankedTensorType::get(offsets.getShape(), builder.getF32Type());
+            return builder.create<mlir::arith::ExtFOp>(at, f, x);
         }
         builder.create<tile::StoreOp>(at, v[0], v[1], v[2], v.size() > 3 ? v[3] : mlir::Value());
         return nullptr;

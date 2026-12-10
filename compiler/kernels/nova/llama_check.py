@@ -21,7 +21,7 @@ import tempfile
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from ttir_interp import F32, I32, Ptr, emit  # noqa: E402
+from ttir_interp import F32, I32, Ptr, emit, to_bf16  # noqa: E402
 
 
 def cdiv(a, b):
@@ -57,10 +57,16 @@ class Llama:
     token kept on the device (argmax writes it, embed reads it). So every step's launches are the same, as the CUDA
     graph that replays them needs."""
 
-    def __init__(self, nova_compile, source, weights_dir):
+    # The kernels that read a matrix: with bf16 matrices, their *_bf16 versions run instead (as gpu.rs launches them)
+    MATRIX = {"embed", "norm_matvec", "matvec", "matvec_head", "matvec_add", "swiglu_matvec_add"}
+
+    def __init__(self, nova_compile, source, weights_dir, bf16=False):
         names = ["embed", "norm_matvec", "rmsnorm", "matvec", "matvec_head", "matvec_add", "swiglu_matvec_add",
                  "rope_store", "attend_split", "attend_combine", "argmax_blocks", "argmax_final", "advance"]
-        self.k = {n: emit(nova_compile, source, n) for n in names}
+        self.bf16 = bf16
+        self.k = {n: emit(nova_compile, source, n + ("_bf16" if bf16 and n in self.MATRIX else "")) for n in names}
+        # a matrix as the GPU holds it: f32, or bf16 bits (exact for a model stored in bf16)
+        self.m = (lambda a: to_bf16(a)) if bf16 else (lambda a: a)
         self.c = json.load(open(os.path.join(weights_dir, "config.json")))
         self.w = lambda name: np.load(os.path.join(weights_dir, name + ".npy")).ravel().astype(F32)
         c = self.c
@@ -74,8 +80,8 @@ class Llama:
         self.joined = {}
         for l in range(self.layers):  # as gpu.rs joins them when it loads the model
             p = "model.layers.%d." % l
-            self.joined[l] = (np.concatenate([self.w(p + "self_attn.%s_proj.weight" % x) for x in "qkv"]),
-                              np.concatenate([self.w(p + "mlp.%s_proj.weight" % x) for x in ("gate", "up")]))
+            self.joined[l] = (self.m(np.concatenate([self.w(p + "self_attn.%s_proj.weight" % x) for x in "qkv"])),
+                              self.m(np.concatenate([self.w(p + "mlp.%s_proj.weight" % x) for x in ("gate", "up")])))
 
     def run(self, name, args, grid):
         self.launches += 1
@@ -95,8 +101,8 @@ class Llama:
         table = np.random.default_rng(3).permutation(blocks).astype(I32)  # one sequence, its blocks shuffled
         capacity = len(tokens)
         cos, sin, _ = self.tables(capacity)
-        embed = self.w("model.embed_tokens.weight")
-        head = embed if self.tied else self.w("lm_head.weight")
+        embed = self.m(self.w("model.embed_tokens.weight"))
+        head = embed if self.tied else self.m(self.w("lm_head.weight"))
         token = np.zeros(1, F32)  # the device's token: argmax writes it, embed reads it
         state = np.array([0, 1], F32)  # the position and the length after it
         x, xn, qkv, att = np.zeros(hid, F32), np.zeros(hid, F32), np.zeros(qkv_rows, F32), np.zeros(H * D, F32)
@@ -116,13 +122,13 @@ class Llama:
                 self.run("rope_store", [P(qkv), P(cos), P(sin), P(state), P(pool_k), P(pool_v), P(table), I32(H),
                                         I32(KV), I32(D), I32(l), I32(L)], (H + KV, 1, 1))
                 attend(self.run, qkv, pool_k, pool_v, table, state[1:], att, capacity, l, L, H, KV, D)
-                self.run("matvec_add", [P(self.w(p + "self_attn.o_proj.weight")), P(att), P(x), I32(hid), I32(H * D)],
+                self.run("matvec_add", [P(self.m(self.w(p + "self_attn.o_proj.weight"))), P(att), P(x), I32(hid), I32(H * D)],
                          (cdiv(hid, ROWS), 1, 1))
                 self.run("rmsnorm", [P(x), P(self.w(p + "post_attention_layernorm.weight")), P(xn), I32(hid),
                                      self.eps], (1, 1, 1))
                 self.run("matvec", [P(wgu), P(xn), P(gu), I32(2 * self.mlp), I32(hid)],
                          (cdiv(2 * self.mlp, ROWS), 1, 1))
-                self.run("swiglu_matvec_add", [P(self.w(p + "mlp.down_proj.weight")), P(gu), P(x), I32(hid),
+                self.run("swiglu_matvec_add", [P(self.m(self.w(p + "mlp.down_proj.weight"))), P(gu), P(x), I32(hid),
                                                I32(self.mlp)], (cdiv(hid, ROWS), 1, 1))
             self.run("rmsnorm", [P(x), P(self.w("model.norm.weight")), P(xn), I32(hid), self.eps], (1, 1, 1))
             self.run("matvec_head", [P(head), P(xn), P(logits), I32(self.vocab), I32(hid)],
@@ -174,18 +180,21 @@ def main():
     p.add_argument("--model", help="a weights file (.nvw); NovaLM's tiny model if none")
     p.add_argument("--tokens", type=int, nargs="+", default=[5, 17, 9, 200, 33, 33, 101, 7])
     p.add_argument("--tolerance", type=float, default=1e-4, help="relative to the logits' largest magnitude")
+    p.add_argument("--bf16", action="store_true",
+                   help="the matrices in bf16, through the *_bf16 kernels (the tiny model then stored in bf16 too)")
     a = p.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         model = a.model
         if not model:
             model = os.path.join(tmp, "tiny.nvw")
-            subprocess.run([a.novalm, "tiny", model], check=True, capture_output=True)
+            subprocess.run([a.novalm, "tiny", model] + (["1", "--bf16"] if a.bf16 else []), check=True,
+                           capture_output=True)
         dump = os.path.join(tmp, "weights")
         subprocess.run([a.novalm, "dump", model, dump], check=True, capture_output=True)
         ref = subprocess.run([a.novalm, "logits", model] + [str(t) for t in a.tokens], check=True,
                              capture_output=True, text=True).stdout.split("\n")
         ref = [np.array([float(x) for x in line.split()], F32) for line in ref if line.strip()]
-        llama = Llama(a.nova_compile, os.path.join(root, "examples", "kernels", "llama.nova"), dump)
+        llama = Llama(a.nova_compile, os.path.join(root, "examples", "kernels", "llama.nova"), dump, a.bf16)
         got, argmaxes = llama.logits(a.tokens)
     worst, same = 0.0, 0
     for pos, (g, r) in enumerate(zip(got, ref)):
@@ -193,8 +202,9 @@ def main():
         worst = max(worst, err)
         same += int(np.argmax(g) == np.argmax(r) == argmaxes[pos])  # the device's argmax too
     name = os.path.basename(a.model) if a.model else "NovaLM's tiny model"
-    print("%s (%d layers, hidden %d, %d heads on %d KV heads of %d): %d tokens" %
-          (name, llama.layers, llama.hidden, llama.heads, llama.kv_heads, llama.hd, len(a.tokens)))
+    print("%s (%d layers, hidden %d, %d heads on %d KV heads of %d), %s matrices: %d tokens" %
+          (name, llama.layers, llama.hidden, llama.heads, llama.kv_heads, llama.hd, "bf16" if a.bf16 else "f32",
+           len(a.tokens)))
     print("largest difference from NovaLM's logits, relative: %.2e (within %.0e)" % (worst, a.tolerance))
     print("the same next token at %d of %d positions (the argmax kernel's too); %d launches a token"
           % (same, len(a.tokens), llama.launches // len(a.tokens)))

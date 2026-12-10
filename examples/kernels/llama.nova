@@ -28,6 +28,8 @@
 #   argmax_final        the next token from those (up to 1024 blocks): one number comes back to the host. One
 #                       program walking all the logits took 81 us on an A100; two stages take a few
 #   advance             the position and the length, on the device, one on
+#   *_bf16              embed and the five projections again, their weights read as bf16 (tile.load_bf16): half the
+#                       bytes, the same arithmetic
 #
 # Nothing in a step depends on the host: the position and length are a state on the device (state[0], state[1]) that
 # rope_store and attend_split read and advance moves on, and the token is read by embed from where argmax left it. So a
@@ -223,6 +225,79 @@ def argmax_final(Tensor best, Tensor at, Tensor out, int blocks):
 def advance(Tensor state):
     Block<int> i = tile.arange(0, 2)
     tile.store(state, i, tile.load(state, i) + 1.0)
+
+# The same six kernels for bf16 weights: each reads its matrix (or the embedding table) with tile.load_bf16, two bytes
+# an element, widened to f32 for the arithmetic, which is unchanged. Only the matrices are bf16; the norms' weights,
+# the activations and the KV cache stay f32. For a model stored in bf16 (SmolLM2 is) the values are exactly the CPU's.
+
+@kernel
+def embed_bf16(Tensor table, Tensor token, Tensor out, int hidden):
+    Block<int> r = tile.program_id(0) * 64 + tile.arange(0, 64)
+    Block<int> t = int(tile.load(token, r * 0))
+    tile.store(out, r, tile.load_bf16(table, t * hidden + r, r < hidden), r < hidden)
+
+@kernel
+def norm_matvec_bf16(Tensor x, Tensor nw, Tensor w, Tensor y, int rows, int cols, float eps):
+    Block<int> c0 = tile.arange(0, 1024)
+    Block<float> squares = tile.zeros(1)
+    for (int c = 0; c < cols; c += 1024):
+        Block<float> part = tile.load(x, c + c0, c + c0 < cols)
+        squares = squares + tile.sum(tile.row(part * part), 1)
+    Block<float> inv = 1.0 / tile.sqrt(squares / float(cols) + eps)
+    Block<int> r = tile.program_id(0) * 1 + tile.arange(0, 1)
+    Block<float> acc = tile.zeros(1)
+    for (int d = 0; d < cols; d += 1024):
+        Block<int> cc = d + c0
+        Block<float> xb = tile.load(x, cc, cc < cols) * inv * tile.load(nw, cc, cc < cols)
+        Block<float> wb = tile.load_bf16(w, tile.column(r) * cols + tile.row(cc), tile.column(r) < rows and tile.row(cc) < cols)
+        acc = acc + tile.sum(wb * tile.row(xb), 1)
+    tile.store(y, r, acc, r < rows)
+
+@kernel
+def matvec_bf16(Tensor w, Tensor x, Tensor y, int rows, int cols):
+    Block<int> r = tile.program_id(0) + tile.arange(0, 1)
+    Block<int> c0 = tile.arange(0, 1024)
+    Block<float> acc = tile.zeros(1)
+    for (int c = 0; c < cols; c += 1024):
+        Block<int> cc = c + c0
+        Block<float> wb = tile.load_bf16(w, tile.column(r) * cols + tile.row(cc), tile.column(r) < rows and tile.row(cc) < cols)
+        acc = acc + tile.sum(wb * tile.row(tile.load(x, cc, cc < cols)), 1)
+    tile.store(y, r, acc, r < rows)
+
+@kernel
+def matvec_head_bf16(Tensor w, Tensor x, Tensor y, int rows, int cols):
+    Block<int> r = tile.program_id(0) * 8 + tile.arange(0, 8)
+    Block<int> c0 = tile.arange(0, 1024)
+    Block<float> acc = tile.zeros(8)
+    for (int c = 0; c < cols; c += 1024):
+        Block<int> cc = c + c0
+        Block<float> wb = tile.load_bf16(w, tile.column(r) * cols + tile.row(cc), tile.column(r) < rows and tile.row(cc) < cols)
+        acc = acc + tile.sum(wb * tile.row(tile.load(x, cc, cc < cols)), 1)
+    tile.store(y, r, acc, r < rows)
+
+@kernel
+def matvec_add_bf16(Tensor w, Tensor x, Tensor y, int rows, int cols):
+    Block<int> r = tile.program_id(0) + tile.arange(0, 1)
+    Block<int> c0 = tile.arange(0, 1024)
+    Block<float> acc = tile.zeros(1)
+    for (int c = 0; c < cols; c += 1024):
+        Block<int> cc = c + c0
+        Block<float> wb = tile.load_bf16(w, tile.column(r) * cols + tile.row(cc), tile.column(r) < rows and tile.row(cc) < cols)
+        acc = acc + tile.sum(wb * tile.row(tile.load(x, cc, cc < cols)), 1)
+    tile.store(y, r, tile.load(y, r, r < rows) + acc, r < rows)
+
+@kernel
+def swiglu_matvec_add_bf16(Tensor w, Tensor gu, Tensor y, int rows, int cols):
+    Block<int> r = tile.program_id(0) + tile.arange(0, 1)
+    Block<int> c0 = tile.arange(0, 1024)
+    Block<float> acc = tile.zeros(1)
+    for (int c = 0; c < cols; c += 1024):
+        Block<int> cc = c + c0
+        Block<float> g = tile.load(gu, cc, cc < cols)
+        Block<float> xb = g / (1.0 + tile.exp(-g)) * tile.load(gu, cols + cc, cc < cols)
+        Block<float> wb = tile.load_bf16(w, tile.column(r) * cols + tile.row(cc), tile.column(r) < rows and tile.row(cc) < cols)
+        acc = acc + tile.sum(wb * tile.row(xb), 1)
+    tile.store(y, r, tile.load(y, r, r < rows) + acc, r < rows)
 
 ignite:
     print("a Llama decode step as kernels: compiler/kernels/nova/llama_check.py runs them against NovaLM")

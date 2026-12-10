@@ -480,7 +480,16 @@ Still to do, by expected payoff:
   profile now runs the timed run's length, so the two agree.
 - **Split-K for the widest projections** (the 49,152-row output layer, the down projection), and loads staged
   ahead.
-- **bf16 weights,** half the bytes, once latency no longer dominates.
+- **Done since: bf16 weights.** The projections were 67% of the time and read every weight as four bytes. A new
+  `tile.load_bf16(x, offsets[, mask])` reads a Tensor parameter's memory as bf16: the compiler casts the pointer
+  (`tt.bitcast` to `!tt.ptr<bf16>`), loads, and widens each element to f32 (`arith.extf`), so the arithmetic is
+  unchanged and only the bytes read are halved. `llama.nova` has a `_bf16` version of each kernel that reads a
+  matrix (`embed`, `norm_matvec`, `matvec`, `matvec_head`, `matvec_add`, `swiglu_matvec_add`); the norms' weights,
+  the activations and the KV cache stay f32. NovaLM's `GpuModel::new(.., bf16)` uploads the matrices as bf16 and
+  launches those kernels. SmolLM2 is stored in bf16, so its bf16 matrices hold exactly the values the CPU computes
+  with, and `gpu-check` runs a bf16 model twice: with f32 matrices, then with bf16. In CI, `llama_check.py --bf16`
+  runs the bf16 kernels on NovaLM's tiny model stored in bf16 (`novalm tiny OUT 1 --bf16`) against NovaLM's
+  logits, and the interpreter reads bf16 as the upper half of an f32's bits.
 - **Batching:** the L4 scheduler's sequences become `attend`'s grid axis, and the projections `tile.dot` (tensor
   cores).
 
