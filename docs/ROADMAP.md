@@ -274,8 +274,8 @@ On an A100 (SOL) both ran:
   against the CPU's 57.6, launch-bound at 483 launches a token.
 - **D1–D4:** every kernel matches PyTorch. Their speeds are in KERNELS.md §8.
 
-Fused since (213 launches a token, the next token chosen on the device), it runs at 157.8 tokens/s: 2.9x the CPU,
-with the CPU's tokens.
+Fused since, with the next token chosen on the device, projections 1024 columns at a time and one CUDA graph a step,
+it runs at 384.3 tokens/s, 6.8x the CPU, with the CPU's tokens.
 
 Next: a CUDA graph per step, more work per launch, and batching, then the kernel gaps (TF32 tile sizes, decode per
 KV head).

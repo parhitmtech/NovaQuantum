@@ -358,15 +358,32 @@ over 214 of them, some 28 µs each. A projection is a few dozen programs (36 for
 `tt.dot`, not these (0 `cp.async` in every kernel's PTX). So it is memory latency, one load at a time, with most of
 the GPU idle.
 
-The next change follows from that, and is made (not yet measured): the projections' blocks are 1024 columns wide,
+The next change followed from that: the projections' blocks are 1024 columns wide,
 so a projection of 576 columns is one step (it was 9) and the down projection two (it was 24), and a program takes
 4 rows, so a 576-row projection is 144 programs in flight (it was 36). The 4 x 1024 tiles spill no registers (no
 local loads or stores in the PTX). `PROFILE=1 sbatch run_llama_sol.sh ...` adds each kernel's GPU time from NVIDIA's
 `nsys`, to confirm where a token's time goes.
 
+Measured on the A100 (SOL, SmolLM2-135M), every version giving the CPU's tokens:
+
+| Version | Launches a token | Tokens/s |
+|---|---:|---:|
+| First: a kernel per operation | 483 | 72.3 |
+| Fused, the token on the device | 214 | 155.3 |
+| Fused, one CUDA graph a step | 1 | 161.5 |
+| **Projections 1024 columns at a time, 4 rows a program** | 214 | **349.0** |
+| **The same, one CUDA graph a step** | 1 | **384.3** |
+| CPU, one thread (the reference) | | 56-58 |
+
+The wide blocks gave 2.4x, where the graph had given 4%: the cost was each program's chain of loads, as the graph's
+result had said. 384 tokens/s is 2.6 ms a token, 5.3x the first version and 6.8x one CPU thread. Reading every f32
+weight once is about 0.36 ms on an A100, so there is still a large gap to the bandwidth bound.
+
 Still to do, by expected payoff:
-- **Shorter latency chains.** Column blocks of 1024 and 4 rows a program (made, awaiting SOL), then split-K for the
-  widest. The graph showed this, not launches, is the bottleneck.
+- **A profile first.** Each kernel's share of the 2.6 ms (`nsys`, once SOL's module for it is found), so the next
+  change goes where the time is.
+- **Split-K for the widest projections** (the 49,152-row output layer, the down projection), and loads staged
+  ahead.
 - **bf16 weights,** half the bytes, once latency no longer dominates.
 - **Batching:** the L4 scheduler's sequences become `attend`'s grid axis, and the projections `tile.dot` (tensor
   cores).

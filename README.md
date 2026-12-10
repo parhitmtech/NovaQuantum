@@ -642,10 +642,9 @@ flowchart TB
 
 **Now:** NovaLM on the GPU with these kernels, and making it fast.
 - On an A100 it generates SmolLM2-135M's tokens exactly as the CPU does (73 of 73, logits within 7.7e-6).
-- Fused (213 launches a token, from 483) and with the next token chosen on the device, it runs at **157.8 tokens/s**.
-  That is 2.9x the CPU and 2.2x the first GPU version, and generation on the GPU alone gives the CPU's tokens. A CUDA
-  graph per step works (one launch a token) but gains only 4% (161.5 tokens/s): the time is memory latency inside
-  the kernels, which wider column blocks (made, awaiting a SOL run) address next.
+- Fused, with the next token chosen on the device, its projections 1024 columns at a time and one CUDA graph a step,
+  it runs at **384 tokens/s**. That is 6.8x the CPU and 5.3x the first GPU version (72 tokens/s), and generation on
+  the GPU alone gives exactly the CPU's tokens.
 
 **Next:**
 - a Triton backend for a simulated AI accelerator.
