@@ -13,7 +13,9 @@ Status:
 - **D4 built:** `tile.load_int`, and decode attention over NovaLM's paged KV cache, written in Nova (§6).
 - **L7, the CPU-checkable part, built:** NovaLM's whole decode step written as Nova kernels, checked against NovaLM
   on SmolLM2-135M (§7).
-- **Next:** the rest of L7, launching these kernels from NovaLM on a GPU, which needs SOL.
+- **L7, the GPU side, written:** NovaLM launches these kernels through the CUDA driver (§7). It is not yet run on a
+  GPU.
+- **Next:** that run on SOL (`run_llama_sol.sh`), and the timings of D1–D4 (`run_sol.sh`).
 
 ## 1. A kernel
 
@@ -265,7 +267,26 @@ GPU run of these kernels needs only the launches. That remains:
 - the pool on the GPU;
 - the L4 scheduler batching sequences per step (the grids gain a sequence axis, which `attend` has already).
 
-That part needs SOL to write and to check.
+**The GPU side** (NovaLM's `src/gpu.rs`, written, not yet run on a GPU):
+- **No CUDA at build time.** The CUDA driver API is opened at run time (`dlopen("libcuda.so.1")`), so NovaLM keeps
+  no dependencies and builds anywhere.
+- **The kernels as cubins.** `compile_ttir.py --out DIR` writes each kernel as `NAME.cubin` with its launch facts in
+  `NAME.json` (warps and shared memory; Triton 3.2's kernels take exactly their arguments, no hidden scratch).
+- **The forward pass.** The weights go to the device as f32 once, and the KV pool lives there in `kv.rs`'s layout.
+  `GpuModel::forward` launches the kernels in `model.rs`'s order, about 12 launches a layer.
+- **The check.** `novalm gpu-check MODEL KERNELS` runs the GPU's forward pass beside the CPU's, step by step. It
+  compares every step's logits and next token, and prints both one's tokens per second.
+- **The SOL job.** `compiler/kernels/nova/run_llama_sol.sh MODEL` compiles the eight kernels on the node and runs
+  the check.
+
+Compiling every kernel to a cubin found a bug the CPU check could not: Triton's GPU lowering has no rule for
+`arith.negf` on blocks (Triton's own front end writes `0 - x`), and SwiGLU's `exp(-g)` used it. The export now
+writes negation as `0 - x`, and CI compiles all eight kernels to cubins, not just one.
+
+What a GPU run will show, and what comes after:
+- **Launch overhead first.** About 360 small launches per token for SmolLM2 at batch 1. The fixes are fusing them
+  (RMSNorm into the next projection, the three projections into one) and CUDA graphs.
+- **Batching:** the L4 scheduler's sequences become `attend`'s grid axis, and the projections become `tile.dot`.
 
 ## 8. Decisions
 

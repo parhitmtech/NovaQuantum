@@ -155,9 +155,13 @@ class Writer
                     << name(c.getLhs()) << ", " << name(c.getRhs()) << " : " << type(c.getLhs().getType()) << "\n";
                 return success();
             }
-            if (auto n = dyn_cast<arith::NegFOp>(op))
+            if (auto n = dyn_cast<arith::NegFOp>(op))  // as 0 - x: Triton's GPU lowering has no arith.negf on blocks
             {
-                out << pad << define(n) << " = arith.negf " << name(n.getOperand()) << " : " << type(n.getType()) << "\n";
+                std::string zero = fresh(), t = type(n.getType());
+                bool block = isa<RankedTensorType>(n.getType());
+                out << pad << zero << " = arith.constant " << (block ? "dense<0.000000e+00>" : "0.000000e+00") << " : "
+                    << t << "\n";
+                out << pad << define(n) << " = arith.subf " << zero << ", " << name(n.getOperand()) << " : " << t << "\n";
                 return success();
             }
             if (isa<arith::SIToFPOp, arith::FPToSIOp>(op))
