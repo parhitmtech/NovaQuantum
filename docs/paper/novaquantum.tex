@@ -151,6 +151,7 @@ pass.
 
 \begin{figure}[t]
 \centering
+\resizebox{\textwidth}{!}{%
 \begin{tikzpicture}[node distance=5mm and 6mm, every node/.style={font=\small},
   box/.style={draw, rounded corners=2pt, align=center, minimum height=8mm, fill=blue!5},
   q/.style={draw, rounded corners=2pt, align=center, minimum height=8mm, fill=violet!8},
@@ -172,7 +173,7 @@ pass.
 \draw[arr] (fe.south) |- (qn.west); \draw[arr] (qn) -- (nat); \draw[arr] (nat) -- (sch); \draw[arr] (sch) -- (atom);
 \draw[arr] (fe.north) |- (tile.west); \draw[arr] (tile) -- (ttir); \draw[arr] (ttir) -- (gpu);
 \draw[arr, dashed] (sch.north) -- node[right, font=\scriptsize]{simulate} (llvm.south);
-\end{tikzpicture}
+\end{tikzpicture}}
 \caption{The three compilation paths. Ordinary code lowers through the \texttt{nova} dialect to LLVM. Quantum
 circuits lower through \texttt{qnova} to hardware instructions, and are also compiled to native code that runs them on
 a statevector simulator. \texttt{@kernel} functions lower through the \texttt{tile} dialect to Triton IR.}
@@ -452,6 +453,7 @@ programs give the same probabilities as the circuits as written.
 \caption{Benchmark circuits compiled for the neutral-atom machine. Gate and move times are those of the timed
 hardware program, without the final readout.}
 \label{tab:quantum}
+\small\setlength{\tabcolsep}{4pt}
 \begin{tabular}{lrrrrrrrr}
 \toprule
 Circuit & Qubits & Native & Compiled & Saved & Moves & Layers & Gate time & Move time \\
@@ -498,6 +500,7 @@ and calling PyTorch's attention.
 \centering
 \caption{Nova's kernels against PyTorch on an NVIDIA A100. Best of a few launch configurations for each.}
 \label{tab:kernels}
+\small\setlength{\tabcolsep}{4pt}
 \begin{tabular}{llrrr}
 \toprule
 Kernel & Problem & Nova & Reference & Ratio \\
@@ -523,6 +526,7 @@ step by step, each step chosen from a profile.
 \caption{SmolLM2-135M decoding on one A100 with kernels written in Nova. Every version produces exactly the CPU's
 tokens. ``Graph'' replays each token's launches as one CUDA graph.}
 \label{tab:llm}
+\small
 \begin{tabular}{lrrr}
 \toprule
 Version & Launches per token & Tokens/s & With graph \\
