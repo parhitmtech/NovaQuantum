@@ -218,7 +218,8 @@ def matmul_tf32(Tensor a, Tensor b, Tensor c, int M, int N, int K):
   `decode.nova` reads keys and values through NovaLM's paged KV cache. A NumPy interpreter of the Triton IR checks
   every kernel's numbers in CI.
 - **A whole language model.** `llama.nova` is every step of a Llama model's forward pass for one token, written as
-  14 kernels. On SmolLM2-135M it reproduces NovaLM's CPU results to within 5e-6, with the same next token every time.
+  13 kernels, with bf16 versions of the six that read weights. On SmolLM2-135M it reproduces NovaLM's CPU
+  results to within 5e-6, with the same next token every time.
 - **Measured on an A100.** Vector add reaches 99% of PyTorch's bandwidth, and the FP32 matmul 81% of cuBLAS at
   4096³. Every kernel matches PyTorch. The TF32 matmul (32% of cuBLAS) and FP32 attention (33% of PyTorch's) still
   need larger tiles. Details are in [docs/KERNELS.md](docs/KERNELS.md#8-on-the-gpu-the-first-measurements).

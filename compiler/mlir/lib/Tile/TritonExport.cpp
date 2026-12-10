@@ -164,7 +164,7 @@ class Writer
                 out << pad << define(n) << " = arith.subf " << zero << ", " << name(n.getOperand()) << " : " << t << "\n";
                 return success();
             }
-            if (isa<arith::SIToFPOp, arith::FPToSIOp>(op))
+            if (isa<arith::SIToFPOp, arith::FPToSIOp, arith::ExtFOp>(op))  // extf: bf16 weights widened to f32
             {
                 std::string from = name(op.getOperand(0));
                 out << pad << define(op.getResult(0)) << " = " << op.getName() << " " << from << " : "
@@ -199,7 +199,7 @@ class Writer
                     return success();
                 }
                 std::string zero = fresh();  // where the mask is false: 0
-                bool floats = l.getType().getElementType().isF32();
+                bool floats = isa<FloatType>(l.getType().getElementType());
                 out << pad << zero << " = arith.constant dense<" << (floats ? "0.000000e+00" : "0") << "> : "
                     << type(l.getType()) << "\n";
                 out << pad << define(l) << " = tt.load " << at << ", " << name(l.getMask()) << ", " << zero << " : "

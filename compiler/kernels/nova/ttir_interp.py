@@ -17,6 +17,13 @@ import sys
 import numpy as np
 
 F32, I32 = np.float32, np.int32
+BF16 = np.uint16  # bf16 has no NumPy type: its bits, the upper half of an f32's
+
+
+def to_bf16(x):
+    """f32 to bf16 bits, rounded to nearest even, as PyTorch rounds"""
+    bits = np.asarray(x, F32).view(np.uint32)
+    return ((bits + 0x7FFF + ((bits >> 16) & 1)) >> 16).astype(BF16)
 
 
 class Ptr:
@@ -116,8 +123,12 @@ class Kernel:
             m = re.match(r"(dense<)?([^>: ]+)>? : (\S+)", operands)
             assert m, operands
             text, t = m.group(2), m.group(3)
-            dtype = F32 if "f32" in t else (bool if "i1" in t else I32)
-            x = dtype(float(text)) if dtype is F32 else (text == "true" if dtype is bool else I32(int(text)))
+            if "bf16" in t:  # a masked bf16 load's other value: only zero, whose bits are 0
+                assert float(text) == 0.0, operands
+                dtype, x = BF16, BF16(0)
+            else:
+                dtype = F32 if "f32" in t else (bool if "i1" in t else I32)
+                x = dtype(float(text)) if dtype is F32 else (text == "true" if dtype is bool else I32(int(text)))
             env[target] = np.full(shape_of(t), x, dtype) if m.group(1) else x
         elif name == "tt.get_program_id":
             env[target] = I32(pid["xyz".index(operands[0])])
@@ -139,7 +150,7 @@ class Kernel:
                 np.broadcast_to(v, shape_of(t)).copy()
         elif name == "tt.bitcast":  # a pointer read as other elements: the buffer viewed as them
             x, t = operands.split(" : ")[0], operands.split(" -> ")[1]
-            dtype = I32 if "i32" in t else F32
+            dtype = I32 if "i32" in t else (BF16 if "bf16" in t else F32)
             env[target] = Ptr(val(x).buf.view(dtype), val(x).offsets)
         elif name == "tt.addptr":
             p, o = [s.strip() for s in operands.split(" : ")[0].split(",")]
@@ -174,6 +185,9 @@ class Kernel:
             env[target] = np.where(val(c), val(a), val(b))
         elif name == "arith.negf":
             env[target] = -val(operands.split(" : ")[0])
+        elif name == "arith.extf":  # bf16 (its bits, as uint16) widened to f32: the bits in the upper half
+            x = np.asarray(val(operands.split(" : ")[0]), BF16)
+            env[target] = (x.astype(np.uint32) << 16).view(F32)
         elif name in ("arith.sitofp", "arith.fptosi"):
             x = val(operands.split(" : ")[0])
             env[target] = np.asarray(x).astype(F32 if name == "arith.sitofp" else I32)
