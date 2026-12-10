@@ -574,8 +574,8 @@ way in eager PyTorch, decodes 38.5 tokens per second in FP32 and 41.4 in bf16; N
 FP32. Its FP32 output is the same text, word for word, an independent check of the GPU path. Its bf16 text differs
 because it also computes in bf16, whereas our bf16 path reads bf16 weights into FP32 arithmetic and keeps the CPU's
 tokens. Eager PyTorch launches hundreds of small operations from Python each step, so this comparison mostly measures
-that overhead; the fairer reference, \texttt{transformers} compiled with \texttt{torch.compile} and CUDA graphs, is
-being measured.
+that overhead. The fairer reference, the same decoding step written out in PyTorch, compiled with
+\texttt{torch.compile} and captured as one CUDA graph, is being measured.
 
 \subsection{NovaLM and NovaDB}
 
