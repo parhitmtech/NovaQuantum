@@ -1,22 +1,27 @@
 #!/bin/bash
-# NovaLM's forward pass on a SOL GPU with Nova's kernels (docs/KERNELS.md, L7): each kernel of llama.nova compiled to
-# Triton IR here and to a cubin by Triton, then `novalm gpu-check`: every step's logits and next token against
-# NovaLM's CPU forward pass, and both one's tokens per second.
-#   sbatch run_llama_sol.sh MODEL.nvw [PYTHON]      MODEL: a NovaLM weights file (novalm convert, or novalm tiny)
-#SBATCH -p public
-#SBATCH -G a100:1
-#SBATCH -t 0-00:30
-#SBATCH -o nova-llama-%j.out
+# NovaLM's forward pass on a SOL GPU with Nova's kernels (docs/KERNELS.md, L7): the eight kernels' Triton IR (ttir/)
+# compiled to cubins by Triton, then `novalm gpu-check`: every step's logits and next token against NovaLM's CPU
+# forward pass, and both one's tokens per second. From this directory on SOL:
+#   sbatch run_llama_sol.sh PATH/smollm2-135m.nvw
+# NovaLM's tool is built here with cargo first if it is not yet (Rust: `module load rust`, or rustup in your home).
+# The output lands in nova-llama-<job id>.out here.
+#SBATCH --job-name=nova-llama
+#SBATCH --partition=public
+#SBATCH --qos=public
+#SBATCH --gres=gpu:a100:1
+#SBATCH --time=0-00:30:00
+#SBATCH --output=nova-llama-%j.out
 set -e
-cd "$(dirname "$0")"
-MODEL=${1:?a NovaLM weights file}
-PY=${2:-python}
-NOVA_COMPILE=${NOVA_COMPILE:-../../../build/mlir/bin/nova-compile}
+cd "${SLURM_SUBMIT_DIR:-.}"
+MODEL=${1:?give a NovaLM weights file: sbatch run_llama_sol.sh PATH/smollm2-135m.nvw}
+source ./python_env.sh
 NOVALM=${NOVALM:-../../third_party/NovaLM/target/release/novalm}
-[ -x "$NOVALM" ] || cargo build --release --manifest-path ../../third_party/NovaLM/Cargo.toml --bin novalm
+if [ ! -x "$NOVALM" ]; then
+    command -v cargo >/dev/null || module load rust 2>/dev/null || source "$HOME/.cargo/env"
+    cargo build --release --manifest-path ../../third_party/NovaLM/Cargo.toml --bin novalm
+fi
 mkdir -p llama-cubins
 for k in embed rmsnorm matvec rope kv_store attend swiglu residual; do
-    $NOVA_COMPILE ../../../examples/kernels/llama.nova --emit=ttir --kernel=$k -o llama-cubins/$k.ttir
-    $PY compile_ttir.py llama-cubins/$k.ttir --out llama-cubins
+    "$PYTHON" compile_ttir.py ttir/llama-$k.ttir --arch 80 --out llama-cubins
 done
-$NOVALM gpu-check "$MODEL" llama-cubins
+"$NOVALM" gpu-check "$MODEL" llama-cubins

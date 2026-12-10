@@ -80,7 +80,8 @@ nova-compile add.nova --emit=ttir -o add.ttir   Triton IR (without --emit=ttir t
 nova-translate --tile-to-ttir kernels.mlir   the same, from the tile dialect
 python compiler/kernels/nova/compile_ttir.py add.ttir [--dump DIR]   Triton's compiler: TTGIR, LLVM IR, PTX, cubin
 python compiler/kernels/nova/run_kernel.py add.ttir add   on a GPU: launched on PyTorch tensors, checked and timed
-sbatch compiler/kernels/nova/run_sol.sh      all of it on a SOL A100
+sbatch compiler/kernels/nova/run_sol.sh      all of it on a SOL A100 (from the IR committed in ttir/: gen_ttir.sh
+                                             writes it, CI keeps it current, so SOL needs no Nova compiler)
 ```
 
 Checked locally and in CI:

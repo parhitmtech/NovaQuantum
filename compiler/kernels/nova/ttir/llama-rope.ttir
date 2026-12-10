@@ -1,0 +1,45 @@
+module {
+  tt.func public @rope(%arg0: !tt.ptr<f32> {tt.divisibility = 16 : i32}, %arg1: !tt.ptr<f32> {tt.divisibility = 16 : i32}, %arg2: !tt.ptr<f32> {tt.divisibility = 16 : i32}, %arg3: i32) attributes {noinline = false} {
+    %0 = tt.get_program_id x : i32
+    %1 = arith.muli %0, %arg3 : i32
+    %2 = arith.constant 2 : i32
+    %3 = arith.divsi %arg3, %2 : i32
+    %4 = tt.make_range {end = 64 : i32, start = 0 : i32} : tensor<64xi32>
+    %5 = tt.splat %3 : i32 -> tensor<64xi32>
+    %6 = arith.cmpi slt, %4, %5 : tensor<64xi32>
+    %7 = tt.splat %1 : i32 -> tensor<64xi32>
+    %8 = arith.addi %7, %4 : tensor<64xi32>
+    %9 = tt.splat %arg0 : !tt.ptr<f32> -> tensor<64x!tt.ptr<f32>>
+    %10 = tt.addptr %9, %8 : tensor<64x!tt.ptr<f32>>, tensor<64xi32>
+    %11 = arith.constant dense<0.000000e+00> : tensor<64xf32>
+    %12 = tt.load %10, %6, %11 : tensor<64x!tt.ptr<f32>>
+    %13 = arith.addi %1, %3 : i32
+    %14 = tt.splat %13 : i32 -> tensor<64xi32>
+    %15 = arith.addi %14, %4 : tensor<64xi32>
+    %16 = tt.splat %arg0 : !tt.ptr<f32> -> tensor<64x!tt.ptr<f32>>
+    %17 = tt.addptr %16, %15 : tensor<64x!tt.ptr<f32>>, tensor<64xi32>
+    %18 = arith.constant dense<0.000000e+00> : tensor<64xf32>
+    %19 = tt.load %17, %6, %18 : tensor<64x!tt.ptr<f32>>
+    %20 = tt.splat %arg1 : !tt.ptr<f32> -> tensor<64x!tt.ptr<f32>>
+    %21 = tt.addptr %20, %4 : tensor<64x!tt.ptr<f32>>, tensor<64xi32>
+    %22 = arith.constant dense<0.000000e+00> : tensor<64xf32>
+    %23 = tt.load %21, %6, %22 : tensor<64x!tt.ptr<f32>>
+    %24 = tt.splat %arg2 : !tt.ptr<f32> -> tensor<64x!tt.ptr<f32>>
+    %25 = tt.addptr %24, %4 : tensor<64x!tt.ptr<f32>>, tensor<64xi32>
+    %26 = arith.constant dense<0.000000e+00> : tensor<64xf32>
+    %27 = tt.load %25, %6, %26 : tensor<64x!tt.ptr<f32>>
+    %28 = arith.mulf %12, %23 : tensor<64xf32>
+    %29 = arith.mulf %19, %27 : tensor<64xf32>
+    %30 = arith.subf %28, %29 : tensor<64xf32>
+    %31 = tt.splat %arg0 : !tt.ptr<f32> -> tensor<64x!tt.ptr<f32>>
+    %32 = tt.addptr %31, %8 : tensor<64x!tt.ptr<f32>>, tensor<64xi32>
+    tt.store %32, %30, %6 : tensor<64x!tt.ptr<f32>>
+    %33 = arith.mulf %19, %23 : tensor<64xf32>
+    %34 = arith.mulf %12, %27 : tensor<64xf32>
+    %35 = arith.addf %33, %34 : tensor<64xf32>
+    %36 = tt.splat %arg0 : !tt.ptr<f32> -> tensor<64x!tt.ptr<f32>>
+    %37 = tt.addptr %36, %15 : tensor<64x!tt.ptr<f32>>, tensor<64xi32>
+    tt.store %37, %35, %6 : tensor<64x!tt.ptr<f32>>
+    tt.return
+  }
+}
