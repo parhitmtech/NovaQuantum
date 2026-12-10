@@ -346,6 +346,12 @@ struct QNovaToAtom : PassWrapper<QNovaToAtom, OperationPass<func::FuncOp>>
                     b.create<atom::MoveOp>(op->getLoc(), sites({from}), sites({to}), b.getI64IntegerAttr(now),
                                            b.getI64IntegerAttr(ns));
                 }
+                else if (isa<qnova::ExpectOp>(op))
+                {
+                    op->emitError("qpu.expect is exact, from the simulator's state; the machine has only "
+                                  "measurements, which estimate it over many shots: compile without --hardware");
+                    return signalPassFailure();
+                }
                 else if (auto m = dyn_cast<qnova::MeasureOp>(op))
                 {
                     kind = Readout;

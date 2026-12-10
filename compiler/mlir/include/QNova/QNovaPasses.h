@@ -19,6 +19,10 @@ std::unique_ptr<mlir::Pass> createSchedulePass(llvm::StringRef machine = "");  /
 // --qnova-stats: prints each function's qubits, gates by kind, two-qubit gates, moves and depth
 std::unique_ptr<mlir::Pass> createStatsPass();
 
+// --qnova-parameter-shift: each qnova.gradient written out as runs of its circuit with one angle shifted by +-pi/2
+// (docs/QUANTUM_MACHINE.md, QM5)
+std::unique_ptr<mlir::Pass> createParameterShiftPass();
+
 // The qubits f allocates as it runs, with the functions it calls
 struct QubitCount
 {

@@ -102,7 +102,7 @@ struct Schedule : PassWrapper<Schedule, OperationPass<func::FuncOp>>
             if (isa<ROp, RzOp, HOp, XOp, YOp, ZOp, SOp, TOp, RxOp, RyOp>(op)) kind = Kind::Raman;
             else if (isa<CzOp, CxOp, CpOp, SwapOp>(op)) kind = Kind::Rydberg;
             else if (isa<MoveOp>(op)) kind = Kind::Move;
-            else if (isa<MeasureOp>(op)) kind = Kind::Measure;
+            else if (isa<MeasureOp, ExpectOp>(op)) kind = Kind::Measure;
             if (!kind) return;
             int64_t earliest = 0;  // after every op that gives this one a qubit
             for (Value v : op->getOperands())

@@ -1043,6 +1043,24 @@ llvm::SmallVector<mlir::Value> Lowerer::quantum(uint32_t n, llvm::StringRef gate
         values[vars[0]] = m.getOut();  // the qubit after, collapsed
         return {m.getBit()};
     }
+    else if (gate == "expect")
+    {
+        auto e = builder.create<qnova::ExpectOp>(at, qubits[0]);
+        values[vars[0]] = e.getOut();
+        return {e.getValue()};
+    }
+    else if (gate == "gradient")  // the call lowered as usual, then made the gradient of its function
+    {
+        auto call = angles.empty() ? nullptr : angles[0].getDefiningOp<mlir::func::CallOp>();
+        if (!call)
+        {
+            fail(n, "qpu.gradient of something other than a call of a Nova function");
+            return {};
+        }
+        auto g = builder.create<qnova::GradientOp>(at, builder.getF64Type(), call.getCalleeAttr(), call.getOperands());
+        call.erase();
+        return {g.getValue()};
+    }
     else if (gate == "probs")
     {
         builder.create<qnova::ProbsOp>(at, qubits);

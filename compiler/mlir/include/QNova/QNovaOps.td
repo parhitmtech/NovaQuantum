@@ -45,6 +45,28 @@ def QNova_MeasureOp : QNova_Op<"measure", [LinearQubits, MemoryEffects<[MemWrite
     let assemblyFormat = "$in attr-dict";
 }
 
+// %e, %q1 = qnova.expect %q0 : the expectation of Z on the qubit, P(0) - P(1), exactly, from the simulator's state
+// (no collapse: a machine would estimate it from many shots). qpu.expect(q) in Nova.
+def QNova_ExpectOp : QNova_Op<"expect", [LinearQubits, MemoryEffects<[MemWrite]>]> {
+    let summary = "the expectation of Pauli Z on a qubit, exactly";
+    let arguments = (ins QNova_QubitType:$in);
+    let results = (outs F64:$value, QNova_QubitType:$out);
+    let builders = [OpBuilder<(ins "::mlir::Value":$in), [{
+        build($_builder, $_state, $_builder.getF64Type(), ::qnova::qubit($_builder), in);
+    }]>];
+    let assemblyFormat = "$in attr-dict";
+}
+
+// %g = qnova.gradient @f(%x, ...) : (f64, ...) -> f64 : the derivative of f's result with respect to its first
+// argument, by the parameter-shift rule (--qnova-parameter-shift writes it out; QUANTUM_MACHINE.md, QM5).
+// qpu.gradient(f(x, ...)) in Nova.
+def QNova_GradientOp : QNova_Op<"gradient", [MemoryEffects<[MemWrite]>]> {
+    let summary = "the derivative of a circuit function's result with respect to its first argument";
+    let arguments = (ins FlatSymbolRefAttr:$callee, Variadic<AnyType>:$args);
+    let results = (outs F64:$value);
+    let assemblyFormat = "$callee `(` $args `)` attr-dict `:` functional-type($args, $value)";
+}
+
 // qnova.probs %a, %b : the probability of each basis state of these qubits, printed (|01>: 0.5000), the qubits'
 // last use. A program's output, as print is.
 def QNova_ProbsOp : QNova_Op<"probs", [MemoryEffects<[MemWrite]>]> {

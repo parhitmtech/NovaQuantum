@@ -1373,14 +1373,16 @@ namespace {
     // in place, as Python libraries write it: qpu.h(q), qpu.x(q), qpu.y(q), qpu.z(q), qpu.s(q), qpu.t(q); with an angle
     // in radians, qpu.rx(q, a), qpu.ry(q, a), qpu.rz(q, a); on two qubits, qpu.cx(a, b), qpu.cz(a, b), qpu.swap(a, b)
     // and qpu.cp(a, b, angle). qpu.measure(q) gives a bool; qpu.probs(a, b, ...) prints the probability of each basis
-    // state of up to 12 qubits. A gate's qubits must be variables, all different: lowering gives each variable the
+    // state of up to 12 qubits. qpu.expect(q) gives the expectation of Z on q, a double, exactly (the simulator's
+    // state); qpu.gradient(f(x, ...)) the derivative of f's double with respect to its first argument, by the
+    // parameter-shift rule (docs/QUANTUM_MACHINE.md, QM5). A gate's qubits must be variables, all different: lowering gives each variable the
     // gate's new value (an SSA value of !qnova.qubit), so a qubit variable is a wire of the circuit.
     TypeId Typer::call_qpu(uint32_t n, const string& method, const vector<uint32_t>& args)
     {
         static const map<string, pair<size_t, size_t>> gates = {  // qubits, then angles
             {"h", {1, 0}},  {"x", {1, 0}},  {"y", {1, 0}},  {"z", {1, 0}},    {"s", {1, 0}},  {"t", {1, 0}},
             {"rx", {1, 1}}, {"ry", {1, 1}}, {"rz", {1, 1}}, {"cx", {2, 0}},   {"cz", {2, 0}}, {"swap", {2, 0}},
-            {"cp", {2, 1}}, {"measure", {1, 0}},
+            {"cp", {2, 1}}, {"measure", {1, 0}}, {"expect", {1, 0}},
         };
         vector<TypeId> types;
         for (uint32_t a : args) types.push_back(expr(a));
@@ -1390,6 +1392,16 @@ namespace {
         {
             if (!args.empty()) error(n, DiagCode::ArgumentCount, label + " takes no arguments");
             return Qubit;
+        }
+        if (method == "gradient")
+        {
+            if (args.size() != 1)
+                error(n, DiagCode::ArgumentCount, label + " takes one call, such as qpu.gradient(energy(theta))");
+            else if (tree.kind(args[0]) != NodeKind::Call || (types[0] != Double && types[0] != Unknown))
+                error(args[0], DiagCode::ArgumentType,
+                      "argument 1 of " + label + " expects a call of a function that returns a double, such as "
+                      "energy(theta), whose derivative in its first argument it gives");
+            return Double;
         }
         if (method == "probs")
         {
@@ -1402,7 +1414,7 @@ namespace {
             if (it == gates.end())
             {
                 error(n, DiagCode::NoMethod, "unknown qpu method: qpu." + method + "() (gates: h, x, y, z, s, t, rx, ry, rz, cx, cz, cp, "
-                         "swap; and alloc, measure, probs)");
+                         "swap; and alloc, measure, expect, probs, gradient)");
                 return Unknown;
             }
             qubits = it->second.first;
@@ -1411,7 +1423,7 @@ namespace {
             {
                 error(n, DiagCode::ArgumentCount, label + " expects " + to_string(qubits + angles) + " argument(s) but got " +
                          to_string(args.size()));
-                return method == "measure" ? Bool : Unknown;
+                return method == "measure" ? Bool : method == "expect" ? Double : Unknown;
             }
         }
         set<uint32_t> seen;
@@ -1430,7 +1442,7 @@ namespace {
             else if (!seen.insert(out.refs[args[i]]).second)
                 error(args[i], DiagCode::QubitCopy, label + " is given the same qubit twice");
         }
-        return method == "measure" ? Bool : Unknown;
+        return method == "measure" ? Bool : method == "expect" ? Double : Unknown;
     }
 
     bool Typer::qpu_alloc(uint32_t n)

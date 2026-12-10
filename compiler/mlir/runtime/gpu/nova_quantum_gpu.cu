@@ -41,6 +41,17 @@ int32_t nova_q_measure(int32_t q) { return nova_gpu::measure(q, nova_q_random())
 
 void nova_q_probabilities(int32_t n, const int32_t* q, double* probs) { nova_gpu::probabilities(n, q, probs); }
 
+double nova_q_expect(int32_t q)
+{
+    double probs[2];
+    nova_gpu::probabilities(1, &q, probs);
+    return probs[0] - probs[1];
+}
+
+// qpu.gradient's runs give their qubits back on the CPU (nova_quantum.c); here they keep them
+int32_t nova_q_mark(void) { return nova_gpu::qubits(); }
+void nova_q_rewind(int32_t) {}
+
 void nova_q_probs(int32_t n, int32_t q0, int32_t q1, int32_t q2, int32_t q3, int32_t q4, int32_t q5, int32_t q6,
                   int32_t q7, int32_t q8, int32_t q9, int32_t q10, int32_t q11)
 {

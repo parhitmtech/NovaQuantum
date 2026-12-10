@@ -196,6 +196,40 @@ int32_t nova_q_measure(int32_t q)
     return outcome;
 }
 
+// The expectation of Z on qubit q, P(0) - P(1), from the state as it is (qpu.expect: no collapse, no shots)
+double nova_q_expect(int32_t q)
+{
+    size_t size = (size_t)1 << qubits, bit = (size_t)1 << q;
+    double p1 = 0;
+    PARALLEL_SUM
+    for (size_t i = 0; i < size; i++)
+        if (i & bit) p1 += creal(state[i] * conj(state[i]));
+    return 1 - 2 * p1;
+}
+
+// The qubits so far, for nova_q_rewind to go back to (qpu.gradient: QUANTUM_MACHINE.md, QM5)
+int32_t nova_q_mark(void) { return qubits; }
+
+// The qubits from 'mark' on dropped: a function called with numbers alone made them, and its gates touched only
+// them, so the state is the earlier qubits' state times theirs, psi x phi. Any slice with phi_J != 0 is psi_i phi_J;
+// the slice of most weight, normalized, is psi up to a global phase. So a gradient's runs of a circuit use its
+// qubits once, not once per run.
+void nova_q_rewind(int32_t mark)
+{
+    if (mark < 0 || mark >= qubits) return;
+    size_t low = (size_t)1 << mark, high = (size_t)1 << (qubits - mark), best = 0;
+    double most = -1;
+    for (size_t j = 0; j < high; j++)
+    {
+        double weight = 0;
+        for (size_t i = 0; i < low; i++) weight += creal(state[j * low + i] * conj(state[j * low + i]));
+        if (weight > most) most = weight, best = j;
+    }
+    double norm = sqrt(most);
+    for (size_t i = 0; i < low; i++) state[i] = state[best * low + i] / norm;
+    qubits = mark;
+}
+
 // probs[k] for the 2^n basis states of the qubits q[0..n), the first the most significant bit of k
 void nova_q_probabilities(int32_t n, const int32_t* q, double* probs)
 {
