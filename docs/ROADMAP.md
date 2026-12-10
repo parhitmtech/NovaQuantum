@@ -275,7 +275,7 @@ On an A100 (SOL) both ran:
 - **D1–D4:** every kernel matches PyTorch. Their speeds are in KERNELS.md §8.
 
 Fused since, with the next token chosen on the device, projections in the block shapes a sweep found fastest
-(KERNELS.md §7) and one CUDA graph a step, it runs at 729.6 tokens/s, 12.8x the CPU, with the CPU's tokens.
+(KERNELS.md §7) and one CUDA graph a step, it runs at 742.3 tokens/s, 13x the CPU, with the CPU's tokens (750.2 with bf16 weights).
 
 Next: a CUDA graph per step, more work per launch, and batching, then the kernel gaps (TF32 tile sizes, decode per
 KV head).
