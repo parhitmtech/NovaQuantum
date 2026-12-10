@@ -4,6 +4,30 @@ All notable changes to the Nova Quantum Compiler extension. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 Odd minor versions (0.1, 0.3) are pre-releases.
 
+## [0.5.0] (pre-release)
+
+The compilers inside the extension (`nova-compile`, `nova-translate`) gain the quantum machine work and GPU kernels.
+
+### Added
+
+- **Machine descriptions.** `nova-compile --machine=m.json` compiles for a machine described in a JSON file: its grid,
+  zones, interaction and blockade radii, AOD limits, timings and error rates
+  ([QUANTUM_MACHINE.md](https://github.com/parhitmtech/NovaQuantum/blob/main/docs/QUANTUM_MACHINE.md)).
+- **AOD sweeps.** A layer's atom moves run as sweeps of the tweezers, several atoms at once (`atom.sweep` in the
+  hardware view).
+- **Zones.** On a machine with storage and entangling zones, atoms come to the entangling zone for their gates.
+  The one used furthest in the future leaves first.
+- **Fidelity budgets.** `@fidelity(0.95)` before a function, or `--fidelity-budget=0.95`, gives an error when the
+  circuit's estimated fidelity on the machine is lower, with notes on where the fidelity goes.
+- **Gradients.** `qpu.expect(q)` (the expectation of Z) and `qpu.gradient(f(theta))` (exact, by the
+  parameter-shift rule), highlighted in Nova files.
+- **GPU kernels.** `@kernel` functions compile to Triton IR with `nova-compile --emit=ttir`
+  ([KERNELS.md](https://github.com/parhitmtech/NovaQuantum/blob/main/docs/KERNELS.md)).
+
+### Changed
+
+- Compiled hardware programs are shorter in time: moves that can share a sweep do.
+
 ## [0.3.1] (pre-release)
 
 ### Fixed

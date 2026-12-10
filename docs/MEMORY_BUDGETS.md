@@ -1,7 +1,13 @@
 # Memory budgets: knowing at compile time whether a program fits
 
-A design for an applied-research project in Nova and NovaQuantum. Status: **proposal**. Nothing here is implemented
-yet; each milestone below lists what it builds and how it is tested.
+A design for an applied-research project in Nova and NovaQuantum. Status: **M1, Q1 and M2 built**:
+- the peak report (`--memory-report`), with tensors freed by reference counting;
+- qubit limits and allocate-once;
+- `--memory-budget` and `@memory` budgets, checked at compile time or at run time;
+- autodiff in the compiler (`--nova-autodiff`), and recomputation and micro-batching to fit.
+
+M0 (the failure collection) and M3 (fallback plans and guards) are not built. Each milestone below lists what it
+builds and how it is tested.
 
 ## 1. The problem
 
