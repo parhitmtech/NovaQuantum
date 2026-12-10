@@ -448,6 +448,8 @@ A `vdb_*` call (NovaDB, the vector database) could not do what it was asked. The
 - **The arguments:** an unknown metric (use `"l2"`, `"ip"` or `"cosine"`), or a negative `k` or `ef`.
 - **The file:** one that does not exist, is not an index file, or is damaged. The message says which part failed its check.
 - **Writing:** adding to or saving an index opened with `vdb_open`, which is read-only; `vdb_load` it to add to it.
+- **The budget:** an add that would take an index past the bytes `vdb_budget` gave it. The index is left as it was.
+- **Quantized:** adding to an index after `vdb_quantize`: a quantized index is searched and saved, not added to.
 - **The build:** a Nova built without NovaDB (built without Rust's cargo installed). Every `vdb_*` call says so.
 
 ### R0014: language model operation failed

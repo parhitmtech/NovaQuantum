@@ -305,6 +305,16 @@ namespace
                     if (!a || a->size() != 2 || !start || !end) return std::nullopt;
                     return Dims{*end - *start, (*a)[1]};
                 }
+                if (auto vdb = dyn_cast<nova::VdbOp>(op))  // a search: at most k rows of an id and a distance
+                {
+                    if ((vdb.getFn() != "search" && vdb.getFn() != "search_tagged") || vdb.getArgs().size() < 3)
+                    {
+                        return std::nullopt;
+                    }
+                    std::optional<SizeExpr> k = integer(vdb.getArgs()[2]);
+                    if (!k) return std::nullopt;
+                    return Dims{*k, SizeExpr::constant(2)};
+                }
                 if (isa<nova::MatmulGradLhsOp>(op)) return shapes[op->getOperand(1)];  // the left operand's shape
                 if (isa<nova::MatmulGradRhsOp>(op)) return shapes[op->getOperand(2)];  // the right operand's
                 if (isa<nova::TransposeOp>(op))  // (r, c) is (c, r); a row of n, (n), is an n x 1 column

@@ -126,6 +126,14 @@ enum TensorOp {
     TEN_VDB_SAVE,    // vdb_save(db, path) -> void
     TEN_VDB_LEN,     // vdb_len(db) -> int
     TEN_VDB_FREE,    // vdb_free(db) -> void
+    TEN_VDB_AUTO,    // vdb_auto(dim, metric, vectors, queries) -> handle: flat or HNSW, whichever costs less (NovaDB V4)
+    TEN_VDB_BUDGET,  // vdb_budget(db, bytes) -> void: an add past it is an error
+    TEN_VDB_BYTES,   // vdb_bytes(db) -> double: the bytes the index holds
+    TEN_VDB_DELETE,  // vdb_delete(db, id) -> void (NovaDB V5)
+    TEN_VDB_LIVE,    // vdb_live(db) -> int: the vectors not deleted
+    TEN_VDB_SET_TAG, // vdb_set_tag(db, id, tag) -> void
+    TEN_VDB_SEARCH_TAGGED,  // vdb_search_tagged(db, q, k, tag[, ef]) -> k x 2 tensor, among one tag's vectors
+    TEN_VDB_QUANTIZE,       // vdb_quantize(db) -> void: one byte an element
     // NovaLM, language models (src/runtime/lm.cc). A model is an int handle.
     TEN_LM_OPEN,      // lm_open(path) -> handle: a .nvw weights file, mapped
     TEN_LM_GENERATE,  // lm_generate(lm, prompt, max_tokens) -> string: the greedy continuation

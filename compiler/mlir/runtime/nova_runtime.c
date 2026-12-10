@@ -15,19 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define NOVA_MAX_RANK 6  // as the interpreter's TENSOR_MAX_RANK
-
-typedef struct NovaTensor
-{
-    int32_t rank;
-    int64_t shape[NOVA_MAX_RANK];    // outermost first
-    int64_t strides[NOVA_MAX_RANK];  // row-major, in elements; the last is 1
-    int64_t rows, cols;              // the 2-D view: cols is the last dimension, rows the product of the others
-    int64_t size;                    // the number of elements
-    int64_t references;              // nova_release frees the tensor when this reaches 0
-    double* data;
-    double* grad;                    // its gradient, size elements, or null before backward first adds to it
-} NovaTensor;
+#include "nova_runtime.h"
 
 // ─── Scalars ────────────────────────────────────────────────────────────────
 
@@ -67,6 +55,8 @@ static void nova_error(int32_t line, const char* code, const char* message)
     else fprintf(stderr, "line %d: runtime error[%s]: %s\n", line, code, message);
     exit(1);
 }
+
+void nova_fail(int32_t line, const char* code, const char* message) { nova_error(line, code, message); }
 
 // "(2, 3)", as the interpreter writes a shape in its messages
 static void shape_text(const NovaTensor* t, char* out, size_t n)

@@ -26,3 +26,7 @@ llvm_config.add_tool_substitutions(
 # %nova_runtime is the runtime library the binary links with
 llvm_config.add_tool_substitutions(["mlir-translate", "clang"], [config.llvm_tools_dir])
 config.substitutions.append(("%nova_runtime", os.path.join(config.nova_lib_dir, "libnova_runtime.a")))
+
+# REQUIRES: novadb, for tests of the vdb_* built-ins in compiled code (NovaDB linked in when cargo was found)
+if getattr(config, "nova_native", False):
+    config.available_features.add("novadb")

@@ -28,3 +28,20 @@ LogicalResult nova::CheckDivisorOp::canonicalize(CheckDivisorOp op, PatternRewri
     rewriter.eraseOp(op);
     return success();
 }
+
+// A NovaDB call reads and writes the indexes, may stop the program, reads its tensors and makes its tensor results
+void nova::VdbOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>& effects)
+{
+    effects.emplace_back(MemoryEffects::Read::get(), VectorDbResource::get());
+    effects.emplace_back(MemoryEffects::Write::get(), VectorDbResource::get());
+    effects.emplace_back(MemoryEffects::Write::get(), RuntimeErrorResource::get());
+    for (OpOperand& operand : getOperation()->getOpOperands())
+    {
+        if (llvm::isa<TensorType>(operand.get().getType())) effects.emplace_back(MemoryEffects::Read::get(), &operand);
+    }
+    for (OpResult result : getOperation()->getResults())
+    {
+        if (llvm::isa<TensorType>(result.getType())) effects.emplace_back(MemoryEffects::Allocate::get(), result);
+    }
+}

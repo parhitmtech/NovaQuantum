@@ -263,8 +263,21 @@ print(vdb_len(db))
 vdb_free(db)
 ```
 
-A failure (an unknown metric, a vector of the wrong size, a missing or damaged file, a freed handle) stops the program
-with R0013. NovaDB is built in when the compiler is built with Rust's cargo installed; without it, every `vdb_*` call
+Budgets, the choice of index, deletes, tags and quantization (NovaDB V4 and V5):
+
+```
+int db = vdb_auto(384, "cosine", 100000, 50000)  # flat or HNSW, whichever costs fewer distances for that many
+vdb_budget(db, 64000000)                          # an add that would pass 64 MB stops the program (R0013)
+double bytes = vdb_bytes(db)
+vdb_delete(db, id)                                # never returned again; vdb_live(db) counts the rest
+vdb_set_tag(db, id, 7)                            # a number a search can be limited to
+Tensor mine = vdb_search_tagged(db, q, 10, 7)     # among tag 7's vectors only
+vdb_quantize(db)                                  # one byte an element: a quarter of the vectors' bytes
+```
+
+Compiled code (nova-compile) runs the same built-ins as `nova.vdb` ops, calls of NovaDB through the runtime; its
+metrics and paths must be string literals there. A failure (an unknown metric, a vector of the wrong size, a missing
+or damaged file, a freed handle, an add past the budget or to a quantized index) stops the program with R0013. NovaDB is built in when the compiler is built with Rust's cargo installed; without it, every `vdb_*` call
 stops with R0013 saying so.
 
 Language models, NovaLM (`compiler/third_party/NovaLM`): a model is an `int` handle, opened from a Nova weights file

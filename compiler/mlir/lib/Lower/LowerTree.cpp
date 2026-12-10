@@ -139,6 +139,7 @@ class Lowerer
         mlir::Value negate(uint32_t n, mlir::Value t);  // -t, a new tensor
         llvm::SmallVector<mlir::Value> call(uint32_t n);  // the values it gives: none, one, or several
         llvm::SmallVector<mlir::Value> builtin(uint32_t n, llvm::StringRef name, const std::vector<uint32_t>& args);
+        llvm::SmallVector<mlir::Value> vdb(uint32_t n, llvm::StringRef name, const std::vector<uint32_t>& args);
         llvm::SmallVector<mlir::Value> quantum(uint32_t n, llvm::StringRef gate, const std::vector<uint32_t>& args);
         bool qpu_call(uint32_t n);  // whether n is a call qpu.gate(...)
         bool subscript(uint32_t n, mlir::Value& t, llvm::SmallVector<mlir::Value>& at);  // t[i, j]: t, and i, j
@@ -1084,6 +1085,7 @@ llvm::SmallVector<mlir::Value> Lowerer::builtin(uint32_t n, llvm::StringRef name
         }
         return {};  // print gives nothing
     }
+    if (name.starts_with("vdb_")) return vdb(n, name, args);
     llvm::SmallVector<mlir::Value> vals;
     for (uint32_t a : args) vals.push_back(expr(a));
     if (!ok()) return {};
@@ -1146,6 +1148,82 @@ llvm::SmallVector<mlir::Value> Lowerer::builtin(uint32_t n, llvm::StringRef name
     }
     fail(n, "a call to '" + name.str() + "'");
     return {};
+}
+
+// NovaDB's built-ins (vdb_*), each one nova.vdb op: the runtime's nova_vdb_<fn>(line, texts..., args...). What each
+// argument is ('i' an int, 'd' a double, 'T' a tensor, 's' a text, which compiled code takes as a literal) and what it
+// gives back ('i', 'd', 'T', or '-' nothing). An ef a search was not given is -1: the runtime's default.
+llvm::SmallVector<mlir::Value> Lowerer::vdb(uint32_t n, llvm::StringRef name, const std::vector<uint32_t>& args)
+{
+    struct Call
+    {
+        const char* name;
+        const char* args;
+        char result;
+    };
+    static const Call calls[] = {
+        {"vdb_flat", "is", 'i'},         {"vdb_hnsw", "is", 'i'},        {"vdb_open", "s", 'i'},
+        {"vdb_load", "s", 'i'},          {"vdb_add", "iT", 'i'},         {"vdb_search", "iTii", 'T'},
+        {"vdb_save", "is", '-'},         {"vdb_len", "i", 'i'},          {"vdb_free", "i", '-'},
+        {"vdb_auto", "isdd", 'i'},       {"vdb_budget", "id", '-'},      {"vdb_bytes", "i", 'd'},
+        {"vdb_delete", "ii", '-'},       {"vdb_live", "i", 'i'},         {"vdb_set_tag", "iii", '-'},
+        {"vdb_search_tagged", "iTiii", 'T'}, {"vdb_quantize", "i", '-'},
+    };
+    const Call* call = nullptr;
+    for (const Call& c : calls)
+    {
+        if (name == c.name) call = &c;
+    }
+    if (!call)
+    {
+        fail(n, "a call to '" + name.str() + "'");
+        return {};
+    }
+    llvm::StringRef kinds = call->args;
+    llvm::SmallVector<mlir::Attribute> texts;
+    llvm::SmallVector<mlir::Value> operands;
+    mlir::Type tensor = nova::TensorType::get(builder.getContext(), builder.getF64Type());
+    auto kind = [&](char c) -> mlir::Type {
+        if (c == 'T') return tensor;
+        if (c == 'd') return builder.getF64Type();
+        return builder.getI32Type();
+    };
+    for (size_t k = 0; k < kinds.size(); k++)
+    {
+        if (k >= args.size())  // only a search's ef may be left out (the check pass made sure)
+        {
+            operands.push_back(builder.create<mlir::arith::ConstantOp>(loc(n), builder.getI32IntegerAttr(-1)));
+            continue;
+        }
+        if (kinds[k] == 's')
+        {
+            if (tree.kind(args[k]) != NodeKind::StringLiteral)
+            {
+                fail(args[k], "a vdb_* text that is not a literal (compiled code takes the metric and the path as "
+                              "written)");
+                return {};
+            }
+            texts.push_back(builder.getStringAttr(names.text(tree.token(args[k]).symbol)));
+            continue;
+        }
+        mlir::Value v = expr(args[k]);
+        if (!ok()) return {};
+        mlir::Type want = kind(kinds[k]);
+        if (kinds[k] == 'i' && llvm::isa<mlir::FloatType>(v.getType()))
+        {
+            v = builder.create<mlir::arith::FPToSIOp>(loc(args[k]), want, v);
+        }
+        operands.push_back(convert(args[k], v, want));
+        if (!ok()) return {};
+    }
+    llvm::SmallVector<mlir::Type> results;
+    if (call->result != '-')
+    {
+        results.push_back(kind(call->result));
+    }
+    auto op = builder.create<nova::VdbOp>(loc(n), results, builder.getStringAttr(name.drop_front(4)),
+                                          builder.getArrayAttr(texts), operands);
+    return llvm::SmallVector<mlir::Value>(op->getResults());
 }
 
 // t[i, j], to read or write: the tensor, then each subscript as an index. Only a tensor's elements so far.
