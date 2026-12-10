@@ -188,6 +188,13 @@ jobs:
           -DLLVM_EXTERNAL_LIT="$(command -v lit)"  # pipx's bin dir differs by machine
       - name: Build nova-opt and run the dialect tests
         run: ninja -C build/mlir check-nova
+      # Nova's @kernel functions given to Triton's own compiler, which takes their Triton IR to PTX without a GPU
+      # (docs/KERNELS.md; test/Kernel/triton.nova)
+      - name: Nova kernels through Triton's compiler
+        run: |
+          python3 -m venv /tmp/triton
+          /tmp/triton/bin/pip install --quiet triton==3.2.0 setuptools
+          NOVA_TRITON_PYTHON=/tmp/triton/bin/python lit -v build/mlir/test --filter Kernel
       # Every program nova-compile compiles must behave as the interpreter does: the same stdout, stderr and exit
       # status (compiler/mlir/utils/difftest.py)
       - name: Build the interpreter

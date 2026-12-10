@@ -32,7 +32,7 @@ namespace {
         public:
             Parser(const vector<LexToken>& tokens, ParseTree& tree)
                 : toks(tokens), tree(tree), pass(names.intern("pass")), memory(names.intern("memory")),
-                  fidelity(names.intern("fidelity")) {}
+                  fidelity(names.intern("fidelity")), kernel(names.intern("kernel")) {}
             void parse_file();
             
         private: 
@@ -41,6 +41,7 @@ namespace {
             Symbol pass;
             Symbol memory;
             Symbol fidelity;
+            Symbol kernel;
             uint32_t pos = 0;
             bool failed = false;
             bool stopped = false;  // the error limit was reached: parsing ends
@@ -253,9 +254,15 @@ namespace {
         size_t start = mark();
         uint32_t amount = 0;  // the budget's amount, if one is written (token 0 never is)
         uint32_t chance = 0;  // the fidelity budget's number, if one is written
+        uint32_t gpu = 0;     // 'kernel' of @kernel, if written
         while (!failed && consume(AT))
         {
-            if (at(ID) && toks[pos].symbol == fidelity)
+            if (at(ID) && toks[pos].symbol == kernel)
+            {
+                gpu = take();
+                expect(NEWLINE, "expected the end of the line after '@kernel'");
+            }
+            else if (at(ID) && toks[pos].symbol == fidelity)
             {
                 take();
                 expect(LPAREN, "expected '(' after '@fidelity'");
@@ -268,7 +275,7 @@ namespace {
             else
             {
                 if (!at(ID) || toks[pos].symbol != memory)
-                    error_got("expected 'memory' or 'fidelity' after '@', the annotations Nova has");
+                    error_got("expected 'memory', 'fidelity' or 'kernel' after '@', the annotations Nova has");
                 take();
                 expect(LPAREN, "expected '(' after '@memory'");
                 amount = expect(NUM, "expected the budget, such as 80 GiB, after '@memory('");
@@ -281,8 +288,9 @@ namespace {
                 expect(NEWLINE, "expected the end of the line after '@memory(...)'");
             }
             if (!failed && !at(DEF) && !at(AT))
-                error_got(chance && !amount ? "expected 'def' after '@fidelity(...)': a budget belongs to a function"
-                                            : "expected 'def' after '@memory(...)': a budget belongs to a function");
+                error_got(gpu && !amount && !chance ? "expected 'def' after '@kernel': a kernel is a function"
+                          : chance && !amount ? "expected 'def' after '@fidelity(...)': a budget belongs to a function"
+                                              : "expected 'def' after '@memory(...)': a budget belongs to a function");
         }
         take();  // 'def'
         uint32_t name = expect(ID, "expected the function's name after 'def'");
@@ -302,6 +310,7 @@ namespace {
             add(NodeKind::ReturnTypes, arrow, s);
         }
         if (amount) add(NodeKind::Memory, amount, mark());
+        if (gpu) add(NodeKind::Kernel, gpu, mark());
         if (chance) add(NodeKind::Fidelity, chance, mark());
         parse_block();
         add(NodeKind::FunctionDecl, name, start);

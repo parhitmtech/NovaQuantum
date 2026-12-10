@@ -11,7 +11,7 @@ using namespace std;
 static const struct { const char* name; bool spelled; bool ownLine; } kinds[] = {
     {"File", false, true},          {"FunctionDecl", true, true},  {"ParamList", false, false},
     {"Param", true, false},        {"ReturnTypes", false, false}, {"Memory", true, false},
-    {"Fidelity", true, false},
+    {"Kernel", false, false},       {"Fidelity", true, false},
     {"StructDecl", true, true},
     {"ClassDecl", true, true},      {"TypeParams", false, false},  {"TypeParam", true, false},
     {"Extends", false, false},      {"FieldDecl", true, true},     {"Ignite", false, true},

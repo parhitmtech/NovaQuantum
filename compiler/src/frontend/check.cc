@@ -193,6 +193,8 @@ namespace {
         add(EntityKind::BuiltinType, "map");
         add(EntityKind::Module, "hf");
         add(EntityKind::Module, "sol");
+        add(EntityKind::BuiltinType, "Block");  // a kernel's block of values: Block<float>
+        add(EntityKind::Module, "tile");        // GPU kernels: tile.program_id(0), tile.arange(0, 1024), tile.load, ...
         add(EntityKind::Module, "qpu");  // quantum circuits: qpu.alloc(), qpu.h(q), qpu.cx(a, b), qpu.measure(q), ...
         add(EntityKind::None, "none");
     }
