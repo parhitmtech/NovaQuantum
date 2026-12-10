@@ -2,8 +2,8 @@
 
 A design for the quantum phase of the roadmap, after the memory-budgets work (MEMORY_BUDGETS.md) and the LLM
 infrastructure (NovaLM, NovaDB). It builds on the pipeline QUANTUM.md describes: `qnova` logical gates, native gates,
-`--qnova-schedule` (placement, routing by moves, layers), and `--qnova-to-atom` (timed instructions). Status: QM1, QM2 and QM3
-built; the rest proposed, milestone by milestone below.
+`--qnova-schedule` (placement, routing by moves, layers), and `--qnova-to-atom` (timed instructions). Status: QM1 to QM4 built;
+QM5 proposed, milestone by milestone below.
 
 ## 1. Where the model is simple today
 
@@ -103,6 +103,29 @@ The probability a run has no error is about the product of every operation's fid
 while it waits: F = prod f_op x prod exp(-t_idle / T2). Its logarithm is a sum, exactly as a program's bytes are, so
 it fits the budget machinery of MEMORY_BUDGETS.md: `@fidelity(0.9)` on a circuit, an error when the estimate is
 below it, and notes naming where the fidelity goes (so many cz, so much idle time on which qubits, so many moves).
+
+As built: `--atom-fidelity` estimates each hardware program, from its instructions and the machine's error rates:
+one-qubit gates and cz per atom pair, moves per atom carried (a sweep of five atoms is five), readout per atom, and
+every atom's survival over the whole run, exp(-atoms x duration / T2) (an atom dephases while gates act on others and
+while it is carried, not only in idle gaps). Each function gets `atom.fidelity`. `@fidelity(0.95)` on a def (the
+attribute `nova.fidelity`) or `nova-compile --fidelity-budget=0.95` is checked on a copy compiled down to the machine,
+whatever the compile is for; under it is an error at the function, one note per kind of instruction, largest loss
+first:
+
+```
+fidelity.nova:28:5: error: 'ghz' has an estimated fidelity of 0.8918 on the machine 'example-zoned', under its budget of 0.95
+note: 6 atoms measured at 0.99 each: x0.9415
+note: 5 cz at 0.995 each: x0.9752
+note: 11 atoms moved at 0.999 each: x0.9891
+note: 6 atoms for 1.7 ms against a T2 of 1 s: x0.9899
+note: 16 one-qubit gates at 0.9995 each: x0.9920
+```
+
+The same circuit on the default machine is 0.9024 (3 moves, 1.06 ms): the zoned machine's trips to the entangling
+zone cost it 1% here. The estimate leaves out what the error rates do not describe (crosstalk, leakage, atoms lost
+in transport), so it is an upper bound of the kind a budget wants: a circuit under it will not do better. A budget
+on a circuit the scheduler cannot place (control flow, qubits from the caller) is an error, not a pass. Not built:
+comparing the estimate with a noisy simulation.
 
 ## 7. Gradients (QM5)
 

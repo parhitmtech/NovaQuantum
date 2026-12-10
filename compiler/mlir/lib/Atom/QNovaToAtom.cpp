@@ -443,4 +443,5 @@ void atom::registerPasses()
 {
     registerPass([] { return createQNovaToAtomPass(); });
     registerPass([] { return createTimingPass(); });
+    registerPass([] { return createFidelityPass(); });
 }

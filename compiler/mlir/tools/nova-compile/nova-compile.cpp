@@ -16,7 +16,9 @@
 //   --machine=m.json                            the neutral-atom machine to compile for (docs/QUANTUM_MACHINE.md)
 //   --hardware                                  compile a circuit down to the machine's timed instructions (the atom
 //                                               dialect), which the simulator runs by site; with --qnova-stats, it
-//                                               prints their run time too
+//                                               prints their run time too, and their estimated fidelity
+//   --fidelity-budget=0.9                       an error if a circuit's estimated fidelity on the machine is under
+//                                               that (a function's @fidelity(0.9) is checked always)
 //   --run                                       compile in memory (LLVM's JIT) and run at once: no file written, no
 //                                               clang (the IDE's sandbox runs programs this way)
 //   --gpu                                       link with the GPU runtime (runtime/gpu: make there first), so the
@@ -78,6 +80,9 @@ static cl::opt<bool> stats("qnova-stats", cl::desc("Print each circuit's gates, 
 static cl::opt<bool> hardware("hardware", cl::desc("Compile a circuit down to the machine's timed instructions"));
 static cl::opt<std::string> machine("machine", cl::desc("A neutral-atom machine description (JSON, docs/QUANTUM_MACHINE.md)"),
                                     cl::init(""));
+static cl::opt<double> fidelityBudget("fidelity-budget",
+                                      cl::desc("An error if a circuit's estimated fidelity on the machine is under this"),
+                                      cl::init(0));
 static cl::opt<bool> run("run", cl::desc("Compile in memory (JIT) and run, writing nothing"));
 static cl::opt<bool> gpu("gpu", cl::desc("Link with the GPU runtime (runtime/gpu): circuits run on the GPU"));
 static cl::opt<bool> memoryReport("memory-report", cl::desc("Print each function's tensors and its peak memory"));
@@ -110,6 +115,7 @@ int main(int argc, char** argv)
     registry.insert<nova::NovaDialect, qnova::QNovaDialect, atom::AtomDialect, mlir::arith::ArithDialect,
                     mlir::func::FuncDialect, mlir::scf::SCFDialect, mlir::ub::UBDialect>();
     mlir::MLIRContext context(registry);
+    context.printOpOnDiagnostic(false);  // a pass's error names its line; the op printed after it is noise
     // MLIR's own errors (a circuit that does not import, an op that does not verify) read file:line:col: error: ...,
     // with the source line, as the front end's do; an editor reads them the same way
     llvm::SourceMgr sourceMgr;
@@ -165,6 +171,25 @@ int main(int argc, char** argv)
         if (main && !main.isExternal()) state = qnova::stateBytes(qnova::countQubits(main).most.value_or(0));
     }
 
+    if (fidelityBudget < 0 || fidelityBudget > 1)
+    {
+        llvm::errs() << "nova-compile: error: --fidelity-budget takes a fidelity between 0 and 1, such as 0.9\n";
+        return 1;
+    }
+    // Fidelity budgets (a function's @fidelity, or --fidelity-budget), on a copy compiled down to the machine's timed
+    // instructions, whatever this compile is for: the estimate is of the circuit on the machine (QUANTUM_MACHINE.md)
+    bool fidelityBudgets = fidelityBudget > 0;
+    module->walk([&](mlir::func::FuncOp f) { fidelityBudgets |= f->hasAttr("nova.fidelity"); });
+    if (fidelityBudgets && !(hardware && !logical))
+    {
+        mlir::OwningOpRef<mlir::ModuleOp> copy = module->clone();
+        mlir::PassManager check(&context, mlir::ModuleOp::getOperationName());
+        qnova::buildToNativePipeline(check, machine);
+        check.addNestedPass<mlir::func::FuncOp>(atom::createQNovaToAtomPass(/*skipUnscheduled=*/true, machine));
+        check.addNestedPass<mlir::func::FuncOp>(atom::createFidelityPass(machine, fidelityBudget));
+        if (mlir::failed(check.run(*copy))) return 1;
+    }
+
     // A circuit compiled for the machine: decomposed, optimized, routed and scheduled (--qnova-to-native)
     mlir::PassManager native(&context, mlir::ModuleOp::getOperationName());
     if (!logical) qnova::buildToNativePipeline(native, machine);
@@ -173,6 +198,8 @@ int main(int argc, char** argv)
     {
         native.addNestedPass<mlir::func::FuncOp>(atom::createQNovaToAtomPass(/*skipUnscheduled=*/true, machine));
         if (stats) native.addNestedPass<mlir::func::FuncOp>(atom::createTimingPass());
+        if (stats || fidelityBudgets)
+            native.addNestedPass<mlir::func::FuncOp>(atom::createFidelityPass(machine, fidelityBudget, stats));
     }
     if (mlir::failed(native.run(*module)))
     {

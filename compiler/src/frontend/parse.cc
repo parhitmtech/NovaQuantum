@@ -31,7 +31,8 @@ namespace {
     {
         public:
             Parser(const vector<LexToken>& tokens, ParseTree& tree)
-                : toks(tokens), tree(tree), pass(names.intern("pass")), memory(names.intern("memory")) {}
+                : toks(tokens), tree(tree), pass(names.intern("pass")), memory(names.intern("memory")),
+                  fidelity(names.intern("fidelity")) {}
             void parse_file();
             
         private: 
@@ -39,6 +40,7 @@ namespace {
             ParseTree& tree;
             Symbol pass;
             Symbol memory;
+            Symbol fidelity;
             uint32_t pos = 0;
             bool failed = false;
             bool stopped = false;  // the error limit was reached: parsing ends
@@ -245,25 +247,42 @@ namespace {
         add(NodeKind::File, pos < toks.size() ? pos : (uint32_t)toks.size() - 1, start);
     }
 
-    // @memory(amount unit), on the line before it if written; then def name(params) -> types: block
+    // @memory(amount unit) and @fidelity(p), each on a line before it if written; then def name(params) -> types: block
     void Parser::parse_function()
     {
         size_t start = mark();
         uint32_t amount = 0;  // the budget's amount, if one is written (token 0 never is)
-        if (consume(AT))
+        uint32_t chance = 0;  // the fidelity budget's number, if one is written
+        while (!failed && consume(AT))
         {
-            if (!at(ID) || toks[pos].symbol != memory) error_got("expected 'memory' after '@', the one annotation Nova has");
-            take();
-            expect(LPAREN, "expected '(' after '@memory'");
-            amount = expect(NUM, "expected the budget, such as 80 GiB, after '@memory('");
-            if (!failed && !memory_bytes(toks, amount))
+            if (at(ID) && toks[pos].symbol == fidelity)
             {
-                error(DiagCode::InvalidBudget, "a budget is a whole number of B, KiB, MiB, GiB or TiB, under 8 EiB");
+                take();
+                expect(LPAREN, "expected '(' after '@fidelity'");
+                chance = at(NUM) ? take() : expect(FLOAT_LITERAL, "expected the fidelity, such as 0.9, after '@fidelity('");
+                if (!failed && !fidelity_value(toks, chance))
+                    error(DiagCode::InvalidBudget, "a fidelity budget is a number above 0 and at most 1");
+                expect(RPAREN, "expected ')' after the fidelity");
+                expect(NEWLINE, "expected the end of the line after '@fidelity(...)'");
             }
-            if (at(ID)) take();
-            expect(RPAREN, "expected ')' after the budget");
-            expect(NEWLINE, "expected the end of the line after '@memory(...)'");
-            if (!at(DEF)) error_got("expected 'def' after '@memory(...)': a budget belongs to a function");
+            else
+            {
+                if (!at(ID) || toks[pos].symbol != memory)
+                    error_got("expected 'memory' or 'fidelity' after '@', the annotations Nova has");
+                take();
+                expect(LPAREN, "expected '(' after '@memory'");
+                amount = expect(NUM, "expected the budget, such as 80 GiB, after '@memory('");
+                if (!failed && !memory_bytes(toks, amount))
+                {
+                    error(DiagCode::InvalidBudget, "a budget is a whole number of B, KiB, MiB, GiB or TiB, under 8 EiB");
+                }
+                if (at(ID)) take();
+                expect(RPAREN, "expected ')' after the budget");
+                expect(NEWLINE, "expected the end of the line after '@memory(...)'");
+            }
+            if (!failed && !at(DEF) && !at(AT))
+                error_got(chance && !amount ? "expected 'def' after '@fidelity(...)': a budget belongs to a function"
+                                            : "expected 'def' after '@memory(...)': a budget belongs to a function");
         }
         take();  // 'def'
         uint32_t name = expect(ID, "expected the function's name after 'def'");
@@ -283,6 +302,7 @@ namespace {
             add(NodeKind::ReturnTypes, arrow, s);
         }
         if (amount) add(NodeKind::Memory, amount, mark());
+        if (chance) add(NodeKind::Fidelity, chance, mark());
         parse_block();
         add(NodeKind::FunctionDecl, name, start);
     }
