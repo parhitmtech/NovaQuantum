@@ -316,10 +316,27 @@ What has been done about it (the fused kernels in the table above, and NovaLM's 
 
 `novalm gpu-check` now also generates on the GPU alone, reading back only each chosen token, and requires the
 CPU's tokens. The CPU check (`llama_check.py`, the same fused sequence) matches NovaLM on its tiny model and on
-SmolLM2-135M. The new speed is the next SOL run's to measure.
+SmolLM2-135M.
 
-Still to do:
-- **One CUDA graph per step,** which needs the per-position arguments (block, slot, lengths) read from the device;
+Measured on the same A100 (SOL, SmolLM2-135M):
+
+| | First version | Fused, token on the device |
+|---|---:|---:|
+| Kernel launches a token | 483 | 213 |
+| GPU tokens/s | 72.3 | **157.8** |
+| Against the CPU (55-58 tokens/s on one thread) | 1.3x | 2.9x |
+| Logits, next tokens | within 7.7e-6, 73 of 73 | within 7.7e-6, 73 of 73; generated on the GPU alone, the CPU's tokens |
+
+6.3 ms a token is still not bandwidth: reading every f32 weight once is about 0.4 ms on an A100. It is about 30 µs a
+launch. Small grids run their loops one chunk after another, nothing overlaps from kernel to kernel, and the host
+waits on each token's four bytes.
+
+Still to do, by expected payoff:
+- **One CUDA graph per step,** 213 launches as one. It needs the per-position arguments (block, slot, lengths) read
+  from the device, since a graph replays fixed arguments.
+- **More work per launch.** The columns of a projection split across programs (split-K), and the next weight
+  chunk's load staged while this one computes.
+- **bf16 weights,** half the bytes, once latency no longer dominates.
 - **Batching:** the L4 scheduler's sequences become `attend`'s grid axis, and the projections `tile.dot` (tensor
   cores).
 
