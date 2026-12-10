@@ -526,14 +526,26 @@ Still to do, by expected payoff:
   bound by bandwidth and bf16 should halve it. It reads only 760 GB/s in bf16. The likely cause is the block shape,
   chosen for f32: 1024 columns over 8 warps is 4 elements a thread, a 16-byte load in f32 but an 8-byte one in bf16.
   The bf16 kernels want their own sweep, with 8 elements a thread (2048 columns, or 4 warps).
-- **The reference** (`run_reference_sol.sh`, the same A100, torch 2.6, transformers 4.57): eager PyTorch decodes
-  38.5 tokens/s in f32 (25.95 ms a step) and 41.4 in bf16, so Nova's kernels are 19x faster in f32. Its f32 text is
-  gpu-check's, word for word; its bf16 text differs, as it computes in bf16, where NovaLM's bf16 matrices are read
-  into f32 arithmetic and keep the CPU's tokens. The compiled path (a static cache and `torch.compile` with CUDA
-  graphs) failed, first on an import TorchDynamo cannot capture, then, with graph breaks allowed, on CUDA graphs:
-  transformers' cache update counts as a mutated input, and `generate` keeps an output a later replay overwrites. The
-  reference now writes the decoding step out in PyTorch instead (gpt-fast's approach), compiled and captured as one
-  CUDA graph; measured next.
+- **The reference** (`run_reference_sol.sh`, the same A100, torch 2.6, transformers 4.57, tokens/s a decoding step):
+
+| | f32 | bf16 |
+|---|---:|---:|
+| `transformers`, eager `generate` | 38.3 | 41.2 |
+| PyTorch step (gpt-fast style, the same weights), eager | 41.3 | 38.5 |
+| PyTorch step, one CUDA graph | 299.8 | 294.3 |
+| PyTorch step, `torch.compile`, one CUDA graph | 452.0 | 539.9 |
+| **Nova's kernels (NovaLM), one CUDA graph** | **742.3** | **750.2** |
+
+  Every f32 configuration gives the same tokens: transformers', the PyTorch step's and gpu-check's. Nova's kernels are
+  1.64x the best PyTorch path in f32 and 1.39x in bf16, where PyTorch computes in bf16 and its text drifts (the
+  three bf16 step configurations differ from transformers' bf16 text and from each other), while NovaLM reads bf16
+  weights into f32 arithmetic and keeps the CPU's tokens. The CUDA graph alone takes the PyTorch step from 41 to 300
+  tokens/s: eager decoding is bound by Python launching hundreds of operations a step. TorchInductor's fusion then
+  gives 1.5x more. Nova's kernels go further where the profiles pointed: attention split along the sequence, the
+  next token in two stages on the device, RMSNorm once, and block shapes from a sweep against cuBLAS. transformers'
+  own compiled path fails on these versions (an import TorchDynamo cannot capture; with graph breaks allowed, its
+  cache update counts as a mutated input, so CUDA graphs are skipped, and `generate` keeps an output a later replay
+  overwrites), so the step is written out as gpt-fast writes it.
 - **Batching:** the L4 scheduler's sequences become `attend`'s grid axis, and the projections `tile.dot` (tensor
   cores).
 

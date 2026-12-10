@@ -58,8 +58,8 @@ Circuits are decomposed into the machine's native gates, optimized on SSA def-us
 atoms, placed in entangling and storage zones by a register allocator, and lowered to timed hardware instructions
 for a machine described in a file. Third, GPU kernels written in Nova are lowered through a tile dialect of the
 compiler's own to Triton IR. With these kernels alone, a complete language model (SmolLM2-135M) runs on an NVIDIA
-A100 at 742 tokens per second, $10\times$ its first GPU version and $13\times$ the CPU, producing exactly the CPU's
-tokens. Around these paths, the compiler checks memory budgets at compile time, computes gradients as a compiler
+A100 at 742 tokens per second, $1.64\times$ the fastest PyTorch path (\texttt{torch.compile} with CUDA graphs) and
+$13\times$ the CPU, producing exactly the CPU's tokens. Around these paths, the compiler checks memory budgets at compile time, computes gradients as a compiler
 pass, and ships with two libraries written for the project: a language-model runtime with a paged KV cache, and a
 vector database. Every result is checked against an independent reference: the interpreter, the circuit as written,
 Qiskit (88 of 88 comparisons agree), NumPy, PyTorch, and Hugging Face \texttt{transformers}.
@@ -569,13 +569,35 @@ The output layer is the exception: in FP32 it reads 113\,MB at 1.48\,TB/s, near 
 large gain needs fewer and larger kernels, not fewer bytes. And a change of element type needs its own search of
 block shapes.
 
-As a reference, Hugging Face \texttt{transformers} (version 4.57, with PyTorch 2.6) on the same A100, run the usual
-way in eager PyTorch, decodes 38.5 tokens per second in FP32 and 41.4 in bf16; Nova's kernels are $19\times$ faster in
-FP32. Its FP32 output is the same text, word for word, an independent check of the GPU path. Its bf16 text differs
-because it also computes in bf16, whereas our bf16 path reads bf16 weights into FP32 arithmetic and keeps the CPU's
-tokens. Eager PyTorch launches hundreds of small operations from Python each step, so this comparison mostly measures
-that overhead. The fairer reference, the same decoding step written out in PyTorch, compiled with
-\texttt{torch.compile} and captured as one CUDA graph, is being measured.
+\paragraph{Against PyTorch.} Table~\ref{tab:reference} compares the same model on the same A100 in PyTorch~2.6.
+Hugging Face \texttt{transformers}~4.57, run the usual way in eager PyTorch, launches hundreds of small operations
+from Python each step and decodes about 40 tokens per second. Its own compiled path fails on these versions (its
+cache update counts as a mutated input, so CUDA graphs are skipped), so, as gpt-fast does, we wrote the decoding step
+out in PyTorch on the same weights, with a static KV cache and the next token chosen on the device, and ran it
+eagerly, as one CUDA graph, and compiled by \texttt{torch.compile} (TorchInductor's own Triton kernels) and then
+captured as one CUDA graph, the strongest single-sequence PyTorch path. Every FP32 configuration produces the same
+tokens as ours. Nova's kernels are $1.64\times$ as fast as the best PyTorch path in FP32 and $1.39\times$ in bf16. In
+bf16 PyTorch also computes in bf16 and its text drifts, whereas our bf16 path reads bf16 weights into FP32 arithmetic
+and keeps the CPU's tokens.
+
+\begin{table}[h]
+\centering
+\caption{SmolLM2-135M decoding on one A100, tokens per second per decoding step. Every FP32 row produces the same
+tokens.}
+\label{tab:reference}
+\small
+\begin{tabular}{lrr}
+\toprule
+Configuration & FP32 & bf16 \\
+\midrule
+\texttt{transformers}, eager \texttt{generate} & 38.3 & 41.2 \\
+PyTorch decoding step, eager & 41.3 & 38.5 \\
+PyTorch decoding step, one CUDA graph & 299.8 & 294.3 \\
+PyTorch decoding step, \texttt{torch.compile}, one CUDA graph & 452.0 & 539.9 \\
+\textbf{Nova's kernels (NovaLM), one CUDA graph} & \textbf{742.3} & \textbf{750.2} \\
+\bottomrule
+\end{tabular}
+\end{table}
 
 \subsection{NovaLM and NovaDB}
 
@@ -629,7 +651,8 @@ for machine learning, quantum circuits for neutral-atom hardware, and GPU kernel
 makes no-cloning a verifiable rule and turns circuit optimization into local rewrites. Describing the machine in a
 file lets classic compiler techniques, register allocation and budgets, apply to atoms and fidelity. Expressing sizes
 as SSA values lets the compiler prove that a program fits in memory. Kernels written in the same language run a
-complete language model on a GPU, token for token identical to the CPU, at 742 tokens per second. Throughout,
+complete language model on a GPU, token for token identical to the CPU, at 742 tokens per second, $1.64\times$ the
+fastest PyTorch path on the same GPU. Throughout,
 checking against independent references caught real bugs that testing at one level could not. Future work includes
 batched serving on the GPU, larger tiles for tensor cores, calibrated machine models, scheduling of circuits with
 classical feedback, and wider native coverage of the language.

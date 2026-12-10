@@ -245,9 +245,17 @@ Each step was guided by a profile: first launch overhead, then memory latency in
 each kernel's work. bf16 weights halve the bytes read but gain only 2%: at this model's size each kernel's time is
 mostly a fixed cost of a few microseconds, not memory traffic. Getting much faster needs fewer, larger kernels.
 
-For reference, Hugging Face `transformers` 4.57 on the same A100, run the usual way (eager PyTorch), decodes 38.5
-tokens per second in f32 and 41.4 in bf16, with the same f32 text. Its compiled path (`torch.compile` with CUDA
-graphs, on a decoding step written out in PyTorch) is measured next.
+Against PyTorch on the same A100 (torch 2.6, transformers 4.57), decoding the same prompt:
+
+| | f32 | bf16 |
+|---|---:|---:|
+| Hugging Face `transformers`, the usual way (eager) | 38 | 41 |
+| A PyTorch decoding step, compiled by `torch.compile`, as one CUDA graph | 452 | 540 |
+| **Nova's kernels, as one CUDA graph** | **742** | **750** |
+
+Nova's kernels are 1.6 times as fast as the best PyTorch path in f32, with the same tokens. In bf16 they are 1.4
+times as fast, and they keep the CPU's tokens, because they read bf16 weights into f32 arithmetic, where PyTorch's bf16
+computes in bf16 and drifts to other text.
 
 ## Memory budgets, language models and vector search
 
