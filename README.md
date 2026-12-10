@@ -11,98 +11,96 @@
 [![VS Code Marketplace](https://img.shields.io/badge/VS%20Code%20Marketplace-Nova%20Quantum%20Compiler-007acc?style=flat-square&logo=visualstudiocode)](https://marketplace.visualstudio.com/items?itemName=parhitmathur.nova-quantum)
 [![VS Code Marketplace](https://img.shields.io/badge/VS%20Code%20Marketplace-Nova%20Compiler-007acc?style=flat-square&logo=visualstudiocode)](https://marketplace.visualstudio.com/items?itemName=parhitmathur.nova-programming-language)
 
-**[Install](#-install)** · [Native code](#-nova-to-native-code-through-mlir-and-llvm) · [Quantum](#%EF%B8%8F-quantum-circuits-for-neutral-atom-hardware) ·
-[Try it](#%EF%B8%8F-try-it) · [The Nova language](#-the-nova-language) · [Design: quantum](docs/QUANTUM.md) ·
+**[Install](#install)** · [Native code](#nova-to-native-code) · [Quantum](#quantum-circuits-for-neutral-atom-machines) ·
+[GPU kernels](#gpu-kernels-written-in-nova) · [Try it](#try-it) · [The language](#the-nova-language) ·
 [Technical report](docs/paper/NovaQuantum_Research_Paper.pdf) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
-**NovaQuantum** is an SSA-based compiler built from scratch in C++ on MLIR and LLVM. It compiles in three
-directions:
+NovaQuantum is a compiler written from scratch in C++ on top of MLIR and LLVM. It compiles three kinds of code:
 
-- **Nova programs to native code.** Nova is a **compiled, statically typed language with Python's syntax**, built
-  for machine learning. Every program is type-checked before it runs. It is compiled ahead of time: lowered to MLIR
-  in SSA form (with a custom tensor dialect) and through LLVM to a native executable. In CI, every compiled program
-  must behave exactly as Nova's interpreter does.
-- **Quantum circuits to neutral-atom hardware.** Circuits are written in Nova (a `qubit` type, `qpu` gates, classical
-  feedback through `if`) and compile to `qnova`, a second dialect where qubits are SSA values. Circuits are
-  decomposed into the machine's native gates and optimized. They are routed by **moving atoms** and scheduled into
-  the parallel layers the hardware runs. A statevector simulator checks every compiled circuit against the original.
-- **GPU kernels to Triton.** `@kernel` functions work on blocks of values, as Triton's do. They are lowered through
-  a `tile` dialect of Nova's own to Triton IR, which Triton's compiler takes to PTX: a 12-line matmul in Nova is
-  software-pipelined, and on tensor cores in TF32.
+- **Nova programs to native code.** Nova is a statically typed language with Python's syntax, made for machine
+  learning. The compiler checks every program's types before it runs, turns it into SSA form in MLIR (using a tensor
+  dialect of its own), and then uses LLVM to build a native executable. In CI, every compiled program must behave
+  exactly like Nova's interpreter.
+- **Quantum circuits to neutral-atom machines.** You write circuits in Nova with a `qubit` type and `qpu` gates. They
+  compile to `qnova`, a dialect where each qubit is an SSA value. The compiler breaks gates down into the machine's
+  native gates, optimizes them, moves atoms to bring qubits together, and groups the work into the parallel layers
+  the hardware runs. A simulator checks every compiled circuit against the original.
+- **GPU kernels to Triton.** A `@kernel` function works on blocks of values, as in Triton. The compiler lowers it
+  through its own `tile` dialect to Triton IR, and Triton turns that into GPU code. A 12-line matrix multiply written
+  in Nova comes out software-pipelined, and on tensor cores in TF32.
 
-Around them:
-- **Memory known at compile time.** A program's peak memory is a formula in its sizes, and `@memory(80 GiB)` budgets
-  are proved or refuted before it runs. Autodiff is written out in the compiler, and a training step over budget is
-  made to fit by recomputation and micro-batching.
-- **Circuits under a machine's limits.** A JSON machine description drives the compiler: AOD sweeps,
-  entangling and storage zones (allocated as registers), and `@fidelity(0.95)` budgets. Circuits have exact
-  gradients by the parameter-shift rule.
-- **Language models and vector search** in Nova (`lm_*`, `vdb_*`), through two Rust libraries of the project's own:
-  [NovaLM](https://github.com/parhitmtech/NovaLM) (weights, inference that matches `transformers`, a paged KV cache)
-  and [NovaDB](https://github.com/parhitmtech/NovaDB) (an HNSW vector database).
+Around these three:
 
-Both run in the browser: the **NovaComp cloud IDE** sends quantum programs and OpenQASM circuits to
-`nova-compile --run`, which compiles them through MLIR and LLVM in memory (LLVM's JIT) inside a locked-down
-sandbox and shows the results with the circuit's gate counts and hardware timing.
+- **Memory limits checked at compile time.** The compiler works out a program's peak memory as a formula of its
+  sizes. A budget such as `@memory(80 GiB)` is proved or refuted before the program runs. Gradients are computed
+  inside the compiler, and a training step that is over budget is made to fit by recomputing values or splitting
+  the batch.
+- **Circuits that respect a real machine.** A JSON file describes the machine. The compiler uses it to plan atom
+  moves, to place atoms in entangling and storage zones, and to check `@fidelity(0.95)` budgets. It also computes
+  exact gradients of circuits.
+- **Language models and vector search in Nova** (`lm_*`, `vdb_*`), backed by two Rust libraries written for this
+  project: [NovaLM](https://github.com/parhitmtech/NovaLM) for model weights, inference and a paged KV cache, and
+  [NovaDB](https://github.com/parhitmtech/NovaDB), a vector database.
 
-It grows out of [Nova](https://github.com/parhitmtech/Nova), whose full history it carries: the language, its
-interpreter, the CUDA and Triton matmul kernels, and the NovaComp cloud IDE are all here too.
+You can also use it in the browser. The **NovaComp cloud IDE** compiles quantum programs and OpenQASM circuits in a
+locked-down sandbox, runs them, and shows the results along with gate counts and hardware timing.
 
-> 📄 **Technical report:** [docs/paper/NovaQuantum_Research_Paper.pdf](docs/paper/NovaQuantum_Research_Paper.pdf): the design, the methodology,
-> how each result is checked, and the measured results, in one paper ([LaTeX source](docs/paper/novaquantum.tex); compiles as is on Overleaf).
+The project grew out of [Nova](https://github.com/parhitmtech/Nova) and keeps its full history: the language, its
+interpreter, the hand-written CUDA and Triton kernels, and the cloud IDE all live here.
 
-## 📦 Install
+The [technical report](docs/paper/NovaQuantum_Research_Paper.pdf) covers the design, how each result is checked,
+and the measurements ([LaTeX source](docs/paper/novaquantum.tex)).
 
-Both compilers come as VS Code extensions, with everything inside (LLVM and MLIR included): nothing else to
-install, on Linux (x64) and Windows (x64).
+## Install
 
-| Extension | For | Install |
+Both compilers come as VS Code extensions. Everything they need, LLVM and MLIR included, is inside, so there is
+nothing else to install. They run on Linux (x64) and Windows (x64).
+
+| Extension | What it does | Install |
 |---|---|---|
-| **Nova Quantum Compiler** | Quantum circuits in Nova or OpenQASM 3, compiled for neutral-atom hardware: each circuit's compiled cost above it, the circuit at each stage, Run on the simulator, OpenQASM export | [Marketplace](https://marketplace.visualstudio.com/items?itemName=parhitmathur.nova-quantum) · `code --install-extension parhitmathur.nova-quantum --pre-release` |
-| **Nova Compiler** | The Nova language: errors as you type, quick fixes, hover, completion, Run, a step debugger (F5), the REPL (installed with Nova Quantum Compiler) | [Marketplace](https://marketplace.visualstudio.com/items?itemName=parhitmathur.nova-programming-language) · [Open VSX](https://open-vsx.org/extension/parhitmathur/nova-programming-language) |
+| **Nova Quantum Compiler** | Compiles quantum circuits in Nova or OpenQASM 3 for neutral-atom machines. Shows each circuit's cost above it and the circuit at every stage, runs it on the simulator, and exports OpenQASM. | [Marketplace](https://marketplace.visualstudio.com/items?itemName=parhitmathur.nova-quantum) · `code --install-extension parhitmathur.nova-quantum --pre-release` |
+| **Nova Compiler** | The Nova language: errors as you type, quick fixes, hover, completion, Run, a step debugger (F5) and a REPL. Installed with Nova Quantum Compiler. | [Marketplace](https://marketplace.visualstudio.com/items?itemName=parhitmathur.nova-programming-language) · [Open VSX](https://open-vsx.org/extension/parhitmathur/nova-programming-language) |
 
-**[Getting started](docs/GETTING_STARTED.md)** goes from installing to a first program and
-[a first quantum circuit](docs/GETTING_STARTED.md#7-a-first-quantum-program). To build the compilers from source,
-see [Try it](#%EF%B8%8F-try-it).
+[Getting started](docs/GETTING_STARTED.md) walks from installing to a first program and
+[a first quantum circuit](docs/GETTING_STARTED.md#7-a-first-quantum-program). To build from source, see
+[Try it](#try-it).
 
-## 🧩 Nova to native code, through MLIR and LLVM
+## Nova to native code
 
 ```
 prog.nova ─▶ front end ─▶ nova + scf + arith + func (SSA) ─▶ runtime calls ─▶ llvm dialect ─▶ LLVM IR ─▶ executable
-             types,       ifs' results as phis, loops'        dialect           MLIR's own       clang -O2
+             types,       if results as phis, loop            dialect           MLIR's own       clang -O2
              generics     variables as block arguments        conversion        conversions      + C runtime
 ```
 
-- **SSA construction from a checked tree:**
-  - each variable maps to the SSA value it holds;
-  - `scf.if` results act as phis, and `scf.while` block arguments carry loop variables;
-  - `break`, `continue` and `return` become flags, since structured regions have no jumps;
-  - generic functions become one `func.func` per instantiation (monomorphization).
-- **A tensor dialect in TableGen.** Each op declares per-value memory effects (`MemAlloc`, `MemRead`, `MemWrite`)
-  and a `runtime_error` effect when it can fail, so upstream CSE, LICM and canonicalize optimize it without breaking
-  observable behavior.
-- **Dialect conversion to LLVM.** A type converter maps tensors to `!llvm.ptr` through signatures, calls and `scf`,
-  with one pattern per op. `nova-compile` runs all of it in one process, so runtime errors cite the Nova source line.
-- **Differential testing in CI.** Every program runs natively and interpreted, and stdout, stderr and exit status
-  must match. All 60 programs that compile natively match. It found two real bugs:
-  - the interpreter printed a tensor's handle instead of its elements;
-  - integer division by zero was undefined behavior in LLVM. It is now an explicit check op, which canonicalize
-    removes when the divisor is a nonzero constant.
+- **SSA from a checked tree.** Each variable maps to the SSA value it currently holds. The results of an `if` act as
+  phi nodes, and loop variables travel as block arguments. Structured regions have no jumps, so `break`, `continue`
+  and `return` become flags. A generic function becomes one `func.func` for each set of argument types.
+- **A tensor dialect written in TableGen.** Each operation declares how it touches memory (allocate, read, write)
+  and whether it can fail at run time. That lets MLIR's standard passes (CSE, loop-invariant code motion,
+  canonicalization) optimize it without changing what the program does.
+- **Conversion to LLVM.** A type converter turns tensors into pointers everywhere they appear, with one rewrite
+  pattern per operation. `nova-compile` runs the whole pipeline in one process, so run-time errors point at the
+  right line of Nova source.
+- **Differential testing in CI.** Every program runs both compiled and interpreted, and the output and exit status
+  must match. All 60 programs that compile natively match. This found two real bugs: the interpreter printed a
+  tensor's handle instead of its values, and integer division by zero was undefined behavior in LLVM. Division now
+  goes through an explicit check, which the optimizer removes when the divisor is a nonzero constant.
 
-| Benchmark | Interpreter | Nova native | Speedup | Same in C, clang -O2 |
+| Benchmark | Interpreter | Nova native | Speedup | Same program in C, clang -O2 |
 |---|---|---|---|---|
 | `calls` (naive fib(30), 1.3M calls) | 633 ms | 2.9 ms | **215×** | 2.5 ms |
 | `int_loop` (3M iterations) | 159 ms | 1.0 ms | **157×** | 2.1 ms (64-bit ints) |
 | `fibonacci` (fib(35)) | 53 ms | 26 ms | 2.1× | 34 ms |
 
-Median of 7 runs, process start included (`compiler/mlir/utils/benchmark.py`). The interpreter memoizes pure
-functions automatically, so for fib(35) it skips most of the 30M calls that native code makes.
+Median of 7 runs, including process start (`compiler/mlir/utils/benchmark.py`). The interpreter caches the results
+of pure functions, so for fib(35) it skips most of the 30M calls that native code makes.
 
-## ⚛️ Quantum circuits for neutral-atom hardware
+## Quantum circuits for neutral-atom machines
 
-Circuits are written in Nova, with a `qubit` type and gates from the built-in `qpu` module, Python-library style:
+Circuits are written in Nova, using a `qubit` type and gates from the built-in `qpu` module:
 
 ```python
 ignite:                                 # quantum teleportation: examples/quantum/teleport.nova
@@ -123,13 +121,13 @@ ignite:                                 # quantum teleportation: examples/quantu
     qpu.probs(c)                         # |0>: 0.2500  |1>: 0.7500, whatever was measured
 ```
 
-They compile to `qnova`, where each qubit is an SSA value. A gate in Nova changes its qubit variable; the compiler
-turns that into a new SSA value, the same SSA construction it uses for ordinary variables. A loop carries a qubit as
-a block argument, and an `if` carries it out as a result:
+They compile to `qnova`, where each qubit is an SSA value. When a gate changes a qubit variable, the compiler
+creates a new SSA value, exactly as it does for ordinary variables. A loop carries a qubit as a block argument, and
+an `if` returns it as a result:
 
 ```mlir
 %bit, %a1 = qnova.measure %a0
-%c1 = scf.if %bit -> (!qnova.qubit) {   // the corrected qubit: a phi of the circuit's wire
+%c1 = scf.if %bit -> (!qnova.qubit) {   // the corrected qubit: a phi on the circuit's wire
   %x = qnova.x %c0
   scf.yield %x : !qnova.qubit
 } else {
@@ -137,70 +135,61 @@ a block argument, and an `if` carries it out as a result:
 }
 ```
 
-- **No-cloning, enforced twice.** The check pass rejects Nova code that would copy a quantum state: assigning a
-  qubit, passing one to a function, or giving one gate the same qubit twice. In the IR, a `LinearQubits` trait
-  verifies that each qubit value is consumed at most once on every path; an `if`'s two branches are two paths.
-- **Native gates of a neutral-atom machine.** `--qnova-decompose` rewrites logical gates (`h`, `cx`, `cp`, `swap`, …)
-  into Raman rotations (`r(θ, φ)`, `rz`) and the Rydberg `cz`.
-- **Optimization on SSA def-use.** Self-inverse gates cancel, rotations merge, and diagonal gates commute through
-  `cz`. Gates that are unobservable are dropped: diagonal gates on fresh qubits or before readout, and gates on
-  qubits never measured (justified by the no-signaling theorem).
-- **Hardware-aware scheduling.** Atoms are placed on a grid. Routing **moves atoms** with optical tweezers instead of
-  inserting SWAP gates. Operations are packed into Raman, Rydberg and move layers, with parallel `cz` gates kept
-  apart by the blockade radius.
-- **Down to timed hardware instructions.** A third dialect, `atom`, is the machine's instruction stream: loads, Raman
-  pulses and phase shifts on sites, tweezer moves, and *one global Rydberg pulse per layer*, each with its start and
-  duration under a configurable timing model (`nova-compile --hardware`).
-- **Checked on a simulator.** The runtime's statevector simulator runs each circuit as written and as compiled, and
-  CI requires identical probabilities. It runs the hardware program too, by site. That check found a scheduler bug
-  in which two atoms collided, invisible at the gate level
+- **No copying of quantum states, checked twice.** The type checker rejects code that would copy a qubit: assigning
+  one, passing one to a function, or giving the same qubit to one gate twice. In the IR, a verifier checks that
+  each qubit value is used at most once on every path.
+- **The machine's native gates.** `--qnova-decompose` rewrites gates such as `h`, `cx`, `cp` and `swap` into the
+  laser pulses a neutral-atom machine actually runs: Raman rotations and the Rydberg `cz`.
+- **Optimization on SSA.** Gates that undo each other cancel, rotations merge, and diagonal gates move past `cz`.
+  Gates that cannot affect any measurement are removed.
+- **Scheduling for the hardware.** Atoms sit on a grid. Instead of inserting SWAP gates, the compiler **moves atoms**
+  with optical tweezers. Work is packed into layers, and `cz` gates that run together are kept far enough apart
+  that they do not disturb each other.
+- **Down to timed instructions.** A third dialect, `atom`, is the machine's instruction stream: loading atoms,
+  laser pulses, tweezer moves, and one global Rydberg pulse per layer, each with a start time and a duration
+  (`nova-compile --hardware`).
+- **Checked on a simulator.** A statevector simulator runs every circuit as written and as compiled, and CI
+  requires the same probabilities. It also runs the timed hardware program. That check caught a scheduler bug in
+  which two atoms collided, a bug invisible at the gate level
   ([QUANTUM.md](docs/QUANTUM.md#the-hardware-layer-timed-instructions-the-atom-dialect)).
-- **OpenQASM 3 in and out, checked against Qiskit.** `nova-translate` exports a circuit to OpenQASM and imports one
-  (`nova-compile` takes `.qasm` too). Qiskit's independent simulator agrees with Nova in **all 88 comparisons**:
-  Nova's circuits exported as written and as compiled for the machine, and Qiskit's random circuits imported and
-  run as written, as native gates and as hardware instructions
+- **OpenQASM 3 in and out, checked against Qiskit.** Circuits can be exported to and imported from OpenQASM.
+  Qiskit's own simulator agrees with Nova in **all 88 comparisons**
   ([BENCHMARKS.md](docs/BENCHMARKS.md#against-qiskit-through-openqasm)).
-- **In the cloud IDE.** NovaComp runs quantum programs and OpenQASM circuits in its sandbox: the server sends them to
-  `nova-compile --run`, which compiles them through MLIR and LLVM in memory with LLVM's JIT (no file written, no
-  `clang` in the read-only sandbox) and runs them on the simulator, showing the compiled circuit's stats and hardware
-  time. The worker smoke test in CI runs teleportation and an OpenQASM circuit through the real container.
-- **On the GPU.** A CUDA statevector simulator (one coalesced kernel per gate) is a drop-in for the runtime
-  (`nova-compile --gpu`). On an A100-80GB it matches the CPU to 10⁻¹⁷ and sustains **1.6 TB/s, 77–81% of peak
-  memory bandwidth**, **256–529× faster** than one CPU core and 21–37× faster than 16 at 20–24 qubits; a 28-qubit
-  circuit of 695 gates takes 3.1 s ([BENCHMARKS.md](docs/BENCHMARKS.md#the-statevector-simulator-on-a-gpu)).
+- **In the cloud IDE.** The IDE sends quantum programs to `nova-compile --run`, which compiles them in memory with
+  LLVM's JIT and runs them on the simulator.
+- **On the GPU.** A CUDA statevector simulator can replace the CPU one (`nova-compile --gpu`). On an A100 it matches
+  the CPU to 10⁻¹⁷ and runs at **1.6 TB/s, 77–81% of peak memory bandwidth**. That is **256–529× faster** than one
+  CPU core at 20–24 qubits. A 28-qubit circuit of 695 gates takes 3.1 s
+  ([BENCHMARKS.md](docs/BENCHMARKS.md#the-statevector-simulator-on-a-gpu)).
 
-| Circuit | Qubits | Native gates | Compiled | Saved | Moves | Layers | Gate time | Move time | = logical |
+| Circuit | Qubits | Native gates | After optimizing | Saved | Atom moves | Layers | Gate time | Move time | Matches original |
 |---|---|---|---|---|---|---|---|---|---|
-| GHZ | 12 | 57 | 45 | 21% | 7 | 26 | 10.9 µs | 80.0 µs | ✓ |
-| QFT, then its inverse | 8 | 764 | 4 | **99%** | 0 | 1 | 1.0 µs | 0 | ✓ |
-| random, 120 gates | 8 | 483 | 355 | **27%** | 26 | 244 | 109.5 µs | 725.2 µs | ✓ |
-| random, 300 gates | 12 | 1026 | 867 | 15% | 72 | 496 | 219.3 µs | 1727.4 µs | ✓ |
+| GHZ | 12 | 57 | 45 | 21% | 7 | 26 | 10.9 µs | 80.0 µs | yes |
+| QFT, then its inverse | 8 | 764 | 4 | **99%** | 0 | 1 | 1.0 µs | 0 | yes |
+| random, 120 gates | 8 | 483 | 355 | **27%** | 26 | 244 | 109.5 µs | 725.2 µs | yes |
+| random, 300 gates | 12 | 1026 | 867 | 15% | 72 | 496 | 219.3 µs | 1727.4 µs | yes |
 
-Gate and move time are those of the hardware program (below), without the final readout: moves take 3–8× as
-long as all the gates, so routing dominates run time on this machine model. "= logical" checks both the native
-circuit and the hardware program.
+Moving atoms takes 3–8 times as long as all the gates, so on this machine model the routing decides the run time.
+The last column checks both the native circuit and the hardware program. The design, with the physics behind each
+rewrite, is in [docs/QUANTUM.md](docs/QUANTUM.md).
 
-The design, with the physics behind each rewrite, is in **[docs/QUANTUM.md](docs/QUANTUM.md)**.
+### Machine files, fidelity budgets and gradients
 
-### The machine, fidelity budgets and gradients
+[docs/QUANTUM_MACHINE.md](docs/QUANTUM_MACHINE.md) replaces the single built-in machine model with one read from a
+file. Every step is measured:
 
-[docs/QUANTUM_MACHINE.md](docs/QUANTUM_MACHINE.md) takes the compiler from one fixed model to a machine described in a
-file, and every step is measured:
+- **A machine file.** `--machine=m.json` sets the grid, the zones, distances, tweezer limits, timings and error
+  rates.
+- **Moving many atoms at once.** Moves in a layer are grouped into sweeps that the tweezers can make together.
+- **Zones as register allocation.** Slots in the entangling zone are treated as registers and the storage zone as
+  memory. The atom needed furthest in the future is sent back to storage first. This halves the moves on QFT-8 and
+  on random circuits. On a chain of CX gates it makes the circuit slower, and the design doc explains why.
+- **Fidelity budgets.** The compiler estimates a circuit's fidelity from the machine's error rates. A circuit under
+  its `@fidelity(0.95)` budget is a compile error that says where the fidelity is lost.
+- **Gradients.** `qpu.gradient(energy(theta))` computes exact gradients with the parameter-shift rule. The shifted
+  runs share their common start, which saves 35% of the gates at 16 qubits.
 
-- **A machine file.** `--machine=m.json` sets the grid, zones, interaction and blockade radii, the AOD's limits,
-  timings and error rates. Every field is optional and checked; the default is the old model.
-- **AOD sweeps.** A layer's moves are grouped into sweeps the tweezers can make at once (rows and columns keep
-  their order, and no still atom is picked up) and run as `atom.sweep`.
-- **Zones as register allocation.** The entangling zone's slots are registers and storage is memory. The atom used
-  furthest in the future is evicted (Belady's rule). That halves the moves on QFT-8 and random circuits; on a CX
-  chain it costs time, and the design doc says so.
-- **`@fidelity(0.95)` budgets.** A circuit's fidelity is estimated from the machine's error rates and its run time, as
-  a sum of logarithms, the way bytes are summed. Under budget is an error naming where the fidelity goes.
-- **Gradients.** `qpu.gradient(energy(theta))` uses the parameter-shift rule, written out at compile time and exact.
-  It matches a central difference, and gradient descent finds the ground state. The shifted runs share their
-  prefixes: kept states save 35% of the gates at 16 qubits.
-
-## 🔥 GPU kernels in Nova
+## GPU kernels written in Nova
 
 ```python
 @kernel                                   # examples/kernels/matmul.nova
@@ -217,77 +206,89 @@ def matmul_tf32(Tensor a, Tensor b, Tensor c, int M, int N, int K):
     tile.store(c, tile.column(rm) * N + tile.row(rn), acc, tile.column(rm) < M and tile.row(rn) < N)
 ```
 
-- **Checked like the rest of Nova.** Blocks are typed (`Block<int>`, `Block<float>`, `Block<bool>`), and the check
-  pass knows the rules: constant power-of-two ranges, masks of `bool`, and that a kernel is launched, not called.
-- **Lowered through MLIR.** `nova-compile --emit=ttir` lowers kernels to a `tile` dialect (`program_id`, `arange`,
-  masked `load`/`store`, `expand_dims`, `broadcast`, `dot`, with loops as `scf.for`), then writes Triton IR.
-- **As text, by design.** Triton pins its own LLVM, so Nova writes Triton IR as text and Triton's compiler parses it.
-- **Checked in CI.** Triton 3.2 takes Nova's matmul to PTX for an A100: the K loop is software-pipelined (`cp.async`),
-  and the TF32 version is on tensor cores (`mma.sync.m16n8k8.tf32`).
-- **FlashAttention too.** `examples/kernels/attention.nova` is FlashAttention's forward pass (an online softmax with
-  `tile.max`, `tile.sum`, `tile.exp`). A NumPy interpreter of Nova's Triton IR checks every kernel's numbers in CI:
-  attention matches exact attention to 8.7e-8.
-- **And decoding over NovaLM's paged cache.** `examples/kernels/decode.nova` reads keys and values through NovaLM's
-  block tables (`tile.load_int`), with grouped-query heads, and matches plain attention to 2.9e-7.
-- **A whole model's decode step.** `examples/kernels/llama.nova` is NovaLM's forward pass for one token as kernels
-  (RMSNorm, the projections, RoPE, the paged KV write, attention, SwiGLU). On SmolLM2-135M it gives NovaLM's logits
-  to 2.6e-6 and the same next token every time.
-- **Measured on an A100.**
-  - `add` runs at 99% of PyTorch's bandwidth.
-  - The FP32 matmul reaches 81% of cuBLAS at 4096³, as step A's hand-pipelined CUDA kernel does.
-  - TF32 matmul (32%) and FP32 attention (33%) need larger tiles, and paged decode reaches 27% of memory bandwidth.
+- **Type-checked like the rest of Nova.** Blocks have types (`Block<int>`, `Block<float>`, `Block<bool>`), and the
+  checker enforces the rules: block sizes must be constant powers of two, masks must be `bool`, and kernels are
+  launched, not called.
+- **Lowered through MLIR.** `nova-compile --emit=ttir` lowers kernels to the `tile` dialect and then writes Triton
+  IR. It writes the IR as text on purpose: Triton ships its own version of LLVM, so linking against it is not an
+  option.
+- **Checked in CI.** Triton compiles Nova's matmul for an A100. The loop comes out software-pipelined, and the TF32
+  version runs on tensor cores.
+- **FlashAttention, and decoding from a paged cache.** `attention.nova` is FlashAttention's forward pass, and
+  `decode.nova` reads keys and values through NovaLM's paged KV cache. A NumPy interpreter of the Triton IR checks
+  every kernel's numbers in CI.
+- **A whole language model.** `llama.nova` is every step of a Llama model's forward pass for one token, written as
+  13 kernels. On SmolLM2-135M it reproduces NovaLM's CPU results to within 5e-6, with the same next token every time.
+- **Measured on an A100.** Vector add reaches 99% of PyTorch's bandwidth, and the FP32 matmul 81% of cuBLAS at
+  4096³. Every kernel matches PyTorch. The TF32 matmul (32% of cuBLAS) and FP32 attention (33% of PyTorch's) still
+  need larger tiles. Details are in [docs/KERNELS.md](docs/KERNELS.md#8-on-the-gpu-the-first-measurements).
 
-  All of them match PyTorch. Numbers and caveats: [docs/KERNELS.md](docs/KERNELS.md#8-on-the-gpu-the-first-measurements).
+### NovaLM on the GPU
 
-## 🧠 Memory budgets, language models and vector search
+NovaLM runs SmolLM2-135M on an A100 using only these Nova kernels. It produces exactly the CPU's tokens, and it got
+faster step by step:
+
+| Version | Tokens per second |
+|---|---:|
+| NovaLM on the CPU, one thread | 57 |
+| First GPU version, one kernel per operation | 72 |
+| Kernels fused, next token picked on the GPU | 155 |
+| Wider blocks of work per kernel, one CUDA graph per token | 384 |
+| Block shapes chosen by a sweep against cuBLAS | **517** |
+
+Each step was guided by a profile: first launch overhead, then memory latency inside the kernels, then the shape of
+each kernel's work. Reading all the weights once takes about 0.36 ms on an A100, so the limit is about 2,800 tokens
+per second, and there is still room to go.
+
+## Memory budgets, language models and vector search
 
 - **Peak memory at compile time** ([docs/MEMORY_BUDGETS.md](docs/MEMORY_BUDGETS.md)).
-  `nova-compile --memory-report` gives each function's peak as a formula in its sizes. `--memory-budget=8GiB` and
-  `@memory(80 GiB)` are proved, refuted, or checked at run time.
-- **Autodiff written out.** Autodiff runs in the compiler (`--nova-autodiff`), with the interpreter's gradients.
-- **Fitting a budget.** A training step over budget is fitted by recomputing tensors, or by micro-batches whose size
-  is solved from the peak's formula. The quantum state counts against the same budget.
-- **NovaLM** (Rust, a submodule). A model's weights go in one memory-mapped file, inference matches Hugging Face
-  `transformers` on SmolLM2-135M, and the KV cache is paged with copy-on-write prefixes. Serving runs within a
-  budget. RL rollouts share prompts, and the sampler's log-probabilities equal the trainer's exactly.
-- **NovaDB** (Rust, a submodule). An HNSW vector database with a memory-mapped file format, int8 quantization,
-  deletes and tags.
-- **Both in Nova.** `vdb_open`, `vdb_add`, `vdb_search`… work in the interpreter and in compiled code. `lm_open`,
-  `lm_generate`, `lm_embed`… work in the interpreter (compiled code comes with NovaLM on the GPU). `examples/rag.nova` embeds passages, stores them in NovaDB, retrieves the
-  nearest and answers from it.
+  `nova-compile --memory-report` gives each function's peak memory as a formula of its sizes. `--memory-budget=8GiB`
+  and `@memory(80 GiB)` are proved, refuted, or checked at run time.
+- **Gradients in the compiler.** Automatic differentiation runs as a compiler pass (`--nova-autodiff`) and gives the
+  same gradients as the interpreter.
+- **Fitting a budget.** A training step that is over budget is made to fit by recomputing tensors instead of keeping
+  them, or by splitting the batch into micro-batches whose size is solved from the memory formula. Quantum states
+  count against the same budget.
+- **NovaLM** (Rust). Stores a model's weights in one memory-mapped file, runs inference that matches Hugging Face
+  `transformers` on SmolLM2-135M, and keeps a paged KV cache whose blocks are shared between requests with the same
+  prompt. Serving stays within a memory budget. For reinforcement learning, rollouts share their prompts, and the
+  sampler's log-probabilities equal the trainer's exactly.
+- **NovaDB** (Rust). An HNSW vector database with a memory-mapped file format, int8 compression, deletes and tags.
+  At 100,000 vectors, int8 cuts memory from 62.6 MiB to 26.0 MiB with recall near 0.97.
+- **Both in Nova.** `vdb_open`, `vdb_add` and `vdb_search` work in the interpreter and in compiled code. `lm_open`,
+  `lm_generate` and `lm_embed` work in the interpreter. `examples/rag.nova` embeds passages, stores them in NovaDB,
+  finds the closest ones to a question, and answers from them.
 
-## 🧑‍💻 Built to be used
+## Built to be used
 
-A compiler is used through its error messages and its editor support, so both are part of the compiler, not
-afterthoughts:
+People use a compiler through its error messages and its editor support, so both get the same care as the
+compiler itself:
 
-- **Errors with stable codes and exact ranges.** Every error and warning has a code (`E0502`) explained in
-  [docs/ERRORS.md](docs/ERRORS.md), and points at the exact expression. After a syntax error the parser recovers at
-  the next statement, so one run reports every mistake. Runtime errors show the failing expression and the calls
-  that led to it.
-- **A fuzzed front end.** libFuzzer runs the scanner, parser and type checker on arbitrary input under ASan and
-  UBSan in CI; it found one crash (fixed), then ran 387,899 inputs clean in 10 minutes.
-- **A language server on the compiler's own front end** (`nova-lsp`): the editor shows exactly the compiler's
-  errors, about a millisecond per edit, with hover, go to definition, completion and quick fixes.
-- **VS Code extensions** for Nova and Nova Quantum ([editors/vscode](editors/vscode)): Nova Quantum shows each
-  circuit's compiled cost above it (native gates, depth, atom moves, time on the machine), runs it on the simulator,
-  and shows the circuit at each stage of compilation. Both are tested in a real VS Code in CI.
+- **Clear errors.** Every error and warning has a code (such as `E0502`) explained in
+  [docs/ERRORS.md](docs/ERRORS.md), and points at the exact expression. After a syntax error the parser recovers, so
+  one run reports every mistake. Run-time errors show the failing expression and the calls that led to it.
+- **A fuzzed front end.** libFuzzer feeds random input to the scanner, parser and type checker in CI. It found one
+  crash, which is fixed, and then ran 387,899 inputs without a problem in 10 minutes.
+- **A language server built on the compiler** (`nova-lsp`). The editor shows exactly the compiler's errors, in about
+  a millisecond per edit, with hover, go to definition, completion and quick fixes.
+- **VS Code extensions** ([editors/vscode](editors/vscode)), tested inside a real VS Code in CI.
 
-## 🛠️ Try it
+## Try it
 
-You need LLVM/MLIR 20 (with `clang-20`), CMake, Ninja and `lit`. On Ubuntu, install them from apt.llvm.org.
+You need LLVM and MLIR 20 (with `clang-20`), CMake, Ninja and `lit`. On Ubuntu, install them from apt.llvm.org.
 
 ```bash
 git clone https://github.com/parhitmtech/NovaQuantum.git && cd NovaQuantum
 cmake -G Ninja -S compiler/mlir -B build/mlir -DMLIR_DIR=/usr/lib/llvm-20/lib/cmake/mlir \
       -DLLVM_EXTERNAL_LIT=$(command -v lit)
-ninja -C build/mlir check-nova                                        # 45 lit tests
+ninja -C build/mlir check-nova                                        # the lit tests
 
 build/mlir/bin/nova-compile compiler/mlir/test/Run/tensors.nova -o t && ./t      # Nova to a native executable
 build/mlir/bin/nova-compile compiler/mlir/test/Run/quantum.mlir --qnova-stats -o q && ./q   # a circuit
 build/mlir/bin/nova-opt compiler/mlir/test/Run/quantum.mlir --qnova-to-native     # see the compiled circuit
-build/mlir/bin/nova-compile examples/quantum/teleport.nova --run --qnova-stats    # JIT: compile in memory and run
-build/mlir/bin/nova-compile examples/quantum/ghz.qasm --run --hardware --qnova-stats  # OpenQASM, timed
+build/mlir/bin/nova-compile examples/quantum/teleport.nova --run --qnova-stats    # compile in memory and run
+build/mlir/bin/nova-compile examples/quantum/ghz.qasm --run --hardware --qnova-stats  # OpenQASM, with timing
 
 make -C compiler                                                      # the interpreter, for the checks below
 python3 compiler/mlir/utils/difftest.py --build build/mlir --interpreter compiler/build/nova compiler/tests
@@ -296,36 +297,34 @@ python3 compiler/mlir/utils/benchmark.py --build build/mlir --interpreter compil
         compiler/benchmarks/compare/*.nova                            # the native-code table above
 ```
 
-## 📜 The Nova language
+## The Nova language
 
-**Nova** is a compiled, statically typed programming language for machine learning. It reads like Python, with
-tensors, autograd and GPU-cluster training built into the language. **NovaComp** is the cloud IDE around it: a
-browser editor that compiles and runs Nova in sandboxed containers, streams the output back, and includes an AI
-coding assistant.
+Nova is a compiled, statically typed language for machine learning. It reads like Python, and it has tensors,
+gradients and GPU-cluster training built in. **NovaComp** is the cloud IDE around it: a browser editor that runs Nova
+in sandboxed containers, streams the output back, and includes an AI coding assistant.
 
 | | |
 |---|---|
-| **Syntax** | Python's layout: indentation, `def`, `class`, `if` / `elif` / `else`, `while`, `for`, `switch`. An `ignite:` block is the entry point. |
-| **Types** | Static and checked before the program runs: `int`, `float`, `double`, `bool`, `string`, `Tensor`, structs, classes, `vector<T>`, `map<K, V>`. Type errors are compile errors. |
-| **Functions** | Several return values (`int q, int r = divmod(17, 5)`). A function without parameter types is **generic**: compiled once per argument-type combination, as C++ templates are (monomorphization). |
-| **Objects** | Structs, and classes with methods, constructors, inheritance and virtual dispatch; generic classes (`Box<T>`, one compiled copy per `T`). Objects are references, freed by reference counting when nothing refers to them. |
-| **Tensors and ML** | 1–6-dimensional tensors with `+ - * / @`, indexing, slicing and broadcasting; reverse-mode autograd; `novatorch.nn` / `optim` / `data` in the standard library, via `orbit` modules. |
-| **Ways to run** | Compiled to a native executable through MLIR and LLVM (`nova-compile`), or compiled in memory and run at once (`nova-compile --run`, LLVM's JIT); interpreted, with a REPL and a step debugger; in the browser IDE, sandboxed; CUDA source output; GPU training on a SLURM cluster (`sol.finetune`). |
+| **Syntax** | Python's layout: indentation, `def`, `class`, `if` / `elif` / `else`, `while`, `for`, `switch`. An `ignite:` block is where the program starts. |
+| **Types** | Checked before the program runs: `int`, `float`, `double`, `bool`, `string`, `Tensor`, structs, classes, `vector<T>`, `map<K, V>`. A type error is a compile error. |
+| **Functions** | Can return several values (`int q, int r = divmod(17, 5)`). A function without parameter types is generic: it is compiled once for each combination of argument types, like a C++ template. |
+| **Objects** | Structs, and classes with methods, constructors, inheritance and virtual calls. Generic classes such as `Box<T>`. Objects are freed by reference counting. |
+| **Tensors and ML** | Tensors of 1 to 6 dimensions with `+ - * / @`, indexing, slicing and broadcasting; automatic gradients; and `novatorch.nn`, `optim` and `data` in the standard library. |
+| **Ways to run** | Compiled to a native executable (`nova-compile`), compiled in memory and run at once (`nova-compile --run`), interpreted with a REPL and a step debugger, in the browser IDE, or as GPU training jobs on a SLURM cluster (`sol.finetune`). |
 
-How Nova's semantics differ from Python's, each difference checked against the interpreter: integer division,
-32-bit `int`, block scoping, references, and type errors at compile time. See
-[docs/PYTHON.md](docs/PYTHON.md).
+Where Nova's behavior differs from Python's (integer division, 32-bit `int`, block scoping, references, type errors
+at compile time), each difference is listed in [docs/PYTHON.md](docs/PYTHON.md).
 
-> **Interactive showcase:** [`docs/showcase/index.html`](docs/showcase/index.html) is a single-file page with a
-> live compiler walkthrough, a clickable architecture map and the benchmark charts.
+An interactive page, [`docs/showcase/index.html`](docs/showcase/index.html), walks through the compiler and shows
+the architecture and benchmarks.
 
 ```python
 orbit novatorch.nn
 
-def scale(x, k):                  # no types written: compiled once per argument-type combination
+def scale(x, k):                  # no types written: compiled once per combination of argument types
     return x * k
 
-ignite:                           # the entry point
+ignite:                           # the program starts here
     Linear layer = Linear(2, 3)
     Tensor h = relu(layer.forward(randn(4, 2)))
     print(h.rows)                 # 4
@@ -333,67 +332,42 @@ ignite:                           # the entry point
     Tensor W = randn(3, 2)
     requires_grad(W)
     Tensor loss = mse_loss(ones(4, 3) @ W, zeros(4, 2))
-    backward(loss)                # reverse-mode autograd
+    backward(loss)                # gradients
     print(tensor_grad(W).rows)    # 3
 
     print(scale(1.5, 2.0))        # 3.000000
 ```
 
-## 💡 Why Nova
+## Why Nova
 
-Python is the language of machine learning, but it's dynamically typed and slow, so the heavy lifting
-happens in C++/CUDA libraries the language can't see into. Nova makes tensors a built-in type that the compiler
-understands, which leaves room for what a library can't do: type-check tensor code before it runs, fuse
-and compile tensor ops, and run the same program on a laptop or a GPU cluster.
+Python is the language of machine learning, but it is dynamically typed and slow, so the real work happens in
+C++ and CUDA libraries that Python cannot see into. Nova makes tensors a built-in type that the compiler
+understands. That opens the door to things a library cannot do: checking tensor code before it runs, compiling
+tensor operations together, and running the same program on a laptop or a GPU cluster.
 
-<table>
-<tr>
-<td width="33%" valign="top">
-
-**🧮 Tensors in the language**<br>
-1–6-dimensional tensors with `+ - * / @`, indexing, slicing and broadcasting, checked by the compiler
-before the program runs.
-
-</td>
-<td width="33%" valign="top">
-
-**🔁 Autograd built in**<br>
-`requires_grad`, `backward` and `tensor_grad`, with `novatorch.nn` / `optim` / `data` in the
-standard library.
-
-</td>
-<td width="33%" valign="top">
-
-**☁️ One path to the GPU**<br>
-Write in the browser, run in a sandbox, train on ASU's SOL A100s with `sol.finetune(...)`.
-
-</td>
-</tr>
-</table>
-
-## 🧰 What's in the box
+## What is in the repository
 
 | Part | What it does |
 |---|---|
-| **Language** | Indentation-based syntax; static types (`int`, `float`, `double`, `bool`, `string`, `Tensor`); functions with several return values; generic functions and classes; structs, classes and inheritance; `vector<T>` and `map<K, V>`; modules via `orbit` |
-| **Tensors and ML** | 1–6-dimensional tensors with `+ - * / @`, indexing and slicing, activations, losses, reverse-mode autograd, and `novatorch.nn` / `optim` / `data` in the standard library |
-| **Compiler** | C++17; a lexer, a flat parse tree, a check pass for names and types, and lowering to an IR; optional optimizations (constant folding, copy propagation, dead-code elimination, loop-invariant code motion, inlining); a compiler pass that frees each tensor after its last use; an interpreter, and CUDA source output |
-| **MLIR back end** | The `nova` dialect (TableGen ODS, per-value memory effects), SSA lowering from the checked tree (`scf`, `func`, `arith`), dialect conversion through `llvm` to native executables (`nova-compile`), a C runtime, and differential testing against the interpreter: [docs/DESIGN.md](docs/DESIGN.md), step C |
-| **Quantum** | Circuits written in Nova (`qubit`, `qpu.*`); the `qnova` dialect: qubits as SSA values, decomposition into neutral-atom native gates, canonicalization, routing by moving atoms, layer scheduling; the `atom` dialect of timed hardware instructions; and a statevector simulator that checks every level: [docs/QUANTUM.md](docs/QUANTUM.md) |
-| **GPU kernels** | Matmul and batched matmul in CUDA, by hand in four steps up to `cp.async` double buffering (82% of cuBLAS on an A100), and the same in Triton (95% of cuBLAS in FP32, up to 100% with tensor cores), with Triton's IR traced stage by stage: [compiler/kernels](compiler/kernels/) |
-| **IDE** | React + Monaco editor, file workspace, terminal, REPL, step debugger, sharing, and NovaBot (Claude via AWS Bedrock), which can read, write and run code |
-| **Execution** | Each run gets its own network-less, read-only container with CPU, memory, time and process limits |
-| **GPU training** | `sol.finetune(...)` submits HuggingFace training jobs to ASU's SOL cluster over SLURM |
+| **Language** | Indentation-based syntax, static types, several return values, generic functions and classes, structs, classes and inheritance, `vector<T>` and `map<K, V>`, and modules through `orbit`. |
+| **Tensors and ML** | Tensors of 1 to 6 dimensions, activations, losses, automatic gradients, and `novatorch.nn`, `optim` and `data`. |
+| **Compiler** | C++17: a lexer, a flat parse tree, a type checker, lowering to an IR, optional optimizations, a pass that frees each tensor after its last use, an interpreter, and CUDA source output. |
+| **MLIR back end** | The `nova` dialect, SSA construction from the checked tree, conversion to LLVM, a C runtime, and differential testing against the interpreter ([docs/DESIGN.md](docs/DESIGN.md)). |
+| **Quantum** | Circuits in Nova, the `qnova` dialect, decomposition into neutral-atom gates, optimization, routing by moving atoms, scheduling, the `atom` dialect of timed instructions, and a simulator ([docs/QUANTUM.md](docs/QUANTUM.md)). |
+| **GPU kernels** | Kernels written in Nova and compiled through Triton ([docs/KERNELS.md](docs/KERNELS.md)), and hand-written CUDA and Triton matmuls: 82% of cuBLAS in CUDA, 95% in Triton FP32 ([compiler/kernels](compiler/kernels/)). |
+| **IDE** | A React and Monaco editor with files, a terminal, a REPL, a step debugger, sharing, and NovaBot, an assistant (Claude through AWS Bedrock) that can read, write and run code. |
+| **Execution** | Each run gets its own container with no network, a read-only filesystem, and limits on CPU, memory, time and processes. |
+| **GPU training** | `sol.finetune(...)` sends Hugging Face training jobs to ASU's SOL cluster through SLURM. |
 
-## 🚀 Quick start
+## Quick start
 
-You need `make`, a C++17 compiler (g++ or clang++) and Node.js 22.12+.
+You need `make`, a C++17 compiler (g++ or clang++) and Node.js 22.12 or newer.
 
 ```bash
 git clone https://github.com/parhitmtech/NovaQuantum.git && cd NovaQuantum
 make -C compiler                      # builds compiler/build/nova
-make -C compiler test                 # the golden language tests
-make -C compiler lsp                  # builds compiler/build/nova-lsp, the language server editors run
+make -C compiler test                 # the language tests
+make -C compiler lsp                  # builds compiler/build/nova-lsp, the language server
 
 export NOVA_HOME=$PWD/compiler        # where `orbit` finds the standard library
 compiler/build/nova examples/xor.nova # trains a 2-layer network on XOR
@@ -402,14 +376,14 @@ compiler/build/nova examples/xor.nova # trains a 2-layer network on XOR
 <details>
 <summary><b>Compiler flags</b></summary>
 
-| Flag | Does |
+| Flag | What it does |
 |---|---|
-| `--check` | Check the file without running it: every error, and the warnings |
-| `--warnings` | Report warnings when running too |
+| `--check` | Check the file without running it, reporting every error and warning |
+| `--warnings` | Also report warnings when running |
 | `--diagnostics=json` | Errors and warnings as one JSON document, for tools ([format](docs/ERRORS.md#the-json-format)) |
-| `--error-limit=N` | Stop after N errors (default 20; 0: no limit) |
-| `--color=auto\|always\|never` | Colors in error messages (`auto`: in a terminal, unless `NO_COLOR` is set) |
-| `--optimize` | Constant folding, copy propagation, dead-code elimination, LICM, inlining |
+| `--error-limit=N` | Stop after N errors (default 20; 0 means no limit) |
+| `--color=auto\|always\|never` | Colors in error messages (`auto` uses color in a terminal unless `NO_COLOR` is set) |
+| `--optimize` | Constant folding, copy propagation, dead-code elimination, loop-invariant code motion, inlining |
 | `--dump-tree` | Print the parse tree |
 | `--dump-ir` | Print the IR |
 | `--debug` | Step debugger |
@@ -418,18 +392,18 @@ compiler/build/nova examples/xor.nova # trains a 2-layer network on XOR
 
 </details>
 
-To run the whole IDE locally (backend, frontend, Docker workers), follow [docs/SETUP.md](docs/SETUP.md).
+To run the whole IDE locally (server, frontend and Docker workers), follow [docs/SETUP.md](docs/SETUP.md).
 
-## 🏗️ Architecture
+## Architecture
 
 ```mermaid
 flowchart LR
-    browser["🖥️ <b>Browser</b><br/>React 19 · TypeScript<br/>Vite · Monaco"]
+    browser["<b>Browser</b><br/>React 19 · TypeScript<br/>Vite · Monaco"]
 
     subgraph ec2["AWS EC2"]
         direction TB
         server["<b>Server container</b><br/>Node.js · Express · JWT"]
-        workers["<b>Worker containers</b>, one per job<br/>Nova's interpreter, or nova-compile --run<br/>(MLIR + LLVM JIT) for quantum and OpenQASM<br/>no network · read-only<br/>CPU / memory / time caps"]
+        workers["<b>Worker containers</b>, one per job<br/>Nova's interpreter, or nova-compile --run<br/>(MLIR + LLVM JIT) for quantum and OpenQASM<br/>no network · read-only<br/>CPU / memory / time limits"]
         server -- "docker run" --> workers
     end
 
@@ -440,7 +414,7 @@ flowchart LR
         s3[("<b>S3</b><br/>files")]
     end
 
-    sol["⚡ <b>ASU SOL</b><br/>SLURM → A100 GPU nodes"]
+    sol["<b>ASU SOL</b><br/>SLURM → A100 GPU nodes"]
 
     browser -- "REST · SSE · WebSocket" --> server
     server --> cloud
@@ -458,11 +432,11 @@ flowchart LR
     style cloud fill:#0c101b,stroke:#242e43,color:#99a6be
 ```
 
-The server and worker images are built from the same commit by CI, pushed to GHCR, and run on the EC2 host
-with Docker Compose. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) has the full picture.
+CI builds the server and worker images from the same commit and pushes them to GHCR. The EC2 host runs them with
+Docker Compose. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) has the full picture.
 
 <details>
-<summary><b>The compiler pipeline</b></summary>
+<summary><b>The interpreter's pipeline</b></summary>
 
 ```mermaid
 flowchart LR
@@ -481,8 +455,8 @@ flowchart LR
     class lower,opt,interp,cuda be
 ```
 
-Generic functions and classes are checked once per copy; the tensor-free pass frees each tensor after its
-last use; pure recursive functions are memoized automatically.
+Generic functions and classes are checked once for each copy. The tensor-free pass frees each tensor after its last
+use, and pure recursive functions are cached automatically.
 
 </details>
 
@@ -514,47 +488,46 @@ sequenceDiagram
 
 </details>
 
-## 🛡️ Sandboxed execution
+## Sandboxed execution
 
-Every run gets its own container, and the deadline is enforced inside it, so a job stops even if the
-server dies.
+Every run gets its own container. The time limit is enforced inside the container, so a job stops even if the
+server goes down.
 
 | Limit | Value |
 |---|---|
 | Network | none (`--network=none`) |
 | Filesystem | read-only, all capabilities dropped, `no-new-privileges` |
-| CPU / memory / processes | 1 CPU · 256 MB · 32 PIDs |
-| Concurrency | 5 batch slots, at most 2 per user (REPL: a separate pool of 2) |
+| CPU, memory, processes | 1 CPU, 256 MB, 32 processes |
+| Concurrency | 5 jobs at a time, at most 2 per user (the REPL has its own pool of 2) |
 
-## ⚖️ How Nova compares
+## How Nova compares
 
 | | Nova | Python + PyTorch | JAX | Mojo | Julia |
 |---|---|---|---|---|---|
 | Typing | Static, checked before running | Dynamic | Dynamic (traced) | Static where declared | Dynamic, inferred |
-| Tensors | Built-in type | Library | Library | Library | Library (arrays built in) |
-| Autodiff | Built in | Library (autograd) | Library (`grad`) | Library | Library (Zygote, Enzyme) |
-| Execution | Interpreter (LLVM and IREE planned) | Interpreter + C++/CUDA kernels | XLA compiler | MLIR → native | LLVM JIT |
-| Comes with an IDE, sandbox and GPU cluster | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Tensors | Built into the language | Library | Library | Library | Library (arrays built in) |
+| Gradients | Built in | Library (autograd) | Library (`grad`) | Library | Library (Zygote, Enzyme) |
+| Execution | Native code through MLIR and LLVM, or an interpreter | Interpreter + C++/CUDA kernels | XLA compiler | MLIR to native code | LLVM JIT |
+| Comes with an IDE, sandbox and GPU cluster | Yes | No | No | No | No |
 
-Nova's lead is integration: one language, editor, sandbox and GPU path. It's a young, single-backend
-language and doesn't compete on ecosystem or raw speed yet. [docs/COMPARISON.md](docs/COMPARISON.md) covers
-where it fits and which ideas from these projects it should borrow.
+Nova's strength is that everything fits together: one language, editor, sandbox and path to the GPU. It is a young
+language and does not compete on ecosystem size. [docs/COMPARISON.md](docs/COMPARISON.md) covers where it fits and
+what it should borrow from these projects.
 
-## 📊 Performance
+## Performance
 
-> **Native code:** compiled through MLIR and LLVM, the same programs run 2–215× faster than the interpreter below
-> and on par with C. Measured on the machine in the [table at the top](#-nova-to-native-code-through-mlir-and-llvm),
-> with the method in [BENCHMARKS.md](docs/BENCHMARKS.md#native-code-through-mlir-and-llvm). The charts below are
-> the interpreter.
+Compiled through MLIR and LLVM, Nova programs run 2–215 times faster than the interpreter and on par with C (see
+[the table above](#nova-to-native-code) and [BENCHMARKS.md](docs/BENCHMARKS.md#native-code-through-mlir-and-llvm)).
+The charts below measure the interpreter.
 
 ### CPU (interpreter)
 
 <img src="docs/assets/cpu-benchmarks.svg" alt="CPU benchmarks, wall-clock ms: calls (naive fib(30)): Nova 1,004, CPython 134, Node 56, C 17. int_loop: Nova 134 (wrong answer from 32-bit overflow), CPython 486, Node 54, C 17. vector_sum: Nova 93, CPython 192, Node 64, C 17." width="100%">
 
-Like-for-like programs that print the same result in every language; best of 7 runs including process
-startup, on an Intel Core Ultra 7 155H (Windows 11). Nova's interpreter is 2–3.5× faster than CPython on
-loops and vectors, but about 7.5× slower on function calls. ⚠️ `int_loop` gives the wrong answer because
-Nova's `int` is 32-bit and overflows silently.
+The same program in each language, printing the same result; best of 7 runs including start-up, on an Intel Core
+Ultra 7 155H (Windows 11). Nova's interpreter is 2 to 3.5 times faster than CPython on loops and vectors, but about
+7.5 times slower on function calls. Note that `int_loop` gives the wrong answer in Nova, because Nova's `int` is
+32-bit and overflows without warning.
 
 <details>
 <summary><b>The numbers, and how to reproduce them</b></summary>
@@ -562,15 +535,14 @@ Nova's `int` is 32-bit and overflows silently.
 | Benchmark | Nova | CPython 3.13 | Node 22 | C (gcc -O2) |
 |---|---|---|---|---|
 | `calls`: naive `fib(30)`, 2.7M calls | 1,004 ms | 134 ms | 56 ms | 17 ms |
-| `int_loop`: 3M-iteration arithmetic loop | 134 ms ⚠️ | 486 ms | 54 ms | 17 ms |
-| `vector_sum`: fill and sum 1M-element vector | 93 ms | 192 ms | 64 ms | 17 ms |
+| `int_loop`: 3M-iteration arithmetic loop | 134 ms (wrong answer) | 486 ms | 54 ms | 17 ms |
+| `vector_sum`: fill and sum a 1M-element vector | 93 ms | 192 ms | 64 ms | 17 ms |
 
 ```bash
 python3 compiler/benchmarks/compare/run.py --optimize
 ```
 
-[docs/BENCHMARKS.md](docs/BENCHMARKS.md) has the method, caveats such as automatic memoization, and the issues
-the benchmarks found.
+[docs/BENCHMARKS.md](docs/BENCHMARKS.md) has the method, the caveats, and the bugs the benchmarks found.
 
 </details>
 
@@ -583,7 +555,7 @@ the benchmarks found.
 <details>
 <summary><b>The numbers</b></summary>
 
-On SOL's NVIDIA A100, share of cuBLAS's speed (all results match cuBLAS):
+Speed as a share of cuBLAS on an NVIDIA A100 (every result matches cuBLAS):
 
 | Case | Best hand-written CUDA kernel | Triton FP32 | Triton TF32 (tensor cores) |
 |---|---|---|---|
@@ -591,26 +563,26 @@ On SOL's NVIDIA A100, share of cuBLAS's speed (all results match cuBLAS):
 | 64 batched 256³ products | 77% | 112% | 98% |
 | 1024 x 1024 x 1024 | 48% | 82% | 90% |
 
-The kernels, what limits each step, and how to run them on SOL are in
+The kernels, what limits each one, and how to run them on SOL are in
 [compiler/kernels/README.md](compiler/kernels/README.md).
 
 </details>
 
-## 🗺️ Roadmap
+## Roadmap
 
 ```mermaid
 flowchart TB
-    subgraph done["✅ Done"]
+    subgraph done["Done"]
         direction LR
-        d1["Production front end<br/>lexer · tree · check · lowering"] --> A["A · GPU kernels<br/>CUDA by hand, then Triton"] --> C["C · MLIR dialect in SSA<br/>→ native code via LLVM"] --> Q["Q · qnova<br/>→ neutral-atom hardware"] --> M["M · Memory budgets<br/>autodiff in the compiler"] --> L["NovaLM · NovaDB<br/>KV cache · vector search"] --> QM["QM · Machine file, zones,<br/>fidelity, gradients"] --> D12["D1–D4 · Nova kernels<br/>→ Triton IR · matmul<br/>· FlashAttention · paged decode"]
+        d1["Front end<br/>lexer · tree · check · lowering"] --> A["A · GPU kernels<br/>CUDA by hand, then Triton"] --> C["C · MLIR dialect in SSA<br/>to native code via LLVM"] --> Q["Q · qnova<br/>to neutral-atom hardware"] --> M["M · Memory budgets<br/>autodiff in the compiler"] --> L["NovaLM · NovaDB<br/>KV cache · vector search"] --> QM["QM · Machine file, zones,<br/>fidelity, gradients"] --> D12["D1–D4 · Nova kernels<br/>to Triton IR · matmul<br/>· FlashAttention · paged decode"]
     end
-    subgraph now["🚧 Now"]
+    subgraph now["Now"]
         direction LR
         L7["L7 · NovaLM<br/>on the GPU"]
     end
     subgraph next["Next"]
         direction LR
-        E["E · Triton backend for a<br/>simulated accelerator"]
+        L8["L8 · Batched serving<br/>on the GPU"] --> E["E · Triton backend for a<br/>simulated accelerator"]
     end
     done --> now --> next
 
@@ -619,111 +591,108 @@ flowchart TB
     classDef next fill:#111725,stroke:#34415e,color:#99a6be
     class d1,A,C,Q,M,L,QM,D12 done
     class L7 now
-    class E next
+    class L8,E next
     style done fill:#0c101b,stroke:#242e43,color:#76dac4
     style now fill:#0c101b,stroke:#242e43,color:#a5a2ff
     style next fill:#0c101b,stroke:#242e43,color:#99a6be
 ```
 
-**Done:**
-- **The front end and step A:** a production front end (lexer, flat parse tree, check pass, lowering), and GPU matmul
-  kernels in CUDA and Triton measured on A100s. The decisions are in a [design record](docs/DESIGN.md).
-- **C:** Nova as an MLIR dialect in SSA form, compiled through LLVM and checked against the interpreter in CI.
-- **Q:** `qnova` and `atom`, quantum circuits compiled for a neutral-atom machine and checked on a simulator.
-- **M:** peak memory and `@memory` budgets at compile time, autodiff in the compiler, recomputation and
+**Done**
+
+- **Front end and GPU kernels (A).** A production front end, and matmul kernels in CUDA and Triton measured on
+  A100s. The decisions are recorded in [docs/DESIGN.md](docs/DESIGN.md).
+- **C.** Nova as an MLIR dialect in SSA form, compiled through LLVM and checked against the interpreter in CI.
+- **Q.** Quantum circuits compiled for a neutral-atom machine and checked on a simulator.
+- **M.** Peak memory and `@memory` budgets at compile time, gradients in the compiler, recomputation and
   micro-batching ([MEMORY_BUDGETS.md](docs/MEMORY_BUDGETS.md)).
-- **NovaLM and NovaDB:** language models and vector search for Nova, with a paged KV cache, serving within a budget,
-  and RL rollouts.
-- **QM:** a machine description, AOD sweeps, zones as register allocation, fidelity budgets, and parameter-shift
-  gradients with shared prefixes ([QUANTUM_MACHINE.md](docs/QUANTUM_MACHINE.md)).
-- **D1–D4:** `@kernel` functions lowered to Triton IR. The matmul, FlashAttention's forward pass, and decode
-  attention over NovaLM's paged KV cache are written in Nova, and checked against NumPy on the CPU
-  ([KERNELS.md](docs/KERNELS.md)).
+- **NovaLM and NovaDB.** Language models and vector search for Nova, with a paged KV cache, serving within a memory
+  budget, and reinforcement-learning rollouts.
+- **QM.** Machine files, grouped atom moves, zones as register allocation, fidelity budgets, and exact gradients
+  ([QUANTUM_MACHINE.md](docs/QUANTUM_MACHINE.md)).
+- **D1–D4.** GPU kernels written in Nova and compiled to Triton: matmul, FlashAttention, and decoding from a paged
+  KV cache ([KERNELS.md](docs/KERNELS.md)).
 
-**Now:** NovaLM on the GPU with these kernels, and making it fast.
-- On an A100 it generates SmolLM2-135M's tokens exactly as the CPU does (73 of 73, logits within 7.7e-6).
-- Fused, with the next token chosen on the device, its projections 1024 columns at a time and one CUDA graph a step,
-  it runs at **384 tokens/s**. That is 6.8x the CPU and 5.3x the first GPU version (72 tokens/s), and generation on
-  the GPU alone gives exactly the CPU's tokens.
+**Now: NovaLM on the GPU (L7).** SmolLM2-135M runs on an A100 with Nova's kernels, gives exactly the CPU's tokens,
+and reaches 517 tokens per second. L7 is finished when it reaches 1,000 tokens per second in FP32, runs with bf16
+weights, and has been measured against a standard library on the same GPU.
 
-**Next:**
-- a Triton backend for a simulated AI accelerator.
+**Next.** Serving many requests at once on the GPU (L8), then a Triton backend for a simulated AI accelerator (E).
 
 The full plan is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 <details>
-<summary><b>Known gaps today</b></summary>
+<summary><b>Known gaps</b></summary>
 
-- `int` is 32-bit and overflows silently ([BENCHMARKS.md](docs/BENCHMARKS.md#issues-found), issue 2). The native
-  path wraps exactly as the interpreter does.
-- Some of [docs/SYNTAX.md](docs/SYNTAX.md) is still the *target* design. Not yet implemented: `10_000` literals,
+- `int` is 32-bit and overflows without warning ([BENCHMARKS.md](docs/BENCHMARKS.md#issues-found), issue 2).
+  Compiled code wraps around exactly as the interpreter does.
+- Parts of [docs/SYNTAX.md](docs/SYNTAX.md) describe planned features that are not built yet: `10_000` literals,
   `t.grad`, and `\n` / `\t` escapes.
-- `nova-compile` doesn't resolve `orbit` imports yet, and classes and containers are not compiled natively yet
-  (difftest: 60 programs compile natively and match the interpreter; the rest run in the interpreter).
+- `nova-compile` does not resolve `orbit` imports yet, and classes and containers do not compile to native code yet.
+  60 test programs compile natively and match the interpreter; the rest run in the interpreter.
+- `lm_*` works only in the interpreter so far.
 
 </details>
 
-## 📚 Documentation
+## Documentation
 
-| Doc | For |
+| Document | What it covers |
 |---|---|
 | [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) | Installing the VS Code extensions, a first program, its errors, the REPL, a first quantum circuit |
-| [docs/QUANTUM.md](docs/QUANTUM.md) | Compiling quantum circuits for a neutral-atom machine: the qnova dialect, its passes, the physics behind each rewrite |
-| [docs/QUANTUM_MACHINE.md](docs/QUANTUM_MACHINE.md) | The machine file, AOD sweeps, zones as register allocation, fidelity budgets, parameter-shift gradients |
-| [docs/KERNELS.md](docs/KERNELS.md) | GPU kernels in Nova: `@kernel`, the tile dialect, Triton IR, the matmul |
-| [docs/MEMORY_BUDGETS.md](docs/MEMORY_BUDGETS.md) | Peak memory at compile time, `@memory` budgets, autodiff, recomputation and micro-batching |
+| [docs/QUANTUM.md](docs/QUANTUM.md) | Compiling quantum circuits for a neutral-atom machine, and the physics behind each step |
+| [docs/QUANTUM_MACHINE.md](docs/QUANTUM_MACHINE.md) | Machine files, atom moves, zones, fidelity budgets, gradients |
+| [docs/KERNELS.md](docs/KERNELS.md) | GPU kernels in Nova, the tile dialect, Triton IR, and NovaLM on the GPU |
+| [docs/MEMORY_BUDGETS.md](docs/MEMORY_BUDGETS.md) | Peak memory at compile time, `@memory` budgets, gradients, recomputation and micro-batching |
 | [docs/SYNTAX.md](docs/SYNTAX.md) | The Nova language |
-| [docs/PYTHON.md](docs/PYTHON.md) | How Nova's semantics differ from Python's, and how its interpreter differs from CPython |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How the IDE, backend, sandbox, NovaBot, SOL and compiler fit together |
+| [docs/PYTHON.md](docs/PYTHON.md) | How Nova differs from Python |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How the IDE, server, sandbox, NovaBot, SOL and compiler fit together |
 | [docs/SETUP.md](docs/SETUP.md) | Running and testing everything locally |
-| [docs/DEPLOY.md](docs/DEPLOY.md) | Production deployment on EC2 |
+| [docs/DEPLOY.md](docs/DEPLOY.md) | Deploying to EC2 |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | What comes next |
-| [docs/DESIGN.md](docs/DESIGN.md) | The compiler's design decisions, with the alternatives and trade-offs (C: the MLIR back end) |
-| [compiler/kernels/README.md](compiler/kernels/README.md) | The GPU matmul kernels and their A100 results |
-| [compiler/kernels/triton/IR_WALKTHROUGH.md](compiler/kernels/triton/IR_WALKTHROUGH.md) | Triton's compilation of the matmul, stage by stage |
-| [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | Performance numbers, method, and the issues they found |
-| [docs/COMPARISON.md](docs/COMPARISON.md) | Nova next to Python/PyTorch, JAX, Mojo, Julia and others |
-| [docs/paper/NovaQuantum_Research_Paper.pdf](docs/paper/NovaQuantum_Research_Paper.pdf) | The technical report: design, methodology, procedure and results |
-| [docs/GRAMMAR.md](docs/GRAMMAR.md) | The complete grammar of Nova, in EBNF: tokens, layout, statements, expressions |
+| [docs/DESIGN.md](docs/DESIGN.md) | The compiler's design decisions, with the alternatives and trade-offs |
+| [compiler/kernels/README.md](compiler/kernels/README.md) | The hand-written GPU matmul kernels and their A100 results |
+| [compiler/kernels/triton/IR_WALKTHROUGH.md](compiler/kernels/triton/IR_WALKTHROUGH.md) | How Triton compiles the matmul, stage by stage |
+| [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | Performance numbers, the method, and the bugs they found |
+| [docs/COMPARISON.md](docs/COMPARISON.md) | Nova next to Python and PyTorch, JAX, Mojo, Julia and others |
+| [docs/paper/NovaQuantum_Research_Paper.pdf](docs/paper/NovaQuantum_Research_Paper.pdf) | The technical report |
+| [docs/GRAMMAR.md](docs/GRAMMAR.md) | The full grammar of Nova |
 | [docs/ERRORS.md](docs/ERRORS.md) | Every error and warning, by code, with how to fix it |
-| [docs/RELEASING.md](docs/RELEASING.md) | Publishing the VS Code extension to the Marketplace and Open VSX |
+| [docs/RELEASING.md](docs/RELEASING.md) | Publishing the VS Code extensions |
 
-## 📁 Repository layout
+## Repository layout
 
 ```
-compiler/    the Nova language: C++17 compiler, runtime, stdlib, tests, benchmarks, GPU kernels (kernels/)
-  mlir/      the MLIR back end: the nova, qnova, atom and tile dialects (include/, lib/), nova-lower, nova-opt,
-             nova-compile and nova-translate (tools/), the C runtime and quantum simulator (runtime/), machine files
-             (machines/), lit tests (test/), and difftest.py, benchmark.py and qbench.py (utils/)
-  kernels/   the CUDA and Triton matmuls (step A), and nova/: Nova's kernels through Triton, on SOL
-  third_party/  NovaDB and NovaLM (submodules), built into the runtime as one Rust library (nova-native)
-  lsp/       nova-lsp, the language server editors run (server.cc, analysis.cc), and its protocol tests
-server/      Node.js + Express backend: auth, execution, workspace, NovaBot
-frontend/    React + Vite IDE
-examples/    Nova example programs
-docs/        the documents above; docs/assets holds the README's graphics
-editors/     the VS Code extensions: Nova Compiler (vscode/nova), Nova Quantum Compiler (vscode/nova-quantum)
-deploy/      Docker Compose and deploy script for the EC2 host
-tools/       SOL tunnel scripts, syntax migration scripts, the README graphics generator
+compiler/       the Nova language: C++17 compiler, runtime, standard library, tests, benchmarks
+  mlir/         the MLIR back end: the nova, qnova, atom and tile dialects, the tools (nova-compile, nova-opt,
+                nova-translate), the C runtime and quantum simulator, machine files, and the lit tests
+  kernels/      hand-written CUDA and Triton matmuls, and nova/: Nova's kernels compiled through Triton
+  third_party/  NovaDB and NovaLM (git submodules), built into the runtime as one Rust library
+  lsp/          nova-lsp, the language server
+server/         Node.js and Express backend: login, running code, files, NovaBot
+frontend/       React and Vite IDE
+examples/       example Nova programs
+docs/           the documents above, and the README's graphics
+editors/        the VS Code extensions
+deploy/         Docker Compose and the deploy script for the EC2 host
+tools/          SOL tunnel scripts, migration scripts, the README graphics generator
 ```
 
-## 🤝 Contributing
+## Contributing
 
-Every pull request runs the 8 required CI checks in [.github/workflows/ci.yml](.github/workflows/ci.yml).
-Before you push, run the language tests with and without the optimizer:
+Every pull request runs the required checks in [.github/workflows/ci.yml](.github/workflows/ci.yml). Before you
+push, run the language tests with and without the optimizer:
 
 ```bash
 make -C compiler test
 NOVA_TEST_ARGS=--optimize make -C compiler test
 ```
 
-A language change ships with a golden test in `compiler/tests/` (`name.nova` plus `name.expected`, or
-`name.error` for a compile error) and an update to [docs/SYNTAX.md](docs/SYNTAX.md).
+A change to the language comes with a test in `compiler/tests/` (`name.nova` plus `name.expected`, or `name.error`
+for a compile error) and an update to [docs/SYNTAX.md](docs/SYNTAX.md).
 
 When benchmark numbers change, update them in `tools/readme/make_assets.py` and run
 `python3 tools/readme/make_assets.py docs/assets` to redraw the charts.
 
-## 📄 License
+## License
 
 NovaQuantum is licensed under the [Apache License 2.0](LICENSE). To report a security issue, see
 [SECURITY.md](SECURITY.md).

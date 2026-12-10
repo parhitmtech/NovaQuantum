@@ -5,8 +5,8 @@
 # RUN: %compile_ttir %t/embed.ttir --out %t | FileCheck %s --check-prefix=TRITON-EMBED
 # RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=norm_matvec -o %t/norm_matvec.ttir
 # RUN: %compile_ttir %t/norm_matvec.ttir --out %t | FileCheck %s --check-prefix=TRITON-NORM-MATVEC
-# RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=norm_matvec_head -o %t/norm_matvec_head.ttir
-# RUN: %compile_ttir %t/norm_matvec_head.ttir --out %t | FileCheck %s --check-prefix=TRITON-NORM-MATVEC-HEAD
+# RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=matvec_head -o %t/matvec_head.ttir
+# RUN: %compile_ttir %t/matvec_head.ttir --out %t | FileCheck %s --check-prefix=TRITON-MATVEC-HEAD
 # RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=matvec_add -o %t/matvec_add.ttir
 # RUN: %compile_ttir %t/matvec_add.ttir --out %t | FileCheck %s --check-prefix=TRITON-MATVEC-ADD
 # RUN: nova-compile %S/../../../../examples/kernels/llama.nova --emit=ttir --kernel=swiglu_matvec_add -o %t/swiglu_matvec_add.ttir
@@ -26,18 +26,18 @@
 # RUN: ls %t | FileCheck %s --check-prefix=CUBINS
 #
 # NovaLM's decode step as Nova kernels (examples/kernels/llama.nova; docs/KERNELS.md, L7), fused as NovaLM's GPU path
-# launches them (7 a layer: RMSNorm with q/k/v, RoPE, the paged KV write, attention, the output projection into the
-# residual, RMSNorm with gate/up, SwiGLU into the down projection), and the argmax on the device, run on the
+# launches them (8 a layer: RMSNorm with q/k/v, RoPE, the paged KV write, attention, the output projection into the
+# residual, RMSNorm once, gate/up, SwiGLU into the down projection), and the argmax on the device, run on the
 # CPU through their Triton IR (compiler/kernels/nova/llama_check.py), each position's logits against NovaLM's own
 # forward pass on its tiny model (head dimension 8, so the 64-wide blocks are masked).
 
 # CHECK: NovaLM's tiny model (2 layers, hidden 32, 4 heads on 2 KV heads of 8): 8 tokens
-# CHECK: the same next token at 8 of 8 positions (the argmax kernel's too); 19 launches a token
+# CHECK: the same next token at 8 of 8 positions (the argmax kernel's too); 22 launches a token
 # CHECK: ok
 # Every kernel through Triton's compiler to a cubin with its launch facts, as NovaLM's GPU forward pass loads them
 # TRITON-EMBED: sm_80: embed;
 # TRITON-NORM-MATVEC: sm_80: norm_matvec;
-# TRITON-NORM-MATVEC-HEAD: sm_80: norm_matvec_head;
+# TRITON-MATVEC-HEAD: sm_80: matvec_head;
 # TRITON-MATVEC-ADD: sm_80: matvec_add;
 # TRITON-SWIGLU-MATVEC-ADD: sm_80: swiglu_matvec_add;
 # TRITON-ROPE: sm_80: rope;

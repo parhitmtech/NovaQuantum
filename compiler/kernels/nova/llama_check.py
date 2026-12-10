@@ -29,7 +29,7 @@ def cdiv(a, b):
 
 
 ROWS = 1       # rows a layer projection's program takes (llama.nova's matvec kernels; NovaLM's gpu.rs ROWS)
-HEAD_ROWS = 8  # and the output layer's (norm_matvec_head)
+HEAD_ROWS = 8  # and the output layer's (matvec_head)
 
 
 class Llama:
@@ -40,8 +40,8 @@ class Llama:
     graph that replays them needs."""
 
     def __init__(self, nova_compile, source, weights_dir):
-        names = ["embed", "norm_matvec", "norm_matvec_head", "matvec_add", "swiglu_matvec_add", "rope", "kv_store", "attend",
-                 "argmax_blocks", "argmax_final", "advance"]
+        names = ["embed", "norm_matvec", "rmsnorm", "matvec", "matvec_head", "matvec_add", "swiglu_matvec_add", "rope",
+                 "kv_store", "attend", "argmax_blocks", "argmax_final", "advance"]
         self.k = {n: emit(nova_compile, source, n) for n in names}
         self.c = json.load(open(os.path.join(weights_dir, "config.json")))
         self.w = lambda name: np.load(os.path.join(weights_dir, name + ".npy")).ravel().astype(F32)
@@ -81,7 +81,7 @@ class Llama:
         head = embed if self.tied else self.w("lm_head.weight")
         token = np.zeros(1, F32)  # the device's token: argmax writes it, embed reads it
         state = np.array([0, 1], F32)  # the position and the length after it
-        x, qkv, att = np.zeros(hid, F32), np.zeros(qkv_rows, F32), np.zeros(H * D, F32)
+        x, xn, qkv, att = np.zeros(hid, F32), np.zeros(hid, F32), np.zeros(qkv_rows, F32), np.zeros(H * D, F32)
         gu, logits = np.zeros(2 * self.mlp, F32), np.zeros(self.vocab, F32)
         nb = cdiv(self.vocab, 1024)
         best, at = np.zeros(nb, F32), np.zeros(nb, F32)  # each block of logits' largest value and its first index
@@ -103,12 +103,15 @@ class Llama:
                          (1, H, 1))
                 self.run("matvec_add", [P(self.w(p + "self_attn.o_proj.weight")), P(att), P(x), I32(hid), I32(H * D)],
                          (cdiv(hid, ROWS), 1, 1))
-                self.run("norm_matvec", [P(x), P(self.w(p + "post_attention_layernorm.weight")), P(wgu), P(gu),
-                                         I32(2 * self.mlp), I32(hid), self.eps], (cdiv(2 * self.mlp, ROWS), 1, 1))
+                self.run("rmsnorm", [P(x), P(self.w(p + "post_attention_layernorm.weight")), P(xn), I32(hid),
+                                     self.eps], (1, 1, 1))
+                self.run("matvec", [P(wgu), P(xn), P(gu), I32(2 * self.mlp), I32(hid)],
+                         (cdiv(2 * self.mlp, ROWS), 1, 1))
                 self.run("swiglu_matvec_add", [P(self.w(p + "mlp.down_proj.weight")), P(gu), P(x), I32(hid),
                                                I32(self.mlp)], (cdiv(hid, ROWS), 1, 1))
-            self.run("norm_matvec_head", [P(x), P(self.w("model.norm.weight")), P(head), P(logits), I32(self.vocab),
-                                          I32(hid), self.eps], (cdiv(self.vocab, HEAD_ROWS), 1, 1))
+            self.run("rmsnorm", [P(x), P(self.w("model.norm.weight")), P(xn), I32(hid), self.eps], (1, 1, 1))
+            self.run("matvec_head", [P(head), P(xn), P(logits), I32(self.vocab), I32(hid)],
+                     (cdiv(self.vocab, HEAD_ROWS), 1, 1))
             self.run("argmax_blocks", [P(logits), P(best), P(at), I32(self.vocab)], (nb, 1, 1))
             self.run("argmax_final", [P(best), P(at), P(token), I32(nb)], (1, 1, 1))
             self.run("advance", [P(state)], (1, 1, 1))
