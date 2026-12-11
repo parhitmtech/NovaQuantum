@@ -1,27 +1,33 @@
-# A Llama decoder's decode step for a batch of sequences (docs/KERNELS.md, L8): llama.nova's step, each kernel taking
-# B sequences at once. Each sequence has its own position (pos[s], a float, as llama.nova's state), its own token
-# (tokens[s]: the host writes a prompt's, argmax_final_b writes a chosen one), and its own block table (row s of
-# tables, max_blocks a row) into one paged KV pool in NovaLM's layout. Sequences join and leave between steps; a
-# step takes the first B.
+# A Llama decoder's step for a batch of rows (docs/KERNELS.md, L8): llama.nova's step, each kernel taking R rows at
+# once, a row one token of one sequence. Row r feeds token tokens[r] at position pos[r] (floats) of sequence seqs[r]
+# (an int), whose block table is row seqs[r] of tables (max_blocks a row) into one paged KV pool in NovaLM's layout.
+# A decoding sequence is one row a step; a prompt is many rows in one step (prefill), its tokens at consecutive
+# positions. The host writes the rows each step, so sequences join and leave between steps.
 #
-# What batching buys: a projection's program reads its row of weights once and applies it to every sequence, so the
-# weights, all of whose bytes a step reads, are read once a step for the whole batch instead of once a sequence; and
-# each launch's fixed cost, which dominated the single-sequence profile, is paid once for B tokens.
+# Rows of one prompt in one step: rope_store_b writes all their keys and values before attend_split_b runs, and row r
+# attends to positions 0 .. pos[r] of its sequence, so the prompt attends causally within itself. Only rows that need
+# a next token (a sequence's last row in the step) go through the output layer: gather_rows_b collects them first.
 #
-#   embed_b               each sequence's token's row of the embedding table          grid (hidden/64, B)
-#   rmsnorm_b             RMSNorm(x) * w for each sequence                             grid (B)
+# What batching buys: a projection's program reads its row of weights once and applies it to every row, so the
+# weights, all of whose bytes a step reads, are read once a step for the whole batch instead of once a token; and
+# each launch's fixed cost, which dominated the single-sequence profile, is paid once for R tokens.
+#
+#   embed_b               each row's token's row of the embedding table               grid (hidden/64, R)
+#   rmsnorm_b             RMSNorm(x) * w for each row                                  grid (R)
 #   matvec_b              y = W x for each sequence: q/k/v, gate/up, the output layer  grid (rows/16, B/16)
 #   matvec_add_b          y += W x: the output projection into the residual            grid (rows/16, B/16)
 #   swiglu_matvec_add_b   y += W (silu(gate) * up): the down projection                grid (rows/16, B/16)
 #   matvec_part_b         a projection's sum over one part of its columns (split-K)     grid (rows/16, B/16, parts)
 #   swiglu_part_b         the same for the down projection, SwiGLU on its input        grid (rows/16, B/16, parts)
 #   reduce_parts_b        the parts summed, into y or added to it (the residual)       grid (rows/1024, B)
-#   rope_store_b          RoPE at each sequence's position, and k and v into its blocks grid (heads + KV heads, B)
-#   attend_split_b        decode attention in parts along each sequence (llama.nova's) grid (parts, heads, B)
-#   attend_combine_b      each head's parts summed                                     grid (heads, B)
-#   argmax_blocks_b       each block of 1024 logits' largest value and first index     grid (vocab/1024, B)
-#   argmax_final_b        each sequence's next token                                   grid (B)
-#   advance_b             every position one on                                        grid (B/64)
+#   rope_store_b          RoPE at each row's position, and k and v into its sequence's blocks  grid (heads + KV, R)
+#   attend_split_b        attention in parts along the row's sequence, up to its position     grid (parts, heads, R)
+#   attend_combine_b      each head's parts summed                                     grid (heads, R)
+#   gather_rows_b         the rows that need a next token, gathered for the output layer grid (hidden/1024, O)
+#   argmax_blocks_b       each block of 1024 logits' largest value and first index     grid (vocab/1024, O)
+#   argmax_final_b        each gathered row's next token                               grid (O)
+#
+# (The projections' grids count rows where they say B.)
 #
 # A projection program computes a 16 x 16 tile of the output, 16 rows of weights for 16 sequences: the batch's
 # inputs are a matrix, so the projection is a matrix product, [16 x 64] of weights by [64 x 16] of inputs at a time
@@ -144,7 +150,7 @@ def reduce_parts_b(Tensor parts, Tensor y, int rows, int batch, int splits, int 
     tile.store(y, b * rows + r, acc + tile.load(y, b * rows + r, m) * float(add), m)
 
 @kernel
-def rope_store_b(Tensor x, Tensor cos, Tensor sin, Tensor pos, Tensor keys, Tensor values, Tensor tables, int heads, int kv_heads, int head_dim, int layer, int layers, int max_blocks, int qkv):
+def rope_store_b(Tensor x, Tensor cos, Tensor sin, Tensor pos, Tensor seqs, Tensor keys, Tensor values, Tensor tables, int heads, int kv_heads, int head_dim, int layer, int layers, int max_blocks, int qkv):
     int h = tile.program_id(0)
     int s = tile.program_id(1)
     int base = s * qkv + h * head_dim
@@ -163,7 +169,8 @@ def rope_store_b(Tensor x, Tensor cos, Tensor sin, Tensor pos, Tensor keys, Tens
     # the programs of k's heads also write the rotated key and its value into this sequence's block
     Block<bool> mk = m and (i * 0 + h >= heads)
     int j = h % kv_heads
-    Block<int> block = tile.load_int(tables, s * max_blocks + p / 16)
+    Block<int> sq = tile.load_int(seqs, s + i * 0)
+    Block<int> block = tile.load_int(tables, sq * max_blocks + p / 16)
     Block<int> at = ((block * layers + layer) * 16 + p % 16) * (kv_heads * head_dim) + j * head_dim
     int vbase = s * qkv + (heads + kv_heads + j) * head_dim
     tile.store(keys, at + i, ra, mk)
@@ -172,7 +179,7 @@ def rope_store_b(Tensor x, Tensor cos, Tensor sin, Tensor pos, Tensor keys, Tens
     tile.store(values, at + half + i, tile.load(x, vbase + half + i, mk), mk)
 
 @kernel
-def attend_split_b(Tensor q, Tensor keys, Tensor values, Tensor tables, Tensor pos, Tensor pm, Tensor pl, Tensor pacc, int chunk, int layer, int layers, int heads, int kv_heads, int head_dim, int max_blocks, int qkv, float scale):
+def attend_split_b(Tensor q, Tensor keys, Tensor values, Tensor tables, Tensor pos, Tensor seqs, Tensor pm, Tensor pl, Tensor pacc, int chunk, int layer, int layers, int heads, int kv_heads, int head_dim, int max_blocks, int qkv, float scale):
     int part = tile.program_id(0)
     int h = tile.program_id(1)
     int s = tile.program_id(2)
@@ -182,13 +189,14 @@ def attend_split_b(Tensor q, Tensor keys, Tensor values, Tensor tables, Tensor p
     Block<int> keys16 = tile.arange(0, 16)
     Block<float> qv = tile.load(q, s * qkv + h * head_dim + dims, dm)
     Block<int> len = int(tile.load(pos, s + keys16 * 0)) + 1
+    Block<int> sq = tile.load_int(seqs, s + keys16 * 0)
     Block<float> m = tile.zeros(1) - 1.0e30
     Block<float> l = tile.zeros(1)
     Block<float> acc = tile.zeros(64)
     for (int start = part * chunk; start < part * chunk + chunk; start += 16):
         Block<int> t = start + keys16
         Block<bool> live = t < len
-        Block<int> block = tile.load_int(tables, s * max_blocks + t / 16, live)
+        Block<int> block = tile.load_int(tables, sq * max_blocks + t / 16, live)
         Block<int> base = ((block * layers + layer) * 16 + t % 16) * (kv_heads * head_dim) + kvh * head_dim
         Block<float> kb = tile.load(keys, tile.column(base) + tile.row(dims), tile.column(live) and tile.row(dm))
         Block<float> sc = tile.where(live, tile.sum(tile.row(qv) * kb, 1) * scale, -1.0e30)
@@ -244,9 +252,11 @@ def argmax_final_b(Tensor best, Tensor at, Tensor out, int blocks):
     tile.store(out, s + tile.arange(0, 1), first)
 
 @kernel
-def advance_b(Tensor pos, int batch):
-    Block<int> i = tile.program_id(0) * 64 + tile.arange(0, 64)
-    tile.store(pos, i, tile.load(pos, i, i < batch) + 1.0, i < batch)
+def gather_rows_b(Tensor src, Tensor idx, Tensor dst, int cols):
+    int o = tile.program_id(1)
+    Block<int> c = tile.program_id(0) * 1024 + tile.arange(0, 1024)
+    Block<int> row = tile.load_int(idx, o + c * 0)
+    tile.store(dst, o * cols + c, tile.load(src, row * cols + c, c < cols), c < cols)
 
 ignite:
     print("a Llama decode step for a batch of sequences: compiler/kernels/nova/llama_check.py --batch runs it against NovaLM")

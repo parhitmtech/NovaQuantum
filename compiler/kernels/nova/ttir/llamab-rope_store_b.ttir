@@ -1,12 +1,12 @@
 module {
-  tt.func public @rope_store_b(%arg0: !tt.ptr<f32> {tt.divisibility = 16 : i32}, %arg1: !tt.ptr<f32> {tt.divisibility = 16 : i32}, %arg2: !tt.ptr<f32> {tt.divisibility = 16 : i32}, %arg3: !tt.ptr<f32> {tt.divisibility = 16 : i32}, %arg4: !tt.ptr<f32> {tt.divisibility = 16 : i32}, %arg5: !tt.ptr<f32> {tt.divisibility = 16 : i32}, %arg6: !tt.ptr<f32> {tt.divisibility = 16 : i32}, %arg7: i32, %arg8: i32, %arg9: i32, %arg10: i32, %arg11: i32, %arg12: i32, %arg13: i32) attributes {noinline = false} {
+  tt.func public @rope_store_b(%arg0: !tt.ptr<f32> {tt.divisibility = 16 : i32}, %arg1: !tt.ptr<f32> {tt.divisibility = 16 : i32}, %arg2: !tt.ptr<f32> {tt.divisibility = 16 : i32}, %arg3: !tt.ptr<f32> {tt.divisibility = 16 : i32}, %arg4: !tt.ptr<f32> {tt.divisibility = 16 : i32}, %arg5: !tt.ptr<f32> {tt.divisibility = 16 : i32}, %arg6: !tt.ptr<f32> {tt.divisibility = 16 : i32}, %arg7: !tt.ptr<f32> {tt.divisibility = 16 : i32}, %arg8: i32, %arg9: i32, %arg10: i32, %arg11: i32, %arg12: i32, %arg13: i32, %arg14: i32) attributes {noinline = false} {
     %0 = tt.get_program_id x : i32
     %1 = tt.get_program_id y : i32
-    %2 = arith.muli %1, %arg13 : i32
-    %3 = arith.muli %0, %arg9 : i32
+    %2 = arith.muli %1, %arg14 : i32
+    %3 = arith.muli %0, %arg10 : i32
     %4 = arith.addi %2, %3 : i32
     %5 = arith.constant 2 : i32
-    %6 = arith.divsi %arg9, %5 : i32
+    %6 = arith.divsi %arg10, %5 : i32
     %7 = tt.make_range {end = 64 : i32, start = 0 : i32} : tensor<64xi32>
     %8 = tt.splat %6 : i32 -> tensor<64xi32>
     %9 = arith.cmpi slt, %7, %8 : tensor<64xi32>
@@ -56,65 +56,69 @@ module {
     tt.store %51, %47, %9 : tensor<64x!tt.ptr<f32>>
     %52 = tt.splat %0 : i32 -> tensor<64xi32>
     %53 = arith.addi %12, %52 : tensor<64xi32>
-    %54 = tt.splat %arg7 : i32 -> tensor<64xi32>
+    %54 = tt.splat %arg8 : i32 -> tensor<64xi32>
     %55 = arith.cmpi sge, %53, %54 : tensor<64xi32>
     %56 = arith.andi %9, %55 : tensor<64xi1>
-    %57 = arith.remsi %0, %arg8 : i32
-    %58 = arith.muli %1, %arg12 : i32
-    %59 = arith.constant 16 : i32
-    %60 = tt.splat %59 : i32 -> tensor<64xi32>
-    %61 = arith.divsi %18, %60 : tensor<64xi32>
-    %62 = tt.splat %58 : i32 -> tensor<64xi32>
-    %63 = arith.addi %62, %61 : tensor<64xi32>
-    %64 = tt.bitcast %arg6 : !tt.ptr<f32> -> !tt.ptr<i32>
-    %65 = tt.splat %64 : !tt.ptr<i32> -> tensor<64x!tt.ptr<i32>>
-    %66 = tt.addptr %65, %63 : tensor<64x!tt.ptr<i32>>, tensor<64xi32>
-    %67 = tt.load %66 : tensor<64x!tt.ptr<i32>>
-    %68 = tt.splat %arg11 : i32 -> tensor<64xi32>
-    %69 = arith.muli %67, %68 : tensor<64xi32>
-    %70 = tt.splat %arg10 : i32 -> tensor<64xi32>
-    %71 = arith.addi %69, %70 : tensor<64xi32>
-    %72 = arith.muli %71, %60 : tensor<64xi32>
-    %73 = arith.remsi %18, %60 : tensor<64xi32>
-    %74 = arith.addi %72, %73 : tensor<64xi32>
-    %75 = arith.muli %arg8, %arg9 : i32
-    %76 = tt.splat %75 : i32 -> tensor<64xi32>
-    %77 = arith.muli %74, %76 : tensor<64xi32>
-    %78 = arith.muli %57, %arg9 : i32
-    %79 = tt.splat %78 : i32 -> tensor<64xi32>
-    %80 = arith.addi %77, %79 : tensor<64xi32>
-    %81 = arith.addi %arg7, %arg8 : i32
-    %82 = arith.addi %81, %57 : i32
-    %83 = arith.muli %82, %arg9 : i32
-    %84 = arith.addi %2, %83 : i32
-    %85 = arith.addi %80, %7 : tensor<64xi32>
-    %86 = tt.splat %arg4 : !tt.ptr<f32> -> tensor<64x!tt.ptr<f32>>
-    %87 = tt.addptr %86, %85 : tensor<64x!tt.ptr<f32>>, tensor<64xi32>
-    tt.store %87, %44, %56 : tensor<64x!tt.ptr<f32>>
-    %88 = arith.addi %80, %8 : tensor<64xi32>
-    %89 = arith.addi %88, %7 : tensor<64xi32>
-    %90 = tt.splat %arg4 : !tt.ptr<f32> -> tensor<64x!tt.ptr<f32>>
+    %57 = arith.remsi %0, %arg9 : i32
+    %58 = tt.bitcast %arg4 : !tt.ptr<f32> -> !tt.ptr<i32>
+    %59 = tt.splat %58 : !tt.ptr<i32> -> tensor<64x!tt.ptr<i32>>
+    %60 = tt.addptr %59, %14 : tensor<64x!tt.ptr<i32>>, tensor<64xi32>
+    %61 = tt.load %60 : tensor<64x!tt.ptr<i32>>
+    %62 = tt.splat %arg13 : i32 -> tensor<64xi32>
+    %63 = arith.muli %61, %62 : tensor<64xi32>
+    %64 = arith.constant 16 : i32
+    %65 = tt.splat %64 : i32 -> tensor<64xi32>
+    %66 = arith.divsi %18, %65 : tensor<64xi32>
+    %67 = arith.addi %63, %66 : tensor<64xi32>
+    %68 = tt.bitcast %arg7 : !tt.ptr<f32> -> !tt.ptr<i32>
+    %69 = tt.splat %68 : !tt.ptr<i32> -> tensor<64x!tt.ptr<i32>>
+    %70 = tt.addptr %69, %67 : tensor<64x!tt.ptr<i32>>, tensor<64xi32>
+    %71 = tt.load %70 : tensor<64x!tt.ptr<i32>>
+    %72 = tt.splat %arg12 : i32 -> tensor<64xi32>
+    %73 = arith.muli %71, %72 : tensor<64xi32>
+    %74 = tt.splat %arg11 : i32 -> tensor<64xi32>
+    %75 = arith.addi %73, %74 : tensor<64xi32>
+    %76 = arith.muli %75, %65 : tensor<64xi32>
+    %77 = arith.remsi %18, %65 : tensor<64xi32>
+    %78 = arith.addi %76, %77 : tensor<64xi32>
+    %79 = arith.muli %arg9, %arg10 : i32
+    %80 = tt.splat %79 : i32 -> tensor<64xi32>
+    %81 = arith.muli %78, %80 : tensor<64xi32>
+    %82 = arith.muli %57, %arg10 : i32
+    %83 = tt.splat %82 : i32 -> tensor<64xi32>
+    %84 = arith.addi %81, %83 : tensor<64xi32>
+    %85 = arith.addi %arg8, %arg9 : i32
+    %86 = arith.addi %85, %57 : i32
+    %87 = arith.muli %86, %arg10 : i32
+    %88 = arith.addi %2, %87 : i32
+    %89 = arith.addi %84, %7 : tensor<64xi32>
+    %90 = tt.splat %arg5 : !tt.ptr<f32> -> tensor<64x!tt.ptr<f32>>
     %91 = tt.addptr %90, %89 : tensor<64x!tt.ptr<f32>>, tensor<64xi32>
-    tt.store %91, %47, %56 : tensor<64x!tt.ptr<f32>>
-    %92 = tt.splat %84 : i32 -> tensor<64xi32>
+    tt.store %91, %44, %56 : tensor<64x!tt.ptr<f32>>
+    %92 = arith.addi %84, %8 : tensor<64xi32>
     %93 = arith.addi %92, %7 : tensor<64xi32>
-    %94 = tt.splat %arg0 : !tt.ptr<f32> -> tensor<64x!tt.ptr<f32>>
+    %94 = tt.splat %arg5 : !tt.ptr<f32> -> tensor<64x!tt.ptr<f32>>
     %95 = tt.addptr %94, %93 : tensor<64x!tt.ptr<f32>>, tensor<64xi32>
-    %96 = arith.constant dense<0.000000e+00> : tensor<64xf32>
-    %97 = tt.load %95, %56, %96 : tensor<64x!tt.ptr<f32>>
-    %98 = tt.splat %arg5 : !tt.ptr<f32> -> tensor<64x!tt.ptr<f32>>
-    %99 = tt.addptr %98, %85 : tensor<64x!tt.ptr<f32>>, tensor<64xi32>
-    tt.store %99, %97, %56 : tensor<64x!tt.ptr<f32>>
-    %100 = arith.addi %84, %6 : i32
-    %101 = tt.splat %100 : i32 -> tensor<64xi32>
-    %102 = arith.addi %101, %7 : tensor<64xi32>
-    %103 = tt.splat %arg0 : !tt.ptr<f32> -> tensor<64x!tt.ptr<f32>>
-    %104 = tt.addptr %103, %102 : tensor<64x!tt.ptr<f32>>, tensor<64xi32>
-    %105 = arith.constant dense<0.000000e+00> : tensor<64xf32>
-    %106 = tt.load %104, %56, %105 : tensor<64x!tt.ptr<f32>>
-    %107 = tt.splat %arg5 : !tt.ptr<f32> -> tensor<64x!tt.ptr<f32>>
-    %108 = tt.addptr %107, %89 : tensor<64x!tt.ptr<f32>>, tensor<64xi32>
-    tt.store %108, %106, %56 : tensor<64x!tt.ptr<f32>>
+    tt.store %95, %47, %56 : tensor<64x!tt.ptr<f32>>
+    %96 = tt.splat %88 : i32 -> tensor<64xi32>
+    %97 = arith.addi %96, %7 : tensor<64xi32>
+    %98 = tt.splat %arg0 : !tt.ptr<f32> -> tensor<64x!tt.ptr<f32>>
+    %99 = tt.addptr %98, %97 : tensor<64x!tt.ptr<f32>>, tensor<64xi32>
+    %100 = arith.constant dense<0.000000e+00> : tensor<64xf32>
+    %101 = tt.load %99, %56, %100 : tensor<64x!tt.ptr<f32>>
+    %102 = tt.splat %arg6 : !tt.ptr<f32> -> tensor<64x!tt.ptr<f32>>
+    %103 = tt.addptr %102, %89 : tensor<64x!tt.ptr<f32>>, tensor<64xi32>
+    tt.store %103, %101, %56 : tensor<64x!tt.ptr<f32>>
+    %104 = arith.addi %88, %6 : i32
+    %105 = tt.splat %104 : i32 -> tensor<64xi32>
+    %106 = arith.addi %105, %7 : tensor<64xi32>
+    %107 = tt.splat %arg0 : !tt.ptr<f32> -> tensor<64x!tt.ptr<f32>>
+    %108 = tt.addptr %107, %106 : tensor<64x!tt.ptr<f32>>, tensor<64xi32>
+    %109 = arith.constant dense<0.000000e+00> : tensor<64xf32>
+    %110 = tt.load %108, %56, %109 : tensor<64x!tt.ptr<f32>>
+    %111 = tt.splat %arg6 : !tt.ptr<f32> -> tensor<64x!tt.ptr<f32>>
+    %112 = tt.addptr %111, %93 : tensor<64x!tt.ptr<f32>>, tensor<64xi32>
+    tt.store %112, %110, %56 : tensor<64x!tt.ptr<f32>>
     tt.return
   }
 }
