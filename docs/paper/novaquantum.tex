@@ -590,7 +590,9 @@ kernel), and inputs are loaded along their contiguous axis and transposed in reg
 \texttt{tile.trans} operation; that reached 3,782 tokens per second. The output layer, at a batch of 32, was then
 bound by FP32 arithmetic on the ordinary units, so the batched projections now run on tensor cores in Triton's
 ``tf32x3'' precision: each input is split into a TF32 high part and a remainder, and three tensor-core products give
-close to FP32 accuracy, where plain TF32 would change the tokens. The first run
+close to FP32 accuracy, where plain TF32 would change the tokens. With them NovaLM served the 32 requests at 6,411
+tokens per second, $8.6\times$ the single-sequence kernels, every request still giving exactly its CPU tokens
+(logits within $1.2 \times 10^{-5}$). The first run
 also caught a bookkeeping bug in the scheduler: when a request finished and the last slot moved into its place, the
 moved sequence received the finished one's token. It is fixed, and a CPU test now checks that a batch gives every
 request the same tokens as alone.
