@@ -286,8 +286,10 @@ fewer, larger kernels, which Triton makes hard without a grid-wide barrier. Left
 decode per KV head).
 
 **L8, now.** Part 1 done: `llama_batch.nova`, the decode step for a batch of sequences, each with its own position
-and blocks in one paged pool, checked on the CPU against NovaLM decoding each alone (KERNELS.md, L8). Next: NovaLM's
-GPU path in batches driven by the L4 scheduler, then throughput on SOL, then prompts in one pass.
+and blocks in one paged pool, checked on the CPU against NovaLM decoding each alone (KERNELS.md, L8). Part 2 written:
+NovaLM's `gpu_batch.rs` serves requests in batches on the GPU (admission within the pool, continuous batching, a CUDA
+graph per batch size), checked against the CPU request by request; its SOL run measures throughput by batch size.
+Then prompts in one pass.
 
 L8 in full: serving many requests at once on the GPU (the L4 scheduler's sequences as the kernels' batch axis, the
 projections on tensor cores). Then **E**.

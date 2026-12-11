@@ -360,7 +360,9 @@ For serving, a second set of kernels decodes a batch of sequences in one step. E
 token and block table in one shared paged cache, so sequences can join and leave between steps. A projection's
 program takes one row of weights and 16 sequences, so a step reads every weight once for the whole batch instead of
 once per sequence. On the CPU, three sequences that join the batch at different steps match NovaLM decoding each
-one alone, at every position.
+one alone, at every position. NovaLM serves requests with these kernels: a request joins the batch when a slot and
+enough cache blocks are free, its prompt is fed one token per step while others generate, and a finished request
+returns its slot and blocks. Each batch size's step is captured once as a CUDA graph.
 
 \subsection{Language models and vector search}
 \label{sec:libraries}

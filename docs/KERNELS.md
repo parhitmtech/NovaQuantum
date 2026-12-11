@@ -572,8 +572,16 @@ dominate, is paid once for B tokens. A layer is 9 launches whatever B is: the q/
 prompts long enough to cross a 16-position block, and compares each one's logits at every position with NovaLM's
 forward pass for its prompt alone: within 8.2e-7, every one of the 50 next tokens the same, 24 launches a step.
 
-Next (L8.2): NovaLM's GPU path in batches, driven by the L4 scheduler (`Engine`: admission within a budget,
-preemption), each request's tokens checked against its tokens alone; then throughput against the batch size on SOL.
+**L8.2: serving on the GPU.** NovaLM's `gpu_batch.rs` runs these kernels. `GpuBatch` holds the weights, one paged
+pool and up to `max_batch` slots; a step writes each slot's token (a prompt's, or the one it generated last), runs
+the kernels (one CUDA graph per batch size, captured the first time that size steps) and reads back the B chosen
+tokens. `serve` admits a request when a slot is free and its worst case (prompt and all it may generate) fits in the
+free blocks, as the L4 scheduler's Reserve policy does, so nothing is preempted; prompts are fed a token a step, so a
+request joins while others generate (continuous batching), and a finished request's slot and blocks go back.
+
+`novalm gpu-serve MODEL KERNELS` (on SOL, `run_serve_sol.sh MODEL`) serves 32 requests of different lengths (prompts of
+4 to 27 tokens, 16 to 63 to generate). Every request's tokens must equal its tokens decoded alone on the CPU; at a
+batch of 8 every step's logits are compared too; then the same requests are timed at batch sizes 1 to 32.
 
 ## 8. On the GPU: the first measurements
 
