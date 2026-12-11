@@ -15,5 +15,9 @@ for k in attention attention_tf32; do "$NOVA_COMPILE" $K/attention.nova --emit=t
 for k in embed norm_matvec rmsnorm matvec matvec_head matvec_add swiglu_matvec_add rope_store attend_split attend_combine argmax_blocks argmax_final advance embed_bf16 norm_matvec_bf16 matvec_bf16 matvec_head_bf16 matvec_add_bf16 swiglu_matvec_add_bf16; do
     "$NOVA_COMPILE" $K/llama.nova --emit=ttir --kernel=$k -o ttir/llama-$k.ttir
 done
+# L8: the decode step for a batch of sequences
+for k in embed_b rmsnorm_b matvec_b matvec_add_b swiglu_matvec_add_b rope_store_b attend_split_b attend_combine_b argmax_blocks_b argmax_final_b advance_b; do
+    "$NOVA_COMPILE" $K/llama_batch.nova --emit=ttir --kernel=$k -o ttir/llamab-$k.ttir
+done
 # The matvec block shapes run_sweep.py times on a GPU
 python3 make_sweep.py "$NOVA_COMPILE"

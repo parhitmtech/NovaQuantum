@@ -171,6 +171,108 @@ def check_split(nova_compile, source):
     return worst <= 1e-5
 
 
+class BatchLlama(Llama):
+    """llama_batch.nova's decode step for a batch (L8), in the order NovaLM's batched GPU path launches it: B sequences,
+    each with its own position, token and block table into one shared paged pool, joining the batch at different
+    steps. One rmsnorm_b, matvec_b, ... launch serves the whole batch."""
+
+    NAMES = ["embed_b", "rmsnorm_b", "matvec_b", "matvec_add_b", "swiglu_matvec_add_b", "rope_store_b",
+             "attend_split_b", "attend_combine_b", "argmax_blocks_b", "argmax_final_b", "advance_b"]
+
+    def __init__(self, nova_compile, source, weights_dir):
+        super().__init__(nova_compile, source.replace("llama_batch.nova", "llama.nova"), weights_dir)
+        self.k = {n: emit(nova_compile, source, n) for n in self.NAMES}
+
+    def logits(self, prompts, joins):
+        """prompts[s] fed from step joins[s] on, one token a step; returns each sequence's logits and device argmax
+        at each of its positions"""
+        H, KV, D, L, hid, V = self.heads, self.kv_heads, self.hd, self.layers, self.hidden, self.vocab
+        kv_dim, qkv = KV * D, H * D + 2 * KV * D
+        n = len(prompts)
+        steps = max(j + len(p) for j, p in zip(joins, prompts))
+        capacity = max(len(p) for p in prompts)
+        max_blocks = cdiv(capacity, 16)
+        pool_blocks = n * max_blocks + 3
+        pool_k, pool_v = np.zeros(pool_blocks * L * 16 * kv_dim, F32), np.zeros(pool_blocks * L * 16 * kv_dim, F32)
+        # each sequence's blocks: a shuffled share of the pool, as NovaLM's allocator hands them out
+        order = np.random.default_rng(4).permutation(pool_blocks).astype(I32)
+        tables = order[:n * max_blocks].copy()
+        cos, sin, _ = self.tables(capacity)
+        embed, head = self.w("model.embed_tokens.weight"), None
+        head = embed if self.tied else self.w("lm_head.weight")
+        chunk, parts = split_plan(capacity)
+        tokens, pos = np.zeros(n, F32), np.zeros(n, F32)
+        x, xn = np.zeros(n * hid, F32), np.zeros(n * hid, F32)
+        qkvb, att = np.zeros(n * qkv, F32), np.zeros(n * H * D, F32)
+        gu, logits = np.zeros(n * 2 * self.mlp, F32), np.zeros(n * V, F32)
+        pm, pl, pacc = np.zeros(n * H * 16, F32), np.zeros(n * H * 16, F32), np.zeros(n * H * 16 * D, F32)
+        nb = cdiv(V, 1024)
+        best, at = np.zeros(n * nb, F32), np.zeros(n * nb, F32)
+        P = lambda a: Ptr(a, None)
+        out = [[] for _ in prompts]
+        for step in range(steps):
+            B = sum(1 for j in joins if j <= step)  # the sequences joined so far, in join order
+            for s in range(B):
+                tokens[s] = prompts[s][step - joins[s]]  # each feeds its prompt (logits are compared at every one)
+            bb = cdiv(B, 16)
+            self.run("embed_b", [P(embed), P(tokens), P(x), I32(hid)], (cdiv(hid, 64), B, 1))
+            for l in range(L):
+                p = "model.layers.%d." % l
+                wqkv, wgu = self.joined[l]
+                self.run("rmsnorm_b", [P(x), P(self.w(p + "input_layernorm.weight")), P(xn), I32(hid), self.eps],
+                         (B, 1, 1))
+                self.run("matvec_b", [P(wqkv), P(xn), P(qkvb), I32(qkv), I32(hid), I32(B)], (qkv, bb, 1))
+                self.run("rope_store_b", [P(qkvb), P(cos), P(sin), P(pos), P(pool_k), P(pool_v), P(tables), I32(H),
+                                          I32(KV), I32(D), I32(l), I32(L), I32(max_blocks), I32(qkv)], (H + KV, B, 1))
+                self.run("attend_split_b", [P(qkvb), P(pool_k), P(pool_v), P(tables), P(pos), P(pm), P(pl), P(pacc),
+                                            I32(chunk), I32(l), I32(L), I32(H), I32(KV), I32(D), I32(max_blocks),
+                                            I32(qkv), F32(1 / math.sqrt(D))], (parts, H, B))
+                self.run("attend_combine_b", [P(pm), P(pl), P(pacc), P(att), I32(parts), I32(H), I32(D)], (H, B, 1))
+                self.run("matvec_add_b", [P(self.w(p + "self_attn.o_proj.weight")), P(att), P(x), I32(hid),
+                                          I32(H * D), I32(B)], (hid, bb, 1))
+                self.run("rmsnorm_b", [P(x), P(self.w(p + "post_attention_layernorm.weight")), P(xn), I32(hid),
+                                       self.eps], (B, 1, 1))
+                self.run("matvec_b", [P(wgu), P(xn), P(gu), I32(2 * self.mlp), I32(hid), I32(B)],
+                         (2 * self.mlp, bb, 1))
+                self.run("swiglu_matvec_add_b", [P(self.w(p + "mlp.down_proj.weight")), P(gu), P(x), I32(hid),
+                                                 I32(self.mlp), I32(B)], (hid, bb, 1))
+            self.run("rmsnorm_b", [P(x), P(self.w("model.norm.weight")), P(xn), I32(hid), self.eps], (B, 1, 1))
+            self.run("matvec_b", [P(head), P(xn), P(logits), I32(V), I32(hid), I32(B)], (V, bb, 1))
+            self.run("argmax_blocks_b", [P(logits), P(best), P(at), I32(V), I32(nb)], (nb, B, 1))
+            self.run("argmax_final_b", [P(best), P(at), P(tokens), I32(nb)], (B, 1, 1))
+            self.run("advance_b", [P(pos), I32(B)], (cdiv(B, 64), 1, 1))
+            for s in range(B):
+                out[s].append((logits[s * V:(s + 1) * V].copy(), int(tokens[s])))
+        return out, steps
+
+
+def check_batch(a, root, model, dump):
+    """Three sequences joining the batch at steps 0, 3 and 7, prompts long enough to cross a block of 16 positions;
+    each sequence's logits at every position against NovaLM's for its prompt alone"""
+    rng = np.random.default_rng(9)
+    vocab = json.load(open(os.path.join(dump, "config.json")))["vocab_size"]
+    prompts = [rng.integers(1, min(vocab, 250), size=k).tolist() for k in (20, 17, 13)]
+    joins = [0, 3, 7]
+    llama = BatchLlama(a.nova_compile, os.path.join(root, "examples", "kernels", "llama_batch.nova"), dump)
+    got, steps = llama.logits(prompts, joins)
+    worst, same, total = 0.0, 0, 0
+    for s, prompt in enumerate(prompts):
+        ref = subprocess.run([a.novalm, "logits", model] + [str(t) for t in prompt], check=True,
+                             capture_output=True, text=True).stdout.split("\n")
+        ref = [np.array([float(x) for x in line.split()], F32) for line in ref if line.strip()]
+        for (g, chosen), r in zip(got[s], ref):
+            worst = max(worst, float(np.max(np.abs(g - r)) / np.max(np.abs(r))))
+            same += int(np.argmax(g) == np.argmax(r) == chosen)
+            total += 1
+    print("a batch of %d sequences (prompts of %s tokens, joining at steps %s), %d steps: %d launches a step"
+          % (len(prompts), "/".join(str(len(p)) for p in prompts), "/".join(map(str, joins)), steps,
+             llama.launches // steps))
+    print("largest difference from NovaLM's logits for each prompt alone, relative: %.2e (within %.0e)"
+          % (worst, a.tolerance))
+    print("the same next token at %d of %d positions (the argmax kernels' too)" % (same, total))
+    return worst <= a.tolerance and same == total
+
+
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
     root = os.path.join(here, "..", "..", "..")
@@ -182,6 +284,8 @@ def main():
     p.add_argument("--tolerance", type=float, default=1e-4, help="relative to the logits' largest magnitude")
     p.add_argument("--bf16", action="store_true",
                    help="the matrices in bf16, through the *_bf16 kernels (the tiny model then stored in bf16 too)")
+    p.add_argument("--batch", action="store_true",
+                   help="llama_batch.nova (L8): three sequences in one batch, each against NovaLM's logits alone")
     a = p.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         model = a.model
@@ -191,6 +295,10 @@ def main():
                            capture_output=True)
         dump = os.path.join(tmp, "weights")
         subprocess.run([a.novalm, "dump", model, dump], check=True, capture_output=True)
+        if a.batch:
+            ok = check_batch(a, root, model, dump)
+            print("ok" if ok else "FAILED")
+            return 0 if ok else 1
         ref = subprocess.run([a.novalm, "logits", model] + [str(t) for t in a.tokens], check=True,
                              capture_output=True, text=True).stdout.split("\n")
         ref = [np.array([float(x) for x in line.split()], F32) for line in ref if line.strip()]

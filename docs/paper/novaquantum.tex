@@ -356,6 +356,12 @@ host, so a step's launches are recorded once as a CUDA graph and replayed for ea
 operation reads 16-bit weights and widens them to FP32, so a model's weights can be stored in bf16 at half the bytes
 with unchanged arithmetic.
 
+For serving, a second set of kernels decodes a batch of sequences in one step. Each sequence has its own position,
+token and block table in one shared paged cache, so sequences can join and leave between steps. A projection's
+program takes one row of weights and 16 sequences, so a step reads every weight once for the whole batch instead of
+once per sequence. On the CPU, three sequences that join the batch at different steps match NovaLM decoding each
+one alone, at every position.
+
 \subsection{Language models and vector search}
 \label{sec:libraries}
 
@@ -639,8 +645,8 @@ and the \texttt{lm\_*} functions are not yet available in compiled code. Quantum
 compile to native gates but are not yet scheduled into hardware instructions. The machine's timing and error model is
 configurable but not calibrated against a specific device, so absolute times and fidelities illustrate trade-offs
 rather than predict hardware runs. On the GPU, the TF32 matrix multiplication and FP32 attention need larger tiles,
-and the language model decodes one sequence at a time; serving many sequences at once, which turns the projections
-into matrix multiplications on tensor cores, is the next step. The model measured is small (135M parameters), which
+and the batched decoding kernels are checked on the CPU but not yet measured on the GPU; driving them from NovaLM's
+scheduler, and processing prompts in one pass on tensor cores, are the next steps. The model measured is small (135M parameters), which
 makes launch latency a larger share of the time than it would be for a larger model.
 
 % ===============================================================================================================

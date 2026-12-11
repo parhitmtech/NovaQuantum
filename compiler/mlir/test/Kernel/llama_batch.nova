@@ -1,0 +1,24 @@
+# REQUIRES: triton, novalm
+# RUN: %llama_check --novalm %novalm --nova-compile nova-compile --batch | FileCheck %s
+# RUN: rm -rf %t && mkdir -p %t
+# RUN: nova-compile %S/../../../../examples/kernels/llama_batch.nova --emit=ttir --kernel=matvec_b -o %t/matvec_b.ttir
+# RUN: %compile_ttir %t/matvec_b.ttir --out %t | FileCheck %s --check-prefix=TRITON-MATVEC
+# RUN: nova-compile %S/../../../../examples/kernels/llama_batch.nova --emit=ttir --kernel=rope_store_b -o %t/rope_store_b.ttir
+# RUN: %compile_ttir %t/rope_store_b.ttir --out %t | FileCheck %s --check-prefix=TRITON-ROPE
+# RUN: nova-compile %S/../../../../examples/kernels/llama_batch.nova --emit=ttir --kernel=attend_split_b -o %t/attend_split_b.ttir
+# RUN: %compile_ttir %t/attend_split_b.ttir --out %t | FileCheck %s --check-prefix=TRITON-ATTEND
+# RUN: nova-compile %S/../../../../examples/kernels/llama_batch.nova --emit=ttir --kernel=swiglu_matvec_add_b -o %t/swiglu_matvec_add_b.ttir
+# RUN: %compile_ttir %t/swiglu_matvec_add_b.ttir --out %t | FileCheck %s --check-prefix=TRITON-SWIGLU
+#
+# NovaLM's decode step for a batch of sequences (examples/kernels/llama_batch.nova; docs/KERNELS.md, L8): three
+# sequences of NovaLM's tiny model, joining the batch at steps 0, 3 and 7, each with its own position and blocks in
+# one shared paged pool, run on the CPU through their Triton IR (compiler/kernels/nova/llama_check.py --batch); each
+# sequence's logits at every position against NovaLM's forward pass for its prompt alone.
+
+# CHECK: a batch of 3 sequences (prompts of 20/17/13 tokens, joining at steps 0/3/7), 20 steps: 24 launches a step
+# CHECK: the same next token at 50 of 50 positions (the argmax kernels' too)
+# CHECK: ok
+# TRITON-MATVEC: sm_80: matvec_b;
+# TRITON-ROPE: sm_80: rope_store_b;
+# TRITON-ATTEND: sm_80: attend_split_b;
+# TRITON-SWIGLU: sm_80: swiglu_matvec_add_b;
