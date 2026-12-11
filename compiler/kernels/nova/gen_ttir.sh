@@ -16,7 +16,7 @@ for k in embed norm_matvec rmsnorm matvec matvec_head matvec_add swiglu_matvec_a
     "$NOVA_COMPILE" $K/llama.nova --emit=ttir --kernel=$k -o ttir/llama-$k.ttir
 done
 # L8: the decode step for a batch of sequences
-for k in embed_b rmsnorm_b matvec_b matvec_add_b swiglu_matvec_add_b matvec_part_b swiglu_part_b reduce_parts_b rope_store_b attend_split_b attend_combine_b argmax_blocks_b argmax_final_b advance_b; do
+for k in embed_b rmsnorm_b matvec_b matvec_add_b swiglu_matvec_add_b matvec_part_b swiglu_part_b reduce_parts_b rope_store_b attend_split_b attend_combine_b argmax_blocks_b argmax_final_b gather_rows_b; do
     "$NOVA_COMPILE" $K/llama_batch.nova --emit=ttir --kernel=$k -o ttir/llamab-$k.ttir
 done
 # The matvec block shapes run_sweep.py times on a GPU

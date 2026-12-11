@@ -230,87 +230,109 @@ def check_projection_split(nova_compile, source):
 
 
 class BatchLlama(Llama):
-    """llama_batch.nova's decode step for a batch (L8), in the order NovaLM's batched GPU path launches it: B sequences,
-    each with its own position, token and block table into one shared paged pool, joining the batch at different
-    steps. One rmsnorm_b, matvec_b, ... launch serves the whole batch."""
+    """llama_batch.nova's step for a batch of rows (L8), in the order NovaLM's batched GPU path launches it: each row
+    one token of one sequence (its position and its sequence's block table in one shared paged pool). A sequence
+    joins with part of its prompt as many rows in one step (prefill), then feeds one row a step, so steps mix prompt
+    rows and decode rows."""
 
     NAMES = ["embed_b", "rmsnorm_b", "matvec_b", "matvec_add_b", "swiglu_matvec_add_b", "matvec_part_b",
              "swiglu_part_b", "reduce_parts_b", "rope_store_b", "attend_split_b", "attend_combine_b",
-             "argmax_blocks_b", "argmax_final_b", "advance_b"]
+             "argmax_blocks_b", "argmax_final_b", "gather_rows_b"]
 
     def __init__(self, nova_compile, source, weights_dir):
         super().__init__(nova_compile, source.replace("llama_batch.nova", "llama.nova"), weights_dir)
         self.k = {n: emit(nova_compile, source, n) for n in self.NAMES}
 
-    def logits(self, prompts, joins):
-        """prompts[s] fed from step joins[s] on, one token a step; returns each sequence's logits and device argmax
-        at each of its positions"""
+    def logits(self, prompts, joins, prefill):
+        """Sequence s joins at step joins[s] with its first prefill[s] tokens as rows of one step, then feeds the rest
+        one a step. Every row goes through the output layer (gathered in reversed order, so gather_rows_b's indexing
+        counts), so each sequence's logits at every position can be compared. Returns them, with the device's argmax
+        at each position, and the steps taken."""
         H, KV, D, L, hid, V = self.heads, self.kv_heads, self.hd, self.layers, self.hidden, self.vocab
         kv_dim, qkv = KV * D, H * D + 2 * KV * D
         n = len(prompts)
-        steps = max(j + len(p) for j, p in zip(joins, prompts))
         capacity = max(len(p) for p in prompts)
         max_blocks = cdiv(capacity, 16)
         pool_blocks = n * max_blocks + 3
         pool_k, pool_v = np.zeros(pool_blocks * L * 16 * kv_dim, F32), np.zeros(pool_blocks * L * 16 * kv_dim, F32)
-        # each sequence's blocks: a shuffled share of the pool, as NovaLM's allocator hands them out
         order = np.random.default_rng(4).permutation(pool_blocks).astype(I32)
-        tables = order[:n * max_blocks].copy()
+        tables = order[:n * max_blocks].copy()  # sequence s's blocks: row s
         cos, sin, _ = self.tables(capacity)
-        embed, head = self.w("model.embed_tokens.weight"), None
+        embed = self.w("model.embed_tokens.weight")
         head = embed if self.tied else self.w("lm_head.weight")
         chunk, parts = split_plan(capacity)
-        tokens, pos = np.zeros(n, F32), np.zeros(n, F32)
-        x, xn = np.zeros(n * hid, F32), np.zeros(n * hid, F32)
-        qkvb, att = np.zeros(n * qkv, F32), np.zeros(n * H * D, F32)
-        gu, logits = np.zeros(n * 2 * self.mlp, F32), np.zeros(n * V, F32)
-        pm, pl, pacc = np.zeros(n * H * 16, F32), np.zeros(n * H * 16, F32), np.zeros(n * H * 16 * D, F32)
-        nb = cdiv(V, 1024)
-        best, at = np.zeros(n * nb, F32), np.zeros(n * nb, F32)
         P = lambda a: Ptr(a, None)
         out = [[] for _ in prompts]
-        for step in range(steps):
-            B = sum(1 for j in joins if j <= step)  # the sequences joined so far, in join order
-            for s in range(B):
-                tokens[s] = prompts[s][step - joins[s]]  # each feeds its prompt (logits are compared at every one)
-            bb = cdiv(B, 16)
-            self.run("embed_b", [P(embed), P(tokens), P(x), I32(hid)], (cdiv(hid, 64), B, 1))
+        fed = [0] * n
+        step = 0
+        while any(f < len(p) for f, p in zip(fed, prompts)):
+            rows = []  # (sequence, position, token)
+            for s in range(n):
+                if joins[s] > step or fed[s] == len(prompts[s]):
+                    continue
+                take = prefill[s] if fed[s] == 0 else 1
+                for q in range(fed[s], min(fed[s] + take, len(prompts[s]))):
+                    rows.append((s, q, prompts[s][q]))
+            R = len(rows)
+            if R == 0:
+                step += 1
+                continue
+            tokens = np.array([t for _, _, t in rows], F32)
+            pos = np.array([q for _, q, _ in rows], F32)
+            seqs = np.array([s for s, _, _ in rows], I32)
+            x, xn = np.zeros(R * hid, F32), np.zeros(R * hid, F32)
+            qkvb, att = np.zeros(R * qkv, F32), np.zeros(R * H * D, F32)
+            gu = np.zeros(R * 2 * self.mlp, F32)
+            pm, pl, pacc = np.zeros(R * H * 16, F32), np.zeros(R * H * 16, F32), np.zeros(R * H * 16 * D, F32)
+            self.run("embed_b", [P(embed), P(tokens), P(x), I32(hid)], (cdiv(hid, 64), R, 1))
             for l in range(L):
                 p = "model.layers.%d." % l
                 wqkv, wgu = self.joined[l]
                 self.run("rmsnorm_b", [P(x), P(self.w(p + "input_layernorm.weight")), P(xn), I32(hid), self.eps],
-                         (B, 1, 1))
-                project(self.run, "matvec", wqkv, xn, qkvb, qkv, hid, B)
-                self.run("rope_store_b", [P(qkvb), P(cos), P(sin), P(pos), P(pool_k), P(pool_v), P(tables), I32(H),
-                                          I32(KV), I32(D), I32(l), I32(L), I32(max_blocks), I32(qkv)], (H + KV, B, 1))
-                self.run("attend_split_b", [P(qkvb), P(pool_k), P(pool_v), P(tables), P(pos), P(pm), P(pl), P(pacc),
-                                            I32(chunk), I32(l), I32(L), I32(H), I32(KV), I32(D), I32(max_blocks),
-                                            I32(qkv), F32(1 / math.sqrt(D))], (parts, H, B))
-                self.run("attend_combine_b", [P(pm), P(pl), P(pacc), P(att), I32(parts), I32(H), I32(D)], (H, B, 1))
-                project(self.run, "add", self.w(p + "self_attn.o_proj.weight"), att, x, hid, H * D, B)
+                         (R, 1, 1))
+                project(self.run, "matvec", wqkv, xn, qkvb, qkv, hid, R)
+                self.run("rope_store_b", [P(qkvb), P(cos), P(sin), P(pos), P(seqs), P(pool_k), P(pool_v), P(tables),
+                                          I32(H), I32(KV), I32(D), I32(l), I32(L), I32(max_blocks), I32(qkv)],
+                         (H + KV, R, 1))
+                self.run("attend_split_b", [P(qkvb), P(pool_k), P(pool_v), P(tables), P(pos), P(seqs), P(pm), P(pl),
+                                            P(pacc), I32(chunk), I32(l), I32(L), I32(H), I32(KV), I32(D),
+                                            I32(max_blocks), I32(qkv), F32(1 / math.sqrt(D))], (parts, H, R))
+                self.run("attend_combine_b", [P(pm), P(pl), P(pacc), P(att), I32(parts), I32(H), I32(D)], (H, R, 1))
+                project(self.run, "add", self.w(p + "self_attn.o_proj.weight"), att, x, hid, H * D, R)
                 self.run("rmsnorm_b", [P(x), P(self.w(p + "post_attention_layernorm.weight")), P(xn), I32(hid),
-                                       self.eps], (B, 1, 1))
-                project(self.run, "matvec", wgu, xn, gu, 2 * self.mlp, hid, B)
-                project(self.run, "swiglu", self.w(p + "mlp.down_proj.weight"), gu, x, hid, self.mlp, B)
-            self.run("rmsnorm_b", [P(x), P(self.w("model.norm.weight")), P(xn), I32(hid), self.eps], (B, 1, 1))
-            project(self.run, "matvec", head, xn, logits, V, hid, B)
-            self.run("argmax_blocks_b", [P(logits), P(best), P(at), I32(V), I32(nb)], (nb, B, 1))
-            self.run("argmax_final_b", [P(best), P(at), P(tokens), I32(nb)], (B, 1, 1))
-            self.run("advance_b", [P(pos), I32(B)], (cdiv(B, 64), 1, 1))
-            for s in range(B):
-                out[s].append((logits[s * V:(s + 1) * V].copy(), int(tokens[s])))
-        return out, steps
+                                       self.eps], (R, 1, 1))
+                project(self.run, "matvec", wgu, xn, gu, 2 * self.mlp, hid, R)
+                project(self.run, "swiglu", self.w(p + "mlp.down_proj.weight"), gu, x, hid, self.mlp, R)
+            self.run("rmsnorm_b", [P(x), P(self.w("model.norm.weight")), P(xn), I32(hid), self.eps], (R, 1, 1))
+            idx = np.arange(R - 1, -1, -1).astype(I32)  # every row, in reversed order
+            O, nb = R, cdiv(V, 1024)
+            gathered, logits = np.zeros(O * hid, F32), np.zeros(O * V, F32)
+            best, at, chosen = np.zeros(O * nb, F32), np.zeros(O * nb, F32), np.zeros(O, F32)
+            self.run("gather_rows_b", [P(xn), P(idx), P(gathered), I32(hid)], (cdiv(hid, 1024), O, 1))
+            project(self.run, "matvec", head, gathered, logits, V, hid, O)
+            self.run("argmax_blocks_b", [P(logits), P(best), P(at), I32(V), I32(nb)], (nb, O, 1))
+            self.run("argmax_final_b", [P(best), P(at), P(chosen), I32(nb)], (O, 1, 1))
+            for o, r in enumerate(idx):
+                s, q, _ = rows[r]
+                out[s].append((q, logits[o * V:(o + 1) * V].copy(), int(chosen[o])))
+            for s, _, _ in rows:
+                fed[s] += 1
+            step += 1
+        for s in range(n):
+            out[s].sort(key=lambda e: e[0])
+        return [[(lg, c) for _, lg, c in o] for o in out], step
 
 
 def check_batch(a, root, model, dump):
-    """Three sequences joining the batch at steps 0, 3 and 7, prompts long enough to cross a block of 16 positions;
-    each sequence's logits at every position against NovaLM's for its prompt alone"""
+    """Three sequences joining at steps 0, 3 and 7, each with the first 6, 5 or 4 tokens of its prompt in one step
+    (prefill) and the rest one a step, prompts long enough to cross a block of 16 positions; each sequence's logits at
+    every position against NovaLM's for its prompt alone"""
     rng = np.random.default_rng(9)
     vocab = json.load(open(os.path.join(dump, "config.json")))["vocab_size"]
     prompts = [rng.integers(1, min(vocab, 250), size=k).tolist() for k in (20, 17, 13)]
-    joins = [0, 3, 7]
+    joins, prefill = [0, 3, 7], [6, 5, 4]
     llama = BatchLlama(a.nova_compile, os.path.join(root, "examples", "kernels", "llama_batch.nova"), dump)
-    got, steps = llama.logits(prompts, joins)
+    got, steps = llama.logits(prompts, joins, prefill)
     worst, same, total = 0.0, 0, 0
     for s, prompt in enumerate(prompts):
         ref = subprocess.run([a.novalm, "logits", model] + [str(t) for t in prompt], check=True,
@@ -320,9 +342,9 @@ def check_batch(a, root, model, dump):
             worst = max(worst, float(np.max(np.abs(g - r)) / np.max(np.abs(r))))
             same += int(np.argmax(g) == np.argmax(r) == chosen)
             total += 1
-    print("a batch of %d sequences (prompts of %s tokens, joining at steps %s), %d steps: %d launches a step"
-          % (len(prompts), "/".join(str(len(p)) for p in prompts), "/".join(map(str, joins)), steps,
-             llama.launches // steps))
+    print("a batch of %d sequences (prompts of %s tokens, joining at steps %s with %s of them at once), %d steps"
+          % (len(prompts), "/".join(str(len(p)) for p in prompts), "/".join(map(str, joins)),
+             "/".join(map(str, prefill)), steps))
     print("largest difference from NovaLM's logits for each prompt alone, relative: %.2e (within %.0e)"
           % (worst, a.tolerance))
     print("the same next token at %d of %d positions (the argmax kernels' too)" % (same, total))

@@ -677,6 +677,22 @@ At 32 that is 4.8 times the first correct batched run and 8.6 times L7's single 
 (`swiglu_part_b`). `reduce_parts_b`, split-K's separate sum, is now 14% of the time (about 3 µs a launch, four a
 layer); folding it into the kernel that reads its result (`rmsnorm_b`, `rope_store_b`) would win most of that back.
 
+**Prompts in one pass (prefill).** A step is now a list of rows, each one token of one sequence: its position and
+its sequence (`seqs`, whose block table it uses). A decoding sequence is one row; a new request's prompt is many rows
+of its first step. The projections need no change, as their batch axis already counted rows: a 27-token prompt is 27
+more rows of the tensor-core products. `rope_store_b` writes every row's key and value before `attend_split_b` runs,
+and a row attends up to its own position, so a prompt attends causally within itself. Only the rows that need a next
+token (each sequence's last row in the step) go through the output layer: `gather_rows_b` collects them first, so a
+27-token prompt does not compute 27 rows of 49,152 logits. Positions come from the host with the rows (`advance_b` is
+gone). A step of decoding rows only is still replayed as a CUDA graph; a step with prompt rows is launched directly.
+
+NovaLM's `serve` gives decoding sequences their row first and the row budget left (256 a step) to prompts, up to
+`prefill` tokens a sequence a step. `llama_check.py --batch` now joins its three sequences with 6, 5 and 4 prompt
+tokens in one step, so steps mix prompt rows and decode rows, and gathers every row in reversed order: every
+position's logits within 6.5e-7 of NovaLM alone, all 50 tokens the same, in 17 steps instead of 20. `gpu-serve`
+times the same requests with prompts whole and one token a step, with each request's time from admission to its
+first token.
+
 ## 8. On the GPU: the first measurements
 
 `run_sol.sh` on SOL: one A100-SXM4-80GB, Triton 3.2, PyTorch 2.6. The best of a few launch configurations (warps,
