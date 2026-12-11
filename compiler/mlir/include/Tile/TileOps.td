@@ -93,10 +93,12 @@ def Tile_TransOp : Tile_Op<"trans", [Pure]> {
 }
 
 // %d = tile.dot %a, %b, %acc : M x K times K x N plus M x N, in f32; with tf32, on tensor cores (inputs rounded to
-// TF32's 10-bit mantissa), as Triton's input_precision
+// TF32's 10-bit mantissa); with tf32x3, on tensor cores in three products of each input's TF32 high part and its
+// remainder, close to f32 (Triton's input_precision "tf32x3"): as Triton's input_precision
 def Tile_DotOp : Tile_Op<"dot", [Pure, AllTypesMatch<["acc", "result"]>]> {
     let summary = "a block matrix product added to an accumulator";
-    let arguments = (ins RankedTensorOf<[F32]>:$a, RankedTensorOf<[F32]>:$b, RankedTensorOf<[F32]>:$acc, UnitAttr:$tf32);
+    let arguments = (ins RankedTensorOf<[F32]>:$a, RankedTensorOf<[F32]>:$b, RankedTensorOf<[F32]>:$acc, UnitAttr:$tf32,
+                         UnitAttr:$tf32x3);
     let results = (outs RankedTensorOf<[F32]>:$result);
     let assemblyFormat = "$a `,` $b `,` $acc attr-dict `:` type($a) `*` type($b) `->` type($result)";
     let hasVerifier = 1;

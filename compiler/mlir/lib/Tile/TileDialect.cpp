@@ -99,6 +99,7 @@ LogicalResult DotOp::verify()
     if (a.getDimSize(1) != b.getDimSize(0)) return emitOpError("multiplies M x K by K x N: the K differ");
     if (c.getDimSize(0) != a.getDimSize(0) || c.getDimSize(1) != b.getDimSize(1) || getResult().getType() != c)
         return emitOpError("adds to an M x N accumulator, which it gives");
+    if (getTf32() && getTf32x3()) return emitOpError("is tf32 or tf32x3, not both");
     for (int64_t d : {a.getDimSize(0), a.getDimSize(1), b.getDimSize(1)})
         if (d < 16) return emitOpError("needs each side at least 16, as Triton's tl.dot does");
     return success();

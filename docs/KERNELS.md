@@ -638,6 +638,28 @@ tiles become 6 parts, 216 programs), `matvec_part_b` and `swiglu_part_b` sum one
 and `reduce_parts_b` adds the parts and the residual. `llama_check.py --batch` checks the parts against NumPy (100
 rows by 300 columns, 5 sequences, 3 parts: 1.1e-7), as the tiny model's projections are too narrow to split.
 
+**With split-K and `tile.trans`** (#82, every request the CPU's tokens, logits within 1.5e-5):
+
+| Batch | Tokens/s fed | Before |
+|---:|---:|---:|
+| 1 | 261.2 | 193.7 |
+| 2 | 512.6 | 383.0 |
+| 4 | 996.4 | 747.4 |
+| 8 | 1766.5 | 1327.8 |
+| 16 | 3014.8 | 2272.6 |
+| 32 | **3782.3** | 3227.9 |
+
+Split-K brought the down projection from 63 µs to 22.6 µs (`swiglu_part_b`). The output layer, still one
+`matvec_b` launch, then stood out: 346 µs a step on average, up to 921 µs, where reading its 113 MB of weights once
+for each block of 16 sequences takes about 75 µs. Exact f32 `tile.dot` runs on the ordinary FP32 units ("0 mma" in
+the PTX), and at a batch of 32 that layer is 1.8 GFLOP a step, so the arithmetic, not memory, bounds it.
+
+**`tile.dot_tf32x3`**: the batched projections now multiply on tensor cores in Triton's "tf32x3" precision: each f32
+input is split into its TF32 high part and the remainder, and three tensor-core products (high x high, high x low,
+low x high) give close to f32 accuracy, where plain TF32 (10 mantissa bits) would change the tokens. The PTX now has
+48 `mma` instructions a projection. The NumPy interpreter takes tf32x3 as exact f32, so its accuracy is checked on
+the GPU: `gpu-serve` compares every request's tokens with the CPU's, and every step's logits at a batch of 8.
+
 ## 8. On the GPU: the first measurements
 
 `run_sol.sh` on SOL: one A100-SXM4-80GB, Triton 3.2, PyTorch 2.6. The best of a few launch configurations (warps,

@@ -166,7 +166,8 @@ class Kernel:
             env[target] = np.where(mask, p.buf[safe], other).astype(p.buf.dtype)
         elif name == "tt.dot":
             a, b, c = [s.strip() for s in operands.split(" : ")[0].split(",")[:3]]
-            tf32 = "inputPrecision = tf32" in operands
+            # tf32x3 (three tensor-core products of each input's high and low parts) is taken as exact f32
+            tf32 = "inputPrecision = tf32 " in operands or operands.rstrip().endswith("inputPrecision = tf32")
             x, y = val(a), val(b)
             if tf32:  # inputs rounded to TF32's 10-bit mantissa
                 x, y = round_tf32(x), round_tf32(y)
