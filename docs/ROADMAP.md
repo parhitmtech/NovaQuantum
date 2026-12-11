@@ -285,14 +285,17 @@ fewer, larger kernels, which Triton makes hard without a grid-wide barrier. Left
 (the output layer reads at half the bandwidth it should), larger fused kernels, and the kernel gaps (TF32 tile sizes,
 decode per KV head).
 
-**L8, now.** Part 1 done: `llama_batch.nova`, the decode step for a batch of sequences, each with its own position
-and blocks in one paged pool, checked on the CPU against NovaLM decoding each alone (KERNELS.md, L8). Part 2 written:
-NovaLM's `gpu_batch.rs` serves requests in batches on the GPU (admission within the pool, continuous batching, a CUDA
-graph per batch size), checked against the CPU request by request; its SOL run measures throughput by batch size.
-Then prompts in one pass.
+**L8 is closed.** Batched serving on the GPU: `llama_batch.nova`'s step over a batch of rows (one token of one
+sequence each) in one shared paged pool; NovaLM's `gpu_batch.rs` admits requests within the pool, lets them join and
+leave between steps, feeds prompts whole (prefill) and replays decode steps as CUDA graphs. The projections are
+matrix products on tensor cores in tf32x3 (close to f32), split along their columns when they have few rows, with
+inputs turned by a new `tile.trans`. On an A100: 7,294 tokens/s at a batch of 32 (9.8x L7's single sequence), the
+first token 11x sooner with prefill, every request the CPU's tokens exactly. Left for later: folding split-K's sum
+(15% of the time) into the kernel that reads it, and FlashAttention for long prompts (prefill rows attend one by
+one).
 
-L8 in full: serving many requests at once on the GPU (the L4 scheduler's sequences as the kernels' batch axis, the
-projections on tensor cores). Then **E**.
+Next: **P1–P5**, distributed training and inference ([DISTRIBUTED.md](DISTRIBUTED.md), written when P1 starts). Then
+**E**.
 
 **E. A Triton backend for a simulated accelerator.**
 - A small accelerator defined for the project: a scratchpad memory, a DMA engine between it and main memory, a
