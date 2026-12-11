@@ -591,11 +591,11 @@ The kernels, what limits each one, and how to run them on SOL are in
 flowchart TB
     subgraph done["Done"]
         direction LR
-        d1["Front end<br/>lexer · tree · check · lowering"] --> A["A · GPU kernels<br/>CUDA by hand, then Triton"] --> C["C · MLIR dialect in SSA<br/>to native code via LLVM"] --> Q["Q · qnova<br/>to neutral-atom hardware"] --> M["M · Memory budgets<br/>autodiff in the compiler"] --> L["NovaLM · NovaDB<br/>KV cache · vector search"] --> QM["QM · Machine file, zones,<br/>fidelity, gradients"] --> D12["D1–D4 · Nova kernels<br/>to Triton IR · matmul<br/>· FlashAttention · paged decode"] --> L7["L7 · NovaLM on the GPU<br/>742 tokens/s, 1.64x<br/>torch.compile"]
+        d1["Front end<br/>lexer · tree · check · lowering"] --> A["A · GPU kernels<br/>CUDA by hand, then Triton"] --> C["C · MLIR dialect in SSA<br/>to native code via LLVM"] --> Q["Q · qnova<br/>to neutral-atom hardware"] --> M["M · Memory budgets<br/>autodiff in the compiler"] --> L["NovaLM · NovaDB<br/>KV cache · vector search"] --> QM["QM · Machine file, zones,<br/>fidelity, gradients"] --> D12["D1–D4 · Nova kernels<br/>to Triton IR · matmul<br/>· FlashAttention · paged decode"] --> L7["L7 · NovaLM on the GPU<br/>742 tokens/s, 1.64x<br/>torch.compile"] --> L8["L8 · Batched serving<br/>7,294 tokens/s, prefill<br/>CPU's tokens exactly"]
     end
     subgraph now["Now"]
         direction LR
-        L8["L8 · Batched serving<br/>on the GPU"]
+        P["P1–P5 · Distributed:<br/>collectives, DDP, ZeRO,<br/>tensor parallelism"]
     end
     subgraph next["Next"]
         direction LR
@@ -606,8 +606,8 @@ flowchart TB
     classDef done fill:#12261f,stroke:#76dac4,color:#e6eaf2
     classDef now fill:#1b2033,stroke:#a5a2ff,color:#e6eaf2
     classDef next fill:#111725,stroke:#34415e,color:#99a6be
-    class d1,A,C,Q,M,L,QM,D12,L7 done
-    class L8 now
+    class d1,A,C,Q,M,L,QM,D12,L7,L8 done
+    class P now
     class E next
     style done fill:#0c101b,stroke:#242e43,color:#76dac4
     style now fill:#0c101b,stroke:#242e43,color:#a5a2ff
@@ -634,12 +634,16 @@ flowchart TB
   tokens per second was not reached; the profiles show that at this model's size it needs fewer, larger kernels
   ([KERNELS.md](docs/KERNELS.md)).
 
-**Now: serving many requests at once on the GPU (L8).** The decode step's kernels take a batch of sequences, each
-with its own position and blocks in one shared paged cache, and NovaLM's scheduler lets requests join and leave
-between steps. On an A100, 32 requests of different lengths are served at 6,411 tokens per second, 8.6 times the
-single-sequence kernels, and every request gets exactly the tokens it gets alone on the CPU. The projections are
-matrix products on tensor cores, in a precision close to f32 (three TF32 products), split along their columns when
-they have few rows. Next: prompts processed in one pass.
+- **L8.** Serving many requests at once on the GPU: the step's kernels take a batch of rows (each one token of one
+  sequence) over one shared paged cache, requests join and leave between steps, and a prompt goes in whole in one
+  step. On an A100, 32 requests of different lengths are served at 7,294 tokens per second, 9.8 times the
+  single-sequence kernels, with the first token 11 times sooner than feeding prompts a token a step, and every
+  request gets exactly the tokens it gets alone on the CPU. The projections are matrix products on tensor cores in a
+  precision close to f32 (three TF32 products), split along their columns when they have few rows
+  ([KERNELS.md](docs/KERNELS.md)).
+
+**Now: distributed training and inference (P1–P5).** Collectives of our own, data parallelism in the language,
+memory budgets that choose ZeRO-style sharding, tensor parallelism as a compiler pass, then several nodes.
 
 **Next.** A Triton backend for a simulated AI accelerator (E).
 

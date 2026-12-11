@@ -595,7 +595,9 @@ tokens per second, $8.6\times$ the single-sequence kernels, every request still 
 (logits within $1.2 \times 10^{-5}$). Prompts are then processed in one pass: a step is a list of rows, each one token of
 one sequence, so a new request's whole prompt joins a step as rows of the same tensor-core products, the keys and
 values of all its rows are written before any row attends (each row attending up to its own position, which makes
-the prompt causal within itself), and only each sequence's last row goes through the output layer. The first run
+the prompt causal within itself), and only each sequence's last row goes through the output layer. With prompts
+in one pass the first token comes 11 times sooner at a batch of one (3.35\,ms against 36.9\,ms), and the 32 requests
+are served at 7,294 tokens per second, $9.8\times$ the single-sequence kernels, each giving exactly its CPU tokens. The first run
 also caught a bookkeeping bug in the scheduler: when a request finished and the last slot moved into its place, the
 moved sequence received the finished one's token. It is fixed, and a CPU test now checks that a batch gives every
 request the same tokens as alone.

@@ -693,6 +693,24 @@ position's logits within 6.5e-7 of NovaLM alone, all 50 tokens the same, in 17 s
 times the same requests with prompts whole and one token a step, with each request's time from admission to its
 first token.
 
+**Measured** (SOL, one A100, SmolLM2-135M, 32 requests; every run's requests the CPU's tokens, every output's logits
+within 3.3e-6 at a batch of 8):
+
+| Batch | Prompts whole: steps | tokens/s | first token | One token a step: steps | tokens/s | first token |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1248 | 545.4 | 3.35 ms | 1696 | 405.2 | 36.87 ms |
+| 2 | 633 | 1055.5 | 3.47 ms | 854 | 735.4 | 43.83 ms |
+| 4 | 323 | 1999.8 | 3.91 ms | 436 | 1363.5 | 44.35 ms |
+| 8 | 180 | 3414.4 | 5.07 ms | 244 | 2396.3 | 45.14 ms |
+| 16 | 107 | 5288.3 | 10.31 ms | 141 | 4130.1 | 46.57 ms |
+| 32 | 63 | **7294.1** | 26.02 ms | 79 | 6228.6 | 59.13 ms |
+
+The first token comes 11 times sooner at a batch of 1 and 2.3 times at 32, and with fewer steps the throughput rises
+too: 7,294 tokens/s at 32, 9.8 times L7's single sequence and 5.5 times the first correct batched run. That closes
+L8. Left for later: `reduce_parts_b`, split-K's separate sum, is 15% of the time and could be folded into the kernel
+that reads it; and prompt rows attend one by one, which a FlashAttention-style prefill kernel (D3's) would do better
+for long prompts.
+
 ## 8. On the GPU: the first measurements
 
 `run_sol.sh` on SOL: one A100-SXM4-80GB, Triton 3.2, PyTorch 2.6. The best of a few launch configurations (warps,
