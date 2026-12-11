@@ -285,8 +285,12 @@ fewer, larger kernels, which Triton makes hard without a grid-wide barrier. Left
 (the output layer reads at half the bandwidth it should), larger fused kernels, and the kernel gaps (TF32 tile sizes,
 decode per KV head).
 
-Next: **L8**, serving many requests at once on the GPU (the L4 scheduler's sequences as the kernels' batch axis, the
-projections on tensor cores), and **E**.
+**L8, now.** Part 1 done: `llama_batch.nova`, the decode step for a batch of sequences, each with its own position
+and blocks in one paged pool, checked on the CPU against NovaLM decoding each alone (KERNELS.md, L8). Next: NovaLM's
+GPU path in batches driven by the L4 scheduler, then throughput on SOL, then prompts in one pass.
+
+L8 in full: serving many requests at once on the GPU (the L4 scheduler's sequences as the kernels' batch axis, the
+projections on tensor cores). Then **E**.
 
 **E. A Triton backend for a simulated accelerator.**
 - A small accelerator defined for the project: a scratchpad memory, a DMA engine between it and main memory, a

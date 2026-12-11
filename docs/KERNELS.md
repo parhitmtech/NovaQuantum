@@ -549,6 +549,32 @@ Still to do, by expected payoff:
 - **Batching:** the L4 scheduler's sequences become `attend`'s grid axis, and the projections `tile.dot` (tensor
   cores).
 
+### L8: a batch of sequences
+
+L7 decodes one sequence; serving decodes many. `examples/kernels/llama_batch.nova` is the same step for a batch:
+each kernel takes B sequences, each with its own position, token and block table into one shared paged pool, so
+sequences can join and leave between steps (continuous batching) and a step takes the first B.
+
+| Kernel | Grid | What changes from L7 |
+|---|---|---|
+| `embed_b`, `rmsnorm_b` | (.., B) | one sequence per program on the second axis |
+| `matvec_b`, `matvec_add_b`, `swiglu_matvec_add_b` | (rows, B/16) | a program takes one row of weights and 16 sequences: a [16 x 512] block of their inputs against the row, reduced along the columns, so a step reads each weight once for the whole batch |
+| `rope_store_b` | (heads + KV heads, B) | each sequence's position, and its own blocks |
+| `attend_split_b`, `attend_combine_b` | (parts, heads, B), (heads, B) | each sequence's length and block table |
+| `argmax_blocks_b`, `argmax_final_b`, `advance_b` | (.., B) | a next token and a position per sequence |
+
+What batching buys: a step's bytes are mostly weights, which a single sequence reads in full for one token; a batch
+reads them once for B tokens. And the fixed cost of each launch, which the single-sequence profile showed to
+dominate, is paid once for B tokens. A layer is 9 launches whatever B is: the q/k/v projection takes its input from
+`rmsnorm_b` rather than folding the norm in, as with one row a program a norm would be recomputed rows x B times.
+
+`llama_check.py --batch` runs three sequences of NovaLM's tiny model that join the batch at steps 0, 3 and 7, with
+prompts long enough to cross a 16-position block, and compares each one's logits at every position with NovaLM's
+forward pass for its prompt alone: within 8.2e-7, every one of the 50 next tokens the same, 24 launches a step.
+
+Next (L8.2): NovaLM's GPU path in batches, driven by the L4 scheduler (`Engine`: admission within a budget,
+preemption), each request's tokens checked against its tokens alone; then throughput against the batch size on SOL.
+
 ## 8. On the GPU: the first measurements
 
 `run_sol.sh` on SOL: one A100-SXM4-80GB, Triton 3.2, PyTorch 2.6. The best of a few launch configurations (warps,

@@ -593,17 +593,24 @@ flowchart TB
         direction LR
         d1["Front end<br/>lexer · tree · check · lowering"] --> A["A · GPU kernels<br/>CUDA by hand, then Triton"] --> C["C · MLIR dialect in SSA<br/>to native code via LLVM"] --> Q["Q · qnova<br/>to neutral-atom hardware"] --> M["M · Memory budgets<br/>autodiff in the compiler"] --> L["NovaLM · NovaDB<br/>KV cache · vector search"] --> QM["QM · Machine file, zones,<br/>fidelity, gradients"] --> D12["D1–D4 · Nova kernels<br/>to Triton IR · matmul<br/>· FlashAttention · paged decode"] --> L7["L7 · NovaLM on the GPU<br/>742 tokens/s, 1.64x<br/>torch.compile"]
     end
+    subgraph now["Now"]
+        direction LR
+        L8["L8 · Batched serving<br/>on the GPU"]
+    end
     subgraph next["Next"]
         direction LR
-        L8["L8 · Batched serving<br/>on the GPU"] --> E["E · Triton backend for a<br/>simulated accelerator"]
+        E["E · Triton backend for a<br/>simulated accelerator"]
     end
-    done --> next
+    done --> now --> next
 
     classDef done fill:#12261f,stroke:#76dac4,color:#e6eaf2
+    classDef now fill:#1b2033,stroke:#a5a2ff,color:#e6eaf2
     classDef next fill:#111725,stroke:#34415e,color:#99a6be
     class d1,A,C,Q,M,L,QM,D12,L7 done
-    class L8,E next
+    class L8 now
+    class E next
     style done fill:#0c101b,stroke:#242e43,color:#76dac4
+    style now fill:#0c101b,stroke:#242e43,color:#a5a2ff
     style next fill:#0c101b,stroke:#242e43,color:#99a6be
 ```
 
@@ -627,7 +634,11 @@ flowchart TB
   tokens per second was not reached; the profiles show that at this model's size it needs fewer, larger kernels
   ([KERNELS.md](docs/KERNELS.md)).
 
-**Next.** Serving many requests at once on the GPU (L8), then a Triton backend for a simulated AI accelerator (E).
+**Now: serving many requests at once on the GPU (L8).** The decode step's kernels now take a batch of sequences,
+each with its own position and blocks in one shared paged cache, so a step reads the weights once for every
+sequence. On the CPU they match NovaLM decoding each sequence alone. Next, NovaLM's scheduler drives them on the GPU.
+
+**Next.** A Triton backend for a simulated AI accelerator (E).
 
 The full plan is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
