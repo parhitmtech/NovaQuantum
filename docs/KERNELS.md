@@ -558,7 +558,7 @@ sequences can join and leave between steps (continuous batching) and a step take
 | Kernel | Grid | What changes from L7 |
 |---|---|---|
 | `embed_b`, `rmsnorm_b` | (.., B) | one sequence per program on the second axis |
-| `matvec_b`, `matvec_add_b`, `swiglu_matvec_add_b` | (rows, B/16) | a program takes one row of weights and 16 sequences: a [16 x 512] block of their inputs against the row, reduced along the columns, so a step reads each weight once for the whole batch |
+| `matvec_b`, `matvec_add_b`, `swiglu_matvec_add_b` | (rows/16, B/16) | a program computes a 16 x 16 tile of the output, 16 rows by 16 sequences, as a matrix product (`tile.dot`, exact f32): [16 x 64] of weights by [64 x 16] of inputs at a time, so a step reads each weight once for every 16 sequences |
 | `rope_store_b` | (heads + KV heads, B) | each sequence's position, and its own blocks |
 | `attend_split_b`, `attend_combine_b` | (parts, heads, B), (heads, B) | each sequence's length and block table |
 | `argmax_blocks_b`, `argmax_final_b`, `advance_b` | (.., B) | a next token and a position per sequence |
@@ -589,6 +589,26 @@ gave the moved sequence the finished slot's token. Every slot now takes its own 
 leave afterwards, from the highest slot down. `serve` drives a small `Batcher` trait, so NovaLM's tests run it on the
 CPU with a stand-in whose next token hashes each sequence's whole history: every request must get its tokens alone
 at batches of 1 to 12 (the old loop fails this test).
+
+**Measured after the fix** (SOL, one A100, SmolLM2-135M, 32 requests): every request gives the CPU's tokens at every
+batch size, and at a batch of 8 every step's logits are within 1.0e-5 of the CPU's.
+
+| Batch | Steps | Mean batch | Tokens/s fed | Generated/s |
+|---:|---:|---:|---:|---:|
+| 1 | 1696 | 1.0 | 111.4 | 81.9 |
+| 2 | 854 | 2.0 | 219.0 | 161.2 |
+| 4 | 436 | 3.9 | 424.2 | 312.2 |
+| 8 | 244 | 7.0 | 742.5 | 546.3 |
+| 16 | 141 | 12.0 | 1161.3 | 854.5 |
+| 32 | 79 | 21.5 | 1322.9 | 973.5 |
+
+Batching works (32 sequences give 12 times the throughput of one), but a step is slow: 9 ms at a batch of 1, where
+L7's single-sequence step takes 1.35 ms. That first version gave each projection program one row of weights and
+16 sequences, so it re-read the 16 sequences' inputs for every row: the 49,152-row output layer was 49,152 programs
+each reading a [16 x 576] block. The projections are now 16 x 16 tiles computed with `tile.dot` (exact f32, which
+Triton software-pipelines with `cp.async`), 16 times fewer programs each reading an input block once for 16 rows.
+The profile of that run was empty because every step is a CUDA graph; `run_serve_sol.sh` now passes
+`--cuda-graph-trace=node` so that Nsight Systems records the kernels inside the graphs.
 
 ## 8. On the GPU: the first measurements
 

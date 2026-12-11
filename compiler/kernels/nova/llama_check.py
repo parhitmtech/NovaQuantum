@@ -221,7 +221,7 @@ class BatchLlama(Llama):
                 wqkv, wgu = self.joined[l]
                 self.run("rmsnorm_b", [P(x), P(self.w(p + "input_layernorm.weight")), P(xn), I32(hid), self.eps],
                          (B, 1, 1))
-                self.run("matvec_b", [P(wqkv), P(xn), P(qkvb), I32(qkv), I32(hid), I32(B)], (qkv, bb, 1))
+                self.run("matvec_b", [P(wqkv), P(xn), P(qkvb), I32(qkv), I32(hid), I32(B)], (cdiv(qkv, 16), bb, 1))
                 self.run("rope_store_b", [P(qkvb), P(cos), P(sin), P(pos), P(pool_k), P(pool_v), P(tables), I32(H),
                                           I32(KV), I32(D), I32(l), I32(L), I32(max_blocks), I32(qkv)], (H + KV, B, 1))
                 self.run("attend_split_b", [P(qkvb), P(pool_k), P(pool_v), P(tables), P(pos), P(pm), P(pl), P(pacc),
@@ -229,15 +229,15 @@ class BatchLlama(Llama):
                                             I32(qkv), F32(1 / math.sqrt(D))], (parts, H, B))
                 self.run("attend_combine_b", [P(pm), P(pl), P(pacc), P(att), I32(parts), I32(H), I32(D)], (H, B, 1))
                 self.run("matvec_add_b", [P(self.w(p + "self_attn.o_proj.weight")), P(att), P(x), I32(hid),
-                                          I32(H * D), I32(B)], (hid, bb, 1))
+                                          I32(H * D), I32(B)], (cdiv(hid, 16), bb, 1))
                 self.run("rmsnorm_b", [P(x), P(self.w(p + "post_attention_layernorm.weight")), P(xn), I32(hid),
                                        self.eps], (B, 1, 1))
                 self.run("matvec_b", [P(wgu), P(xn), P(gu), I32(2 * self.mlp), I32(hid), I32(B)],
-                         (2 * self.mlp, bb, 1))
+                         (cdiv(2 * self.mlp, 16), bb, 1))
                 self.run("swiglu_matvec_add_b", [P(self.w(p + "mlp.down_proj.weight")), P(gu), P(x), I32(hid),
-                                                 I32(self.mlp), I32(B)], (hid, bb, 1))
+                                                 I32(self.mlp), I32(B)], (cdiv(hid, 16), bb, 1))
             self.run("rmsnorm_b", [P(x), P(self.w("model.norm.weight")), P(xn), I32(hid), self.eps], (B, 1, 1))
-            self.run("matvec_b", [P(head), P(xn), P(logits), I32(V), I32(hid), I32(B)], (V, bb, 1))
+            self.run("matvec_b", [P(head), P(xn), P(logits), I32(V), I32(hid), I32(B)], (cdiv(V, 16), bb, 1))
             self.run("argmax_blocks_b", [P(logits), P(best), P(at), I32(V), I32(nb)], (nb, B, 1))
             self.run("argmax_final_b", [P(best), P(at), P(tokens), I32(nb)], (B, 1, 1))
             self.run("advance_b", [P(pos), I32(B)], (cdiv(B, 64), 1, 1))
