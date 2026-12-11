@@ -126,6 +126,12 @@ class Writer
                 out << pad << define(e) << " = math.exp " << name(e.getSrc()) << " : " << type(e.getType()) << "\n";
                 return success();
             }
+            if (auto t = dyn_cast<tile::TransOp>(op))  // as Triton 3.2 writes it
+            {
+                out << pad << define(t) << " = tt.trans " << name(t.getSrc()) << " {order = array<i32: 1, 0>} : "
+                    << type(t.getSrc().getType()) << " -> " << type(t.getType()) << "\n";
+                return success();
+            }
             if (auto r = dyn_cast<tile::SqrtOp>(op))
             {
                 out << pad << define(r) << " = math.sqrt " << name(r.getSrc()) << " : " << type(r.getType()) << "\n";

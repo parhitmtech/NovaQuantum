@@ -83,6 +83,15 @@ LogicalResult BroadcastOp::verify()
     return success();
 }
 
+LogicalResult TransOp::verify()
+{
+    auto in = getSrc().getType(), out = getResult().getType();
+    if (in.getRank() != 2 || out.getRank() != 2 || in.getElementType() != out.getElementType() ||
+        in.getDimSize(0) != out.getDimSize(1) || in.getDimSize(1) != out.getDimSize(0))
+        return emitOpError("swaps the two axes of a 2-D block");
+    return success();
+}
+
 LogicalResult DotOp::verify()
 {
     auto a = getA().getType(), b = getB().getType(), c = getAcc().getType();

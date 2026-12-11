@@ -4,7 +4,7 @@
 
 Triton's compiler checks that Nova's IR is well formed and compiles (compile_ttir.py); this checks that it means the
 right thing. It reads the forms nova-compile --emit=ttir writes (docs/KERNELS.md: tt.func, tt.get_program_id,
-tt.make_range, tt.splat, tt.expand_dims, tt.broadcast, tt.addptr, tt.load, tt.store, tt.dot, tt.reduce, scf.for and
+tt.make_range, tt.splat, tt.expand_dims, tt.trans, tt.broadcast, tt.addptr, tt.load, tt.store, tt.dot, tt.reduce, scf.for and
 arith and math on blocks) and runs the kernel once per program of the launch grid, as a GPU would, in f32 and i32.
 A load reads only where its mask is true. It is slow and exact: small problems only.
 """
@@ -140,6 +140,8 @@ class Kernel:
             v = val(x)
             env[target] = Ptr(v.buf, np.full(shape_of(t), 0, np.int64)) if isinstance(v, Ptr) else \
                 np.full(shape_of(t), v, np.asarray(v).dtype)
+        elif name == "tt.trans":  # tt.trans %x {order = array<i32: 1, 0>} : A x B -> B x A
+            env[target] = np.ascontiguousarray(np.transpose(val(operands.split(" ")[0])))
         elif name == "tt.expand_dims":
             x, axis = operands.split(" ")[0], int(re.search(r"axis = (\d+)", operands).group(1))
             env[target] = np.expand_dims(val(x), axis)

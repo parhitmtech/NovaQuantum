@@ -1654,6 +1654,11 @@ namespace {
             if (count(1, 1)) want(0, block_of(Float), "a Block<float>");
             return block_of(Float);
         }
+        if (method == "trans")  // a 2-D block transposed, of the same element type (L8)
+        {
+            if (count(1, 1)) want(0, block_of(Float), "a Block<float>");
+            return block_of(Float);
+        }
         if (method == "maximum")
         {
             if (count(2, 2)) floats(0), floats(1);
@@ -1669,7 +1674,7 @@ namespace {
             return block_of(Float);
         }
         error(n, DiagCode::NoMethod, "unknown tile method: tile." + method + "() (program_id, arange, load, store, column, row, "
-                 "zeros, dot, dot_tf32, max, sum, exp, sqrt, maximum, where, load_int, load_bf16)");
+                 "zeros, dot, dot_tf32, max, sum, exp, sqrt, maximum, where, load_int, load_bf16, trans)");
         return Unknown;
     }
 

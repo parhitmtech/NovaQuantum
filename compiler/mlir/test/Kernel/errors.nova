@@ -13,7 +13,7 @@ def k(Tensor x, double d) -> int:
     Block<float> w = o + v
     # CHECK: errors.nova:[[@LINE+1]]:{{.*}} error[E0502]: 'tile.arange' takes constant bounds
     Block<int> bad = tile.arange(0, d)
-    # CHECK: errors.nova:[[@LINE+1]]:{{.*}} error[E0511]: unknown tile method: tile.atomic_add() (program_id, arange, load, store, column, row, zeros, dot, dot_tf32, max, sum, exp, sqrt, maximum, where, load_int, load_bf16)
+    # CHECK: errors.nova:[[@LINE+1]]:{{.*}} error[E0511]: unknown tile method: tile.atomic_add() (program_id, arange, load, store, column, row, zeros, dot, dot_tf32, max, sum, exp, sqrt, maximum, where, load_int, load_bf16, trans)
     tile.atomic_add(v, v)
 
 def f() -> int:
