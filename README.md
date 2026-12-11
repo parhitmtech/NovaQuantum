@@ -634,9 +634,12 @@ flowchart TB
   tokens per second was not reached; the profiles show that at this model's size it needs fewer, larger kernels
   ([KERNELS.md](docs/KERNELS.md)).
 
-**Now: serving many requests at once on the GPU (L8).** The decode step's kernels now take a batch of sequences,
-each with its own position and blocks in one shared paged cache, so a step reads the weights once for every
-sequence. On the CPU they match NovaLM decoding each sequence alone. Next, NovaLM's scheduler drives them on the GPU.
+**Now: serving many requests at once on the GPU (L8).** The decode step's kernels take a batch of sequences, each
+with its own position and blocks in one shared paged cache, and NovaLM's scheduler lets requests join and leave
+between steps. On an A100, 32 requests of different lengths are served at 6,411 tokens per second, 8.6 times the
+single-sequence kernels, and every request gets exactly the tokens it gets alone on the CPU. The projections are
+matrix products on tensor cores, in a precision close to f32 (three TF32 products), split along their columns when
+they have few rows. Next: prompts processed in one pass.
 
 **Next.** A Triton backend for a simulated AI accelerator (E).
 

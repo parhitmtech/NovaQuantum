@@ -660,6 +660,23 @@ low x high) give close to f32 accuracy, where plain TF32 (10 mantissa bits) woul
 48 `mma` instructions a projection. The NumPy interpreter takes tf32x3 as exact f32, so its accuracy is checked on
 the GPU: `gpu-serve` compares every request's tokens with the CPU's, and every step's logits at a batch of 8.
 
+**Measured on tensor cores** (#83): every request the CPU's tokens, logits within 1.15e-5 (tf32x3 is as close to the
+CPU as exact f32 was).
+
+| Batch | Tokens/s fed | Before |
+|---:|---:|---:|
+| 1 | 406.9 | 261.2 |
+| 2 | 793.6 | 512.6 |
+| 4 | 1538.0 | 996.4 |
+| 8 | 2713.7 | 1766.5 |
+| 16 | 4603.4 | 3014.8 |
+| 32 | **6410.5** | 3782.3 |
+
+At 32 that is 4.8 times the first correct batched run and 8.6 times L7's single sequence. The output layer fell from
+346 to 163 µs a step, the split projections from 21.5 to 12.2 µs (`matvec_part_b`) and 22.6 to 12.5 µs
+(`swiglu_part_b`). `reduce_parts_b`, split-K's separate sum, is now 14% of the time (about 3 µs a launch, four a
+layer); folding it into the kernel that reads its result (`rmsnorm_b`, `rope_store_b`) would win most of that back.
+
 ## 8. On the GPU: the first measurements
 
 `run_sol.sh` on SOL: one A100-SXM4-80GB, Triton 3.2, PyTorch 2.6. The best of a few launch configurations (warps,
