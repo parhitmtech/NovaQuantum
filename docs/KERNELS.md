@@ -583,6 +583,13 @@ request joins while others generate (continuous batching), and a finished reques
 4 to 27 tokens, 16 to 63 to generate). Every request's tokens must equal its tokens decoded alone on the CPU; at a
 batch of 8 every step's logits are compared too; then the same requests are timed at batch sizes 1 to 32.
 
+The first SOL run caught a bug in `serve`, not in the kernels: at batch 1 every request gave the CPU's tokens, at
+larger batches only some did. When a request finished, the last slot was moved into its place, and the loop then
+gave the moved sequence the finished slot's token. Every slot now takes its own token first, and finished ones
+leave afterwards, from the highest slot down. `serve` drives a small `Batcher` trait, so NovaLM's tests run it on the
+CPU with a stand-in whose next token hashes each sequence's whole history: every request must get its tokens alone
+at batches of 1 to 12 (the old loop fails this test).
+
 ## 8. On the GPU: the first measurements
 
 `run_sol.sh` on SOL: one A100-SXM4-80GB, Triton 3.2, PyTorch 2.6. The best of a few launch configurations (warps,
