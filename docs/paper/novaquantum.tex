@@ -362,7 +362,8 @@ program takes one row of weights and 16 sequences, so a step reads every weight 
 once per sequence. On the CPU, three sequences that join the batch at different steps match NovaLM decoding each
 one alone, at every position. NovaLM serves requests with these kernels: a request joins the batch when a slot and
 enough cache blocks are free, its prompt is fed one token per step while others generate, and a finished request
-returns its slot and blocks. Each batch size's step is captured once as a CUDA graph.
+returns its slot and blocks. Each batch size's step is captured once as a CUDA graph. A projection is a matrix
+product: each program computes a $16 \times 16$ tile of rows by sequences with \texttt{tile.dot}, in exact FP32.
 
 \subsection{Language models and vector search}
 \label{sec:libraries}
@@ -576,6 +577,15 @@ The output layer is the exception: in FP32 it reads 113\,MB at 1.48\,TB/s, near 
 16-byte one. Two lessons follow. A small model decoding one sequence is bound by latency, not bandwidth, so the next
 large gain needs fewer and larger kernels, not fewer bytes. And a change of element type needs its own search of
 block shapes.
+
+\paragraph{Serving a batch.} With the batched kernels, NovaLM served 32 requests of different lengths on the A100,
+each giving exactly its CPU tokens at every batch size. The first version reached 1,323 tokens per second at a batch
+of up to 32, twelve times its throughput at a batch of one. A step was slow, though (9\,ms at a batch of one,
+against 1.35\,ms for the single-sequence kernels), because each projection program took one row of weights and
+re-read every sequence's input for it; the projections are now $16 \times 16$ matrix-product tiles. The first run
+also caught a bookkeeping bug in the scheduler: when a request finished and the last slot moved into its place, the
+moved sequence received the finished one's token. It is fixed, and a CPU test now checks that a batch gives every
+request the same tokens as alone.
 
 \paragraph{Against PyTorch.} Table~\ref{tab:reference} compares the same model on the same A100 in PyTorch~2.6.
 Hugging Face \texttt{transformers}~4.57, run the usual way in eager PyTorch, launches hundreds of small operations

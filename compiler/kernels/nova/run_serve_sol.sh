@@ -23,9 +23,7 @@ if [ ! -x "$NOVALM" ]; then
 fi
 mkdir -p serve-cubins
 for k in embed_b rmsnorm_b matvec_b matvec_add_b swiglu_matvec_add_b rope_store_b attend_split_b attend_combine_b argmax_blocks_b argmax_final_b advance_b; do
-    # The projections at 8 warps, as the single-sequence ones; the rest at 4
-    case $k in matvec*|swiglu*) warps=8 ;; *) warps=4 ;; esac
-    "$PYTHON" compile_ttir.py ttir/llamab-$k.ttir --arch 80 --num-warps $warps --out serve-cubins
+    "$PYTHON" compile_ttir.py ttir/llamab-$k.ttir --arch 80 --num-warps 4 --out serve-cubins
 done
 "$NOVALM" gpu-serve "$MODEL" serve-cubins
 if [ -n "$PROFILE" ]; then
@@ -35,6 +33,7 @@ if [ -n "$PROFILE" ]; then
         [ -n "$found" ] && PATH="$(dirname "$found"):$PATH"
     fi
     command -v nsys >/dev/null || { echo "no nsys: set NVHPC_MODULE to an nvhpc module (module avail nvhpc)"; exit 0; }
-    nsys profile --stats=false -o nova-serve-profile --force-overwrite true "$NOVALM" gpu-serve "$MODEL" serve-cubins >/dev/null
+    # every step is a CUDA graph: --cuda-graph-trace=node records the kernels inside them
+    nsys profile --stats=false --cuda-graph-trace=node -o nova-serve-profile --force-overwrite true "$NOVALM" gpu-serve "$MODEL" serve-cubins >/dev/null
     nsys stats --force-export=true --report cuda_gpu_kern_sum --format table nova-serve-profile.nsys-rep
 fi
