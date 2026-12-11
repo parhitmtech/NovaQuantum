@@ -59,10 +59,12 @@ func.func @element(%x: !tile.ptr<f32>, %o: tensor<16xi32>, %v: tensor<16xi32>) {
 // CHECK: tile.expand_dims %{{.*}} {axis = 1 : i32} : tensor<64xi32> -> tensor<64x1xi32>
 // CHECK: tile.broadcast %{{.*}} : tensor<64x1xi32> -> tensor<64x32xi32>
 // CHECK: tile.dot %{{.*}}, %{{.*}}, %{{.*}} {tf32} : tensor<64x32xf32> * tensor<32x64xf32> -> tensor<64x64xf32>
+// CHECK: tile.dot %{{.*}}, %{{.*}}, %{{.*}} {tf32x3} : tensor<64x32xf32> * tensor<32x64xf32> -> tensor<64x64xf32>
 func.func @product(%r: tensor<64xi32>, %a: tensor<64x32xf32>, %b: tensor<32x64xf32>, %c: tensor<64x64xf32>) {
   %col = tile.expand_dims %r {axis = 1 : i32} : tensor<64xi32> -> tensor<64x1xi32>
   %wide = tile.broadcast %col : tensor<64x1xi32> -> tensor<64x32xi32>
   %d = tile.dot %a, %b, %c {tf32} : tensor<64x32xf32> * tensor<32x64xf32> -> tensor<64x64xf32>
+  %e = tile.dot %a, %b, %c {tf32x3} : tensor<64x32xf32> * tensor<32x64xf32> -> tensor<64x64xf32>
   return
 }
 

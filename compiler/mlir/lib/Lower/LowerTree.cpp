@@ -672,11 +672,13 @@ mlir::Value Lowerer::kernel_call(uint32_t n)
         auto t = mlir::RankedTensorType::get(shape, builder.getF32Type());
         return builder.create<mlir::arith::ConstantOp>(at, mlir::DenseElementsAttr::get(t, builder.getF32FloatAttr(0).getValue()));
     }
-    if (method == "dot" || method == "dot_tf32")
+    if (method == "dot" || method == "dot_tf32" || method == "dot_tf32x3")
     {
         mlir::Value a = kernel_expr(args[0]), b = kernel_expr(args[1]), acc = kernel_expr(args[2]);
         if (!ok()) return nullptr;
-        auto d = builder.create<tile::DotOp>(at, acc.getType(), a, b, acc, method == "dot_tf32" ? builder.getUnitAttr() : nullptr);
+        auto d = builder.create<tile::DotOp>(at, acc.getType(), a, b, acc,
+                                             method == "dot_tf32" ? builder.getUnitAttr() : nullptr,
+                                             method == "dot_tf32x3" ? builder.getUnitAttr() : nullptr);
         if (mlir::failed(mlir::verify(d)))
         {
             d.erase();

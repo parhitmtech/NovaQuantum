@@ -239,11 +239,11 @@ class Writer
                     << " -> " << type(b.getType()) << "\n";
                 return success();
             }
-            if (auto d = dyn_cast<tile::DotOp>(op))  // inputPrecision = tf32: tensor cores; none: IEEE f32
+            if (auto d = dyn_cast<tile::DotOp>(op))  // inputPrecision = tf32 or tf32x3: tensor cores; none: IEEE f32
             {
                 std::string a = name(d.getA()), b = name(d.getB()), c = name(d.getAcc());
                 out << pad << define(d) << " = tt.dot " << a << ", " << b << ", " << c
-                    << (d.getTf32() ? ", inputPrecision = tf32" : "") << " : " << type(d.getA().getType()) << " * "
+                    << (d.getTf32() ? ", inputPrecision = tf32" : d.getTf32x3() ? ", inputPrecision = tf32x3" : "") << " : " << type(d.getA().getType()) << " * "
                     << type(d.getB().getType()) << " -> " << type(d.getType()) << "\n";
                 return success();
             }

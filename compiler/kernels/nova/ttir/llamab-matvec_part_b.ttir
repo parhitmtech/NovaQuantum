@@ -50,7 +50,7 @@ module {
       %49 = arith.constant dense<0.000000e+00> : tensor<16x64xf32>
       %50 = tt.load %48, %46, %49 : tensor<16x64x!tt.ptr<f32>>
       %51 = tt.trans %50 {order = array<i32: 1, 0>} : tensor<16x64xf32> -> tensor<64x16xf32>
-      %52 = tt.dot %38, %51, %carried18 : tensor<16x64xf32> * tensor<64x16xf32> -> tensor<16x16xf32>
+      %52 = tt.dot %38, %51, %carried18, inputPrecision = tf32x3 : tensor<16x64xf32> * tensor<64x16xf32> -> tensor<16x16xf32>
       scf.yield %52 : tensor<16x16xf32>
     }
     %53 = tt.expand_dims %5 {axis = 1 : i32} : tensor<16xi32> -> tensor<16x1xi32>

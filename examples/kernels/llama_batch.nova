@@ -25,11 +25,12 @@
 #
 # A projection program computes a 16 x 16 tile of the output, 16 rows of weights for 16 sequences: the batch's
 # inputs are a matrix, so the projection is a matrix product, [16 x 64] of weights by [64 x 16] of inputs at a time
-# (tile.dot, exact f32). The first version gave a program one row and re-read the 16 sequences' inputs for every
-# row; for the 49,152-row output layer that was 49,152 programs each reading a [16 x 576] block. A tile reads each
-# input block once for 16 rows, and there are 16 times fewer programs. Inputs are loaded along their contiguous axis
-# ([16 sequences x 64 columns]) and turned with tile.trans for tile.dot: loaded as [64 x 16] they were read with a
-# stride, each 4-byte element its own 32-byte memory sector.
+# (tile.dot_tf32x3: on tensor cores, three products of each input's TF32 high part and remainder, close to f32). The
+# first version gave a program one row and re-read the 16 sequences' inputs for every row; for the 49,152-row output
+# layer that was 49,152 programs each reading a [16 x 576] block. A tile reads each input block once for 16 rows,
+# and there are 16 times fewer programs. Inputs are loaded along their contiguous axis ([16 sequences x 64 columns])
+# and turned with tile.trans for tile.dot: loaded as [64 x 16] they were read with a stride, each 4-byte element its
+# own 32-byte memory sector.
 #
 # Split-K: a projection with few rows has few tiles (the 576-row output and down projections, 36), too few for a GPU
 # of 108 multiprocessors. NovaLM then splits its columns into parts: matvec_part_b and swiglu_part_b sum one part
@@ -67,7 +68,7 @@ def matvec_b(Tensor w, Tensor x, Tensor y, int rows, int cols, int batch):
         Block<int> kk = k + k0
         Block<float> wb = tile.load(w, tile.column(r) * cols + tile.row(kk), tile.column(r) < rows and tile.row(kk) < cols)
         Block<float> xb = tile.load(x, tile.column(b) * cols + tile.row(kk), tile.column(b) < batch and tile.row(kk) < cols)
-        acc = tile.dot(wb, tile.trans(xb), acc)
+        acc = tile.dot_tf32x3(wb, tile.trans(xb), acc)
     tile.store(y, tile.column(r) + tile.row(b) * rows, acc, tile.column(r) < rows and tile.row(b) < batch)
 
 @kernel
@@ -80,7 +81,7 @@ def matvec_add_b(Tensor w, Tensor x, Tensor y, int rows, int cols, int batch):
         Block<int> kk = k + k0
         Block<float> wb = tile.load(w, tile.column(r) * cols + tile.row(kk), tile.column(r) < rows and tile.row(kk) < cols)
         Block<float> xb = tile.load(x, tile.column(b) * cols + tile.row(kk), tile.column(b) < batch and tile.row(kk) < cols)
-        acc = tile.dot(wb, tile.trans(xb), acc)
+        acc = tile.dot_tf32x3(wb, tile.trans(xb), acc)
     Block<int> at = tile.column(r) + tile.row(b) * rows
     Block<bool> m = tile.column(r) < rows and tile.row(b) < batch
     tile.store(y, at, tile.load(y, at, m) + acc, m)
@@ -97,7 +98,7 @@ def swiglu_matvec_add_b(Tensor w, Tensor gu, Tensor y, int rows, int cols, int b
         Block<bool> xm = tile.column(b) < batch and tile.row(kk) < cols
         Block<float> g = tile.load(gu, tile.column(b) * (2 * cols) + tile.row(kk), xm)
         Block<float> u = tile.load(gu, tile.column(b) * (2 * cols) + cols + tile.row(kk), xm)
-        acc = tile.dot(wb, tile.trans(g / (1.0 + tile.exp(0.0 - g)) * u), acc)
+        acc = tile.dot_tf32x3(wb, tile.trans(g / (1.0 + tile.exp(0.0 - g)) * u), acc)
     Block<int> at = tile.column(r) + tile.row(b) * rows
     Block<bool> m = tile.column(r) < rows and tile.row(b) < batch
     tile.store(y, at, tile.load(y, at, m) + acc, m)
@@ -113,7 +114,7 @@ def matvec_part_b(Tensor w, Tensor x, Tensor parts, int rows, int cols, int batc
         Block<int> kk = k + k0
         Block<float> wb = tile.load(w, tile.column(r) * cols + tile.row(kk), tile.column(r) < rows and tile.row(kk) < cols)
         Block<float> xb = tile.load(x, tile.column(b) * cols + tile.row(kk), tile.column(b) < batch and tile.row(kk) < cols)
-        acc = tile.dot(wb, tile.trans(xb), acc)
+        acc = tile.dot_tf32x3(wb, tile.trans(xb), acc)
     tile.store(parts, tile.column(r) + tile.row(s * batch + b) * rows, acc, tile.column(r) < rows and tile.row(b) < batch)
 
 @kernel
@@ -129,7 +130,7 @@ def swiglu_part_b(Tensor w, Tensor gu, Tensor parts, int rows, int cols, int bat
         Block<bool> xm = tile.column(b) < batch and tile.row(kk) < cols
         Block<float> g = tile.load(gu, tile.column(b) * (2 * cols) + tile.row(kk), xm)
         Block<float> u = tile.load(gu, tile.column(b) * (2 * cols) + cols + tile.row(kk), xm)
-        acc = tile.dot(wb, tile.trans(g / (1.0 + tile.exp(0.0 - g)) * u), acc)
+        acc = tile.dot_tf32x3(wb, tile.trans(g / (1.0 + tile.exp(0.0 - g)) * u), acc)
     tile.store(parts, tile.column(r) + tile.row(s * batch + b) * rows, acc, tile.column(r) < rows and tile.row(b) < batch)
 
 @kernel

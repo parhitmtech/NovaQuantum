@@ -1530,7 +1530,7 @@ namespace {
     // of two, as Triton's); tile.load(x, offsets[, mask]), the floats of a Tensor parameter at the offsets, 0 where the
     // mask is false; tile.store(x, offsets, values[, mask]). 2D blocks (D2): tile.column(b) and tile.row(b) make a 1D
     // block N x 1 or 1 x N, and blocks of those shapes broadcast against each other to N x M; tile.zeros(m, n) is a
-    // block of zeros; tile.dot(a, b, acc) is acc + a @ b on blocks (exact f32), tile.dot_tf32 the same on tensor cores.
+    // block of zeros; tile.dot(a, b, acc) is acc + a @ b on blocks (exact f32), tile.dot_tf32 the same on tensor cores, tile.dot_tf32x3 on tensor cores in three products, close to f32.
     // For softmax (D3): tile.max(b, axis) and tile.sum(b, axis) reduce a Block<float> along an axis; tile.exp(b) and
     // tile.maximum(a, b) are elementwise; tile.where(mask, a, b) takes a where the mask is true and b elsewhere. For a
     // paged KV cache (D4): tile.load_int(x, offsets[, mask]) reads a Tensor parameter's memory as int32 (a block table).
@@ -1629,7 +1629,7 @@ namespace {
                     if (!literal(i)) error(args[i], DiagCode::ArgumentType, label + " takes constant sizes: a block's shape is fixed");
             return block_of(Float);
         }
-        if (method == "dot" || method == "dot_tf32")
+        if (method == "dot" || method == "dot_tf32" || method == "dot_tf32x3")
         {
             if (count(3, 3))
                 for (size_t i = 0; i < 3; i++) want(i, block_of(Float), "a Block<float>");
@@ -1674,7 +1674,7 @@ namespace {
             return block_of(Float);
         }
         error(n, DiagCode::NoMethod, "unknown tile method: tile." + method + "() (program_id, arange, load, store, column, row, "
-                 "zeros, dot, dot_tf32, max, sum, exp, sqrt, maximum, where, load_int, load_bf16, trans)");
+                 "zeros, dot, dot_tf32, dot_tf32x3, max, sum, exp, sqrt, maximum, where, load_int, load_bf16, trans)");
         return Unknown;
     }
 
