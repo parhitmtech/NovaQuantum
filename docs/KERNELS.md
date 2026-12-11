@@ -610,6 +610,34 @@ Triton software-pipelines with `cp.async`), 16 times fewer programs each reading
 The profile of that run was empty because every step is a CUDA graph; `run_serve_sol.sh` now passes
 `--cuda-graph-trace=node` so that Nsight Systems records the kernels inside the graphs.
 
+**With the tiles** (#81, the same requests, every one the CPU's tokens, logits within 3.6e-5):
+
+| Batch | Tokens/s fed | Before |
+|---:|---:|---:|
+| 1 | 193.7 | 111.4 |
+| 2 | 383.0 | 219.0 |
+| 4 | 747.4 | 424.2 |
+| 8 | 1327.8 | 742.5 |
+| 16 | 2272.6 | 1161.3 |
+| 32 | **3227.9** | 1322.9 |
+
+At 32 that is 4.3 times L7's single sequence. The profile (now of the kernels inside the graphs) puts 90% of the time
+in the projections, each far slower than its L7 counterpart:
+
+| Kernel | Share | Mean | L7 (one sequence) | Why |
+|---|---:|---:|---:|---|
+| `matvec_b` (q/k/v, gate/up, output layer) | 43% | 36 µs (up to 919) | | inputs loaded with a stride |
+| `swiglu_matvec_add_b` (down, 576 x 1536) | 36% | 63 µs | 8 µs | 36 tiles on 108 multiprocessors, 24 steps each |
+| `matvec_add_b` (output projection) | 12% | 21 µs | 4.7 µs | 36 tiles |
+
+Two changes follow. **`tile.trans`**, a new tile operation (`tt.trans`): a block's inputs are loaded along their
+contiguous axis, [16 sequences x 64 columns], and turned for `tile.dot`, where loading them as [64 x 16] read each
+4-byte element through its own 32-byte memory sector. And **split-K** for the projections with few rows: NovaLM's
+`split_k` splits a projection's columns until there are about two programs a multiprocessor (the down projection's 36
+tiles become 6 parts, 216 programs), `matvec_part_b` and `swiglu_part_b` sum one part each into a scratch buffer,
+and `reduce_parts_b` adds the parts and the residual. `llama_check.py --batch` checks the parts against NumPy (100
+rows by 300 columns, 5 sequences, 3 parts: 1.1e-7), as the tiny model's projections are too narrow to split.
+
 ## 8. On the GPU: the first measurements
 
 `run_sol.sh` on SOL: one A100-SXM4-80GB, Triton 3.2, PyTorch 2.6. The best of a few launch configurations (warps,

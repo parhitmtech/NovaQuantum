@@ -582,7 +582,12 @@ block shapes.
 each giving exactly its CPU tokens at every batch size. The first version reached 1,323 tokens per second at a batch
 of up to 32, twelve times its throughput at a batch of one. A step was slow, though (9\,ms at a batch of one,
 against 1.35\,ms for the single-sequence kernels), because each projection program took one row of weights and
-re-read every sequence's input for it; the projections are now $16 \times 16$ matrix-product tiles. The first run
+re-read every sequence's input for it. As $16 \times 16$ matrix-product tiles the projections reached 3,228 tokens
+per second at a batch of up to 32, 4.3 times the single-sequence kernels. The profile then showed projections with
+few rows leaving most of the GPU idle (a 576-row projection is 36 tiles on 108 multiprocessors) and inputs loaded
+with a stride. Projections with few rows are now split along their columns (split-K, the parts summed by a second
+kernel), and inputs are loaded along their contiguous axis and transposed in registers by a new
+\texttt{tile.trans} operation. The first run
 also caught a bookkeeping bug in the scheduler: when a request finished and the last slot moved into its place, the
 moved sequence received the finished one's token. It is fixed, and a CPU test now checks that a batch gives every
 request the same tokens as alone.

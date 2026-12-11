@@ -171,13 +171,72 @@ def check_split(nova_compile, source):
     return worst <= 1e-5
 
 
+def split_k(rows, cols, bb, target=216):
+    """A batched projection's parts along its columns (split-K), as NovaLM's gpu_batch.rs chooses them: enough parts
+    for about two programs a multiprocessor on an A100 (108), each part a multiple of the kernels' 64 columns.
+    Returns (columns a part, parts)."""
+    tiles, chunks = cdiv(rows, 16) * bb, cdiv(cols, 64)
+    s = max(1, min(chunks, cdiv(target, tiles)))
+    chunk = 64 * cdiv(chunks, s)
+    return chunk, cdiv(cols, chunk)
+
+
+def project(run, kind, w, x, y, rows, cols, B, chunk=None):
+    """A batched projection, kind "matvec" (y = W x), "add" (y += W x) or "swiglu" (y += W silu(gate) * up): one
+    kernel, or with split-K its parts then reduce_parts_b. chunk forces the parts' width (for the split check)."""
+    bb = cdiv(B, 16)
+    if chunk is None:
+        chunk, parts = split_k(rows, cols, bb)
+    else:
+        parts = cdiv(cols, chunk)
+    P = lambda a: Ptr(a, None)
+    if parts == 1:
+        name = {"matvec": "matvec_b", "add": "matvec_add_b", "swiglu": "swiglu_matvec_add_b"}[kind]
+        run(name, [P(w), P(x), P(y), I32(rows), I32(cols), I32(B)], (cdiv(rows, 16), bb, 1))
+        return parts
+    scratch = np.zeros(parts * B * rows, F32)
+    name = "swiglu_part_b" if kind == "swiglu" else "matvec_part_b"
+    run(name, [P(w), P(x), P(scratch), I32(rows), I32(cols), I32(B), I32(chunk)], (cdiv(rows, 16), bb, parts))
+    run("reduce_parts_b", [P(scratch), P(y), I32(rows), I32(B), I32(parts), I32(0 if kind == "matvec" else 1)],
+        (cdiv(rows, 1024), B, 1))
+    return parts
+
+
+def check_projection_split(nova_compile, source):
+    """The split-K kernels (matvec_part_b, swiglu_part_b, reduce_parts_b) against NumPy: 100 rows by 300 columns,
+    5 sequences, in 3 parts of 128 columns (the tiny model's projections are too narrow to split)"""
+    names = ["matvec_part_b", "swiglu_part_b", "reduce_parts_b", "matvec_b", "matvec_add_b", "swiglu_matvec_add_b"]
+    k = {n: emit(nova_compile, source, n) for n in names}
+    run = lambda name, args, grid: k[name].run(args, grid)
+    rng = np.random.default_rng(11)
+    rows, cols, B = 100, 300, 5
+    w = rng.standard_normal(rows * cols).astype(F32)
+    x = rng.standard_normal(B * cols).astype(F32)
+    gu = rng.standard_normal(B * 2 * cols).astype(F32)
+    y0 = rng.standard_normal(B * rows).astype(F32)
+    W = w.reshape(rows, cols).astype(np.float64)
+    g, u = gu.reshape(B, 2, cols)[:, 0].astype(np.float64), gu.reshape(B, 2, cols)[:, 1].astype(np.float64)
+    want = {"matvec": (x.reshape(B, cols) @ W.T).ravel(),
+            "add": y0 + (x.reshape(B, cols) @ W.T).ravel(),
+            "swiglu": y0 + ((g / (1 + np.exp(-g)) * u) @ W.T).ravel()}
+    worst = 0.0
+    for kind in ("matvec", "add", "swiglu"):
+        y = np.zeros(B * rows, F32) if kind == "matvec" else y0.copy()
+        parts = project(run, kind, w, gu if kind == "swiglu" else x, y, rows, cols, B, chunk=128)
+        worst = max(worst, float(np.max(np.abs(y - want[kind])) / np.max(np.abs(want[kind]))))
+    print("split-K projections, %d rows by %d columns, %d sequences in %d parts: largest difference %.2e"
+          % (rows, cols, B, parts, worst))
+    return worst <= 1e-5
+
+
 class BatchLlama(Llama):
     """llama_batch.nova's decode step for a batch (L8), in the order NovaLM's batched GPU path launches it: B sequences,
     each with its own position, token and block table into one shared paged pool, joining the batch at different
     steps. One rmsnorm_b, matvec_b, ... launch serves the whole batch."""
 
-    NAMES = ["embed_b", "rmsnorm_b", "matvec_b", "matvec_add_b", "swiglu_matvec_add_b", "rope_store_b",
-             "attend_split_b", "attend_combine_b", "argmax_blocks_b", "argmax_final_b", "advance_b"]
+    NAMES = ["embed_b", "rmsnorm_b", "matvec_b", "matvec_add_b", "swiglu_matvec_add_b", "matvec_part_b",
+             "swiglu_part_b", "reduce_parts_b", "rope_store_b", "attend_split_b", "attend_combine_b",
+             "argmax_blocks_b", "argmax_final_b", "advance_b"]
 
     def __init__(self, nova_compile, source, weights_dir):
         super().__init__(nova_compile, source.replace("llama_batch.nova", "llama.nova"), weights_dir)
@@ -221,23 +280,20 @@ class BatchLlama(Llama):
                 wqkv, wgu = self.joined[l]
                 self.run("rmsnorm_b", [P(x), P(self.w(p + "input_layernorm.weight")), P(xn), I32(hid), self.eps],
                          (B, 1, 1))
-                self.run("matvec_b", [P(wqkv), P(xn), P(qkvb), I32(qkv), I32(hid), I32(B)], (cdiv(qkv, 16), bb, 1))
+                project(self.run, "matvec", wqkv, xn, qkvb, qkv, hid, B)
                 self.run("rope_store_b", [P(qkvb), P(cos), P(sin), P(pos), P(pool_k), P(pool_v), P(tables), I32(H),
                                           I32(KV), I32(D), I32(l), I32(L), I32(max_blocks), I32(qkv)], (H + KV, B, 1))
                 self.run("attend_split_b", [P(qkvb), P(pool_k), P(pool_v), P(tables), P(pos), P(pm), P(pl), P(pacc),
                                             I32(chunk), I32(l), I32(L), I32(H), I32(KV), I32(D), I32(max_blocks),
                                             I32(qkv), F32(1 / math.sqrt(D))], (parts, H, B))
                 self.run("attend_combine_b", [P(pm), P(pl), P(pacc), P(att), I32(parts), I32(H), I32(D)], (H, B, 1))
-                self.run("matvec_add_b", [P(self.w(p + "self_attn.o_proj.weight")), P(att), P(x), I32(hid),
-                                          I32(H * D), I32(B)], (cdiv(hid, 16), bb, 1))
+                project(self.run, "add", self.w(p + "self_attn.o_proj.weight"), att, x, hid, H * D, B)
                 self.run("rmsnorm_b", [P(x), P(self.w(p + "post_attention_layernorm.weight")), P(xn), I32(hid),
                                        self.eps], (B, 1, 1))
-                self.run("matvec_b", [P(wgu), P(xn), P(gu), I32(2 * self.mlp), I32(hid), I32(B)],
-                         (cdiv(2 * self.mlp, 16), bb, 1))
-                self.run("swiglu_matvec_add_b", [P(self.w(p + "mlp.down_proj.weight")), P(gu), P(x), I32(hid),
-                                                 I32(self.mlp), I32(B)], (cdiv(hid, 16), bb, 1))
+                project(self.run, "matvec", wgu, xn, gu, 2 * self.mlp, hid, B)
+                project(self.run, "swiglu", self.w(p + "mlp.down_proj.weight"), gu, x, hid, self.mlp, B)
             self.run("rmsnorm_b", [P(x), P(self.w("model.norm.weight")), P(xn), I32(hid), self.eps], (B, 1, 1))
-            self.run("matvec_b", [P(head), P(xn), P(logits), I32(V), I32(hid), I32(B)], (cdiv(V, 16), bb, 1))
+            project(self.run, "matvec", head, xn, logits, V, hid, B)
             self.run("argmax_blocks_b", [P(logits), P(best), P(at), I32(V), I32(nb)], (nb, B, 1))
             self.run("argmax_final_b", [P(best), P(at), P(tokens), I32(nb)], (B, 1, 1))
             self.run("advance_b", [P(pos), I32(B)], (cdiv(B, 64), 1, 1))
@@ -270,7 +326,8 @@ def check_batch(a, root, model, dump):
     print("largest difference from NovaLM's logits for each prompt alone, relative: %.2e (within %.0e)"
           % (worst, a.tolerance))
     print("the same next token at %d of %d positions (the argmax kernels' too)" % (same, total))
-    return worst <= a.tolerance and same == total
+    ok = check_projection_split(a.nova_compile, os.path.join(root, "examples", "kernels", "llama_batch.nova"))
+    return ok and worst <= a.tolerance and same == total
 
 
 def main():

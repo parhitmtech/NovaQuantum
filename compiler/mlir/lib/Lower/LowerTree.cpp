@@ -696,6 +696,15 @@ mlir::Value Lowerer::kernel_call(uint32_t n)
         auto r = mlir::RankedTensorType::get(shape, t.getElementType());
         return builder.create<tile::ReduceOp>(at, r, b, builder.getStringAttr(method), builder.getI32IntegerAttr(axis));
     }
+    if (method == "trans")  // a 2-D block's axes swapped (tt.trans)
+    {
+        mlir::Value b = kernel_expr(args[0]);
+        if (!ok()) return nullptr;
+        auto t = llvm::dyn_cast<mlir::RankedTensorType>(b.getType());
+        if (!t || t.getRank() != 2) return fail(n, "tile.trans of a block that is not 2-D (it swaps two axes)");
+        auto r = mlir::RankedTensorType::get({t.getDimSize(1), t.getDimSize(0)}, t.getElementType());
+        return builder.create<tile::TransOp>(at, r, b);
+    }
     if (method == "exp" || method == "sqrt")
     {
         mlir::Value b = kernel_expr(args[0]);

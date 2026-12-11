@@ -82,6 +82,16 @@ def Tile_BroadcastOp : Tile_Op<"broadcast", [Pure]> {
     let hasVerifier = 1;
 }
 
+// %t = tile.trans %x : tensor<16x64xf32> -> tensor<64x16xf32> : a 2-D block's axes swapped (tt.trans), in registers:
+// a block loaded along its contiguous axis, then turned for tile.dot, instead of loaded with a stride
+def Tile_TransOp : Tile_Op<"trans", [Pure]> {
+    let summary = "a 2-D block transposed";
+    let arguments = (ins AnyRankedTensor:$src);
+    let results = (outs AnyRankedTensor:$result);
+    let assemblyFormat = "$src attr-dict `:` type($src) `->` type($result)";
+    let hasVerifier = 1;
+}
+
 // %d = tile.dot %a, %b, %acc : M x K times K x N plus M x N, in f32; with tf32, on tensor cores (inputs rounded to
 // TF32's 10-bit mantissa), as Triton's input_precision
 def Tile_DotOp : Tile_Op<"dot", [Pure, AllTypesMatch<["acc", "result"]>]> {

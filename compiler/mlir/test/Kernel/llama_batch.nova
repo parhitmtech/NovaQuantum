@@ -9,6 +9,11 @@
 # RUN: %compile_ttir %t/attend_split_b.ttir --out %t | FileCheck %s --check-prefix=TRITON-ATTEND
 # RUN: nova-compile %S/../../../../examples/kernels/llama_batch.nova --emit=ttir --kernel=swiglu_matvec_add_b -o %t/swiglu_matvec_add_b.ttir
 # RUN: %compile_ttir %t/swiglu_matvec_add_b.ttir --out %t | FileCheck %s --check-prefix=TRITON-SWIGLU
+# RUN: nova-compile %S/../../../../examples/kernels/llama_batch.nova --emit=ttir --kernel=swiglu_part_b -o %t/swiglu_part_b.ttir
+# RUN: FileCheck %s --check-prefix=TRANS < %t/swiglu_part_b.ttir
+# RUN: %compile_ttir %t/swiglu_part_b.ttir --out %t | FileCheck %s --check-prefix=TRITON-PART
+# RUN: nova-compile %S/../../../../examples/kernels/llama_batch.nova --emit=ttir --kernel=reduce_parts_b -o %t/reduce_parts_b.ttir
+# RUN: %compile_ttir %t/reduce_parts_b.ttir --out %t | FileCheck %s --check-prefix=TRITON-REDUCE
 #
 # NovaLM's decode step for a batch of sequences (examples/kernels/llama_batch.nova; docs/KERNELS.md, L8): three
 # sequences of NovaLM's tiny model, joining the batch at steps 0, 3 and 7, each with its own position and blocks in
@@ -17,8 +22,13 @@
 
 # CHECK: a batch of 3 sequences (prompts of 20/17/13 tokens, joining at steps 0/3/7), 20 steps: 24 launches a step
 # CHECK: the same next token at 50 of 50 positions (the argmax kernels' too)
+# CHECK: split-K projections, 100 rows by 300 columns, 5 sequences in 3 parts
 # CHECK: ok
 # TRITON-MATVEC: sm_80: matvec_b;
 # TRITON-ROPE: sm_80: rope_store_b;
 # TRITON-ATTEND: sm_80: attend_split_b;
 # TRITON-SWIGLU: sm_80: swiglu_matvec_add_b;
+# tile.trans: the inputs loaded along their contiguous axis, then turned for tile.dot
+# TRANS: tt.trans {{.*}} {order = array<i32: 1, 0>} : tensor<16x64xf32> -> tensor<64x16xf32>
+# TRITON-PART: sm_80: swiglu_part_b;
+# TRITON-REDUCE: sm_80: reduce_parts_b;

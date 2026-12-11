@@ -22,7 +22,7 @@ if [ ! -x "$NOVALM" ]; then
     cargo build --release --manifest-path ../../third_party/NovaLM/Cargo.toml --bin novalm
 fi
 mkdir -p serve-cubins
-for k in embed_b rmsnorm_b matvec_b matvec_add_b swiglu_matvec_add_b rope_store_b attend_split_b attend_combine_b argmax_blocks_b argmax_final_b advance_b; do
+for k in embed_b rmsnorm_b matvec_b matvec_add_b swiglu_matvec_add_b matvec_part_b swiglu_part_b reduce_parts_b rope_store_b attend_split_b attend_combine_b argmax_blocks_b argmax_final_b advance_b; do
     "$PYTHON" compile_ttir.py ttir/llamab-$k.ttir --arch 80 --num-warps 4 --out serve-cubins
 done
 "$NOVALM" gpu-serve "$MODEL" serve-cubins
