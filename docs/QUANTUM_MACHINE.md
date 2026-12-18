@@ -121,10 +121,27 @@ note: 16 one-qubit gates at 0.9995 each: x0.9920
 ```
 
 The same circuit on the default machine is 0.9024 (3 moves, 1.06 ms): the zoned machine's trips to the entangling
-zone cost it 1% here. The estimate leaves out what the error rates do not describe (crosstalk, leakage, atoms lost
-in transport), so it is an upper bound of the kind a budget wants: a circuit under it will not do better. A budget
-on a circuit the scheduler cannot place (control flow, qubits from the caller) is an error, not a pass. Not built:
-comparing the estimate with a noisy simulation.
+zone cost it 1% here. A budget on a circuit the scheduler cannot place (control flow, qubits from the caller) is an error, not
+a pass.
+
+**Checked against a noisy simulation** (`compiler/mlir/utils/noise_check.py`). Each compiled program is run 3,000 times
+with random errors at the machine's own rates: a failed gate, cz or move applies a random Pauli to its atoms, and every
+atom dephases at rate 1/T2. Over 42 cases (7 circuits of 4 to 8 qubits, two machines, three sets of error rates) the
+simulated fidelity was never clearly below the estimate, and at most 0.053 above it. The two put the cases in nearly the
+same order (rank correlation 0.99).
+
+So for random errors the estimate is a *lower* bound (an earlier version of this page called it an upper bound). It is the
+chance that nothing goes wrong, and a run where something does go wrong can still end in a good state: a phase flip on an
+atom that is |0>, for example, changes nothing. That is the side a budget wants to be wrong on, because a circuit that
+meets its budget does at least as well.
+
+Three limits:
+- **Errors the machine file does not describe** (crosstalk, leakage, lost atoms) are in neither number, and would make a
+  real run worse than both. So would systematic errors that add up from gate to gate.
+- **Readout was left out of the comparison.** The printed estimate includes it, with dephasing during the readout itself,
+  which cannot change a measured 0 or 1. The printed number is therefore lower than the one compared here.
+- **A circuit read from OpenQASM that measures its qubits is charged for two readouts,** because a second one is added at
+  the end to print the probabilities. For 3 qubits that takes the estimate from about 0.95 to 0.92.
 
 ## 7. Gradients (QM5)
 
@@ -197,3 +214,17 @@ likes); the GPU runtime's rewind (its runs keep their qubits).
 
 What is Nova's own: one framework of budgets (bytes, then fidelity) and one autodiff across tensors and circuits,
 from the language down to timed hardware instructions.
+
+## 9. What comes next
+
+The purpose ([QUANTUM.md](QUANTUM.md#what-this-is-for)) is to say before a run whether a circuit will work on a machine,
+and what to change if not. These steps complete it:
+
+| | What | Done when |
+|---|---|---|
+| **QM6** | Noise in the simulator itself: `nova-compile --run --noise=1000` runs the hardware program with errors at the machine's rates and prints the simulated fidelity beside the estimate. Readout counted once, and without dephasing during it | `noise_check.py`'s comparison runs in CI on the built-in simulator, and the estimate is never clearly above the simulation |
+| **QM7** | `nova-compile --what-if`: the circuit's fidelity again with each error rate halved and each zone layout tried, the most useful change first, and the smallest change that meets its `@fidelity` budget | It names the same best change as the simulation on the benchmark circuits |
+| **QM8** | The compiler uses the estimate to choose: where atoms start, and whether one stays in the entangling zone or goes home, picked by predicted fidelity instead of by a fixed rule | Simulated fidelity rises on the zoned machine, where a fixed rule costs the example circuit 6 points |
+
+Real calibration data would make the numbers about a real machine. Until then every result says which machine file it
+used.
