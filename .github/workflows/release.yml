@@ -27,8 +27,8 @@ concurrency:
 jobs:
   version:
     name: The version to release
-    # the Nova extension is released from its own repository (NovaQuantum carries this file, and does not run it)
-    if: github.repository == 'parhitmtech/Nova'
+    # both extensions are released from NovaQuantum; the Nova repository, where this one began, has an older copy
+    if: github.repository == 'parhitmtech/NovaQuantum'
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.check.outputs.version }}

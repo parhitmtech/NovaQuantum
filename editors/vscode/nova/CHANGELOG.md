@@ -4,6 +4,26 @@ All notable changes to the Nova Compiler extension. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 Odd minor versions (0.1, 0.3, 0.5) are pre-releases.
 
+## [0.7.0] (pre-release)
+
+### Added
+
+- **Quantum programs.** The editor knows `qubit` and the `qpu` functions, and checks them as you type: a copied qubit
+  or a wrong number of angles is marked where it is. It used to mark every quantum program as wrong. Running them needs
+  the [Nova Quantum Compiler](https://marketplace.visualstudio.com/items?itemName=parhitmathur.nova-quantum).
+- **`@kernel`, `@memory` and `@fidelity`** before a function, and the `tile` functions GPU kernels use, are known and
+  checked too.
+- **The Adam optimizer.** `adam_step(w, lr)`, with PyTorch's default settings.
+- **`shard(w, dim)`**, which names how `nova-compile --tensor-parallel` splits a tensor. A program run with Nova's
+  interpreter gets a copy.
+- **Vector search and language models, on Linux.** `vdb_*` functions build and search an index of vectors, and `lm_*`
+  functions run a small language model. On Windows they stop with a message that says they are not included.
+
+### Changed
+
+- The extension is now released from [NovaQuantum](https://github.com/parhitmtech/NovaQuantum), where Nova is
+  developed. Please report problems there.
+
 ## [0.5.1] (pre-release)
 
 ### Added

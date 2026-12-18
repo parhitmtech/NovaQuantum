@@ -189,4 +189,4 @@ Export as OpenQASM** writes a Nova circuit as OpenQASM. [QUANTUM.md](QUANTUM.md)
 | "Nova's compiler (nova) was not found", or "Nova's language server (nova-lsp) was not found" | `nova.compiler.path` or `nova.server.path` names a file that does not exist: clear the setting, and the extension uses the tools it ships. |
 | "Nova runs programs in trusted workspaces only" | Nova runs no program in a folder you have not trusted (**Workspace Trust**): trust the folder to run programs. Errors and completion work either way. |
 | "not available for your platform" | The extension supports Linux (x64) and Windows (x64) for now. |
-| Anything else | **Nova: Show Output** shows the extension's log. Please [report it](https://github.com/parhitmtech/Nova/issues) with that log. |
+| Anything else | **Nova: Show Output** shows the extension's log. Please [report it](https://github.com/parhitmtech/NovaQuantum/issues) with that log. |

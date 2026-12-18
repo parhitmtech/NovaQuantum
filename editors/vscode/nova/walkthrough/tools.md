@@ -10,17 +10,17 @@ Windows (x64).
 To use tools you built yourself instead (a newer compiler, say), build them from the repository:
 
 ```bash
-git clone https://github.com/parhitmtech/Nova.git
-make -C Nova/compiler          # compiler/build/nova
-make -C Nova/compiler lsp      # compiler/build/nova-lsp
+git clone https://github.com/parhitmtech/NovaQuantum.git
+make -C NovaQuantum/compiler          # compiler/build/nova
+make -C NovaQuantum/compiler lsp      # compiler/build/nova-lsp
 ```
 
 and set, in VS Code's settings:
 
 | Setting | Value |
 |---|---|
-| `nova.server.path` | `.../Nova/compiler/build/nova-lsp` |
-| `nova.compiler.path` | `.../Nova/compiler/build/nova` |
-| `nova.home` | `.../Nova/compiler` (it holds `stdlib/`, the standard library) |
+| `nova.server.path` | `.../NovaQuantum/compiler/build/nova-lsp` |
+| `nova.compiler.path` | `.../NovaQuantum/compiler/build/nova` |
+| `nova.home` | `.../NovaQuantum/compiler` (it holds `stdlib/`, the standard library) |
 
 Clear a setting to go back to the tool the extension ships.
