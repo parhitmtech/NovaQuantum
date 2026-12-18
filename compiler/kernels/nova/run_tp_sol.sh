@@ -37,8 +37,9 @@ fi
 echo "== The node: $(hostname)"
 nvidia-smi topo -m | head -5
 mkdir -p tp-cubins
-for k in embed norm_matvec rmsnorm matvec matvec_head swiglu_matvec_add rope_store attend_split attend_combine argmax_blocks argmax_final advance; do
-    case $k in norm_matvec|matvec|matvec_head|swiglu_matvec_add) warps=8 ;; *) warps=4 ;; esac
+# every kernel one GPU's model loads (GpuModel, as run_llama_sol.sh), the split model's among them
+for k in embed norm_matvec rmsnorm matvec matvec_head matvec_add swiglu_matvec_add rope_store attend_split attend_combine argmax_blocks argmax_final advance embed_bf16 norm_matvec_bf16 matvec_bf16 matvec_head_bf16 matvec_add_bf16 swiglu_matvec_add_bf16; do
+    case $k in *matvec*) warps=8 ;; *) warps=4 ;; esac
     "$PYTHON" compile_ttir.py ttir/llama-$k.ttir --arch 80 --num-warps $warps --out tp-cubins
 done
 "$PYTHON" compile_ttir.py ttir/llamab-reduce_parts_b.ttir --arch 80 --num-warps 4 --out tp-cubins
