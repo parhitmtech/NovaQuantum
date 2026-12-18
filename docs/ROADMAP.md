@@ -294,14 +294,14 @@ first token 11x sooner with prefill, every request the CPU's tokens exactly. Lef
 (15% of the time) into the kernel that reads it, and FlashAttention for long prompts (prefill rows attend one by
 one).
 
-Now: **P1–P5**, distributed training and inference ([DISTRIBUTED.md](DISTRIBUTED.md)). Then **E**.
+**P1–P5**, distributed training and inference ([DISTRIBUTED.md](DISTRIBUTED.md)), are closed. Now: **G1**, training on
+GPUs, then kernels the compiler writes. **E** comes after.
 
 **P1 is closed.** Collectives across the GPUs of one node by a ring of our own: the schedule in plain C, checked on
 the CPU in CI for 1 to 8 ranks, and a CUDA transport in which each GPU reads its neighbor's memory over NVLink, in
 pieces ordered by events. On SOL every result is exact, ours and NCCL's. On two A100s the ring matches NCCL (68.5
 against 73.9 GB/s for all-reduce at 1 GB); on four it reaches 75 GB/s against 221, since one ring uses 4 of each
-GPU's 12 NVLinks and NCCL runs several rings over different links. Left for later: several rings at once, and a
-protocol for small buffers.
+GPU's 12 NVLinks (P5 uses them all). Left for later: a protocol for small buffers.
 
 **P2 is closed.** Data parallelism in the language: `--data-parallel=N` runs a program as N ranks. A pass before
 autodiff splits each training step's rows across them, using micro-batching's proof that the step's gradient is the
@@ -322,7 +322,19 @@ weights, and every measured peak is the predicted one (40,840, 34,312, 31,048 an
 itself; a propagation on the `nova` dialect gives every value a layout (whole, split, partial), puts in all-gathers
 and all-reduces where layouts disagree, and chooses between splitting a weight and gathering an activation by bytes
 moved, which finds Megatron-LM's column-then-row split. Autodiff knows the collectives' gradients. On 2, 4 and 8 ranks
-the weights are one rank's. Next: **P4b**, NovaLM's decoder split across 3 GPUs on SOL.
+the weights are one rank's.
+
+**P4b is closed.** NovaLM's decoder split over 3 A100s: attention by heads, the MLP by its width, the output layer by
+vocabulary, with an all-reduce of 2.3 KB twice a layer. It gives one GPU's tokens with 47% of the weights on each GPU, at
+188.5 tokens/s against one GPU's 612.4, as the model is too small to gain from the split.
+
+**P5 is closed.** Within a node, a direct exchange over every NVLink in place of the ring: 227.9 GB/s for all-reduce on 4
+A100s at 1 GB, against NCCL's 215.5. Between nodes, a ring for each GPU over MPI, between a reduce-scatter and an
+all-gather within each node: exact on 2 nodes of 2 A100s, at 85% of NCCL's rate at 1 GB and 48% to 78% of it from 1 to 64 MB.
+Left for later: GPUDirect RDMA, and training programs across nodes.
+
+**G1, training on GPUs, is in testing.** Each rank of a program the compiler splits computes on its own GPU, through a
+second runtime with a kernel for each tensor operation. Next, the compiler writes those kernels itself and fuses them.
 
 **E. A Triton backend for a simulated accelerator.**
 - A small accelerator defined for the project: a scratchpad memory, a DMA engine between it and main memory, a
