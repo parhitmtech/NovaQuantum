@@ -14,3 +14,4 @@ dist/dist_bench
 dist/nova-dist-*.out
 dist/nova-nodes-*.out
 dist/nccl-*.log
+dist/launch_check*
