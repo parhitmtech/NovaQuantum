@@ -100,6 +100,9 @@ of pure functions, so for fib(35) it skips most of the 30M calls that native cod
 
 ## Quantum circuits for neutral-atom machines
 
+The aim is to tell you, before you use a machine, whether a circuit will work on it, and what to change if it will not
+([QUANTUM.md](docs/QUANTUM.md#what-this-is-for)).
+
 Circuits are written in Nova, using a `qubit` type and gates from the built-in `qpu` module:
 
 ```python

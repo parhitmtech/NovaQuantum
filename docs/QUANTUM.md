@@ -6,6 +6,46 @@ into the machine's native gates, optimize it, route it by moving atoms, and sche
 statevector simulator in the C runtime then runs both the circuit as written and the compiled one, and checks that
 they agree.
 
+## What this is for
+
+**To tell you, before you use a machine, whether a circuit will work on it, and what to change if it will not.**
+
+Time on a quantum computer is scarce, and a failed run does not say why it failed. Most of the answer can be worked out
+in advance: the compiler knows every gate, every atom move and every microsecond of waiting, and the machine's
+description gives an error rate for each. It is the question Nova already asks of memory, where a budget such as
+`@memory(80 GiB)` is proved or refuted before a program runs ([MEMORY_BUDGETS.md](MEMORY_BUDGETS.md)). Here the budget is
+`@fidelity(0.95)`.
+
+The simulator has three jobs in this:
+
+| Job | The question it answers | Status |
+|---|---|---|
+| **Check the compiler** | Does the compiled circuit do what the written one does? | Done: every benchmark runs as written, as native gates and as hardware instructions, and Qiskit agrees |
+| **Check the prediction** | Is the estimated fidelity right? | First results: in 42 cases the simulated fidelity was never clearly below the estimate ([details](QUANTUM_MACHINE.md#6-fidelity-budgets-qm4)) |
+| **Compare choices** | Which machine, or which change to it, helps this circuit most? | Possible by hand today, by editing the machine file; a command for it is planned |
+
+It is for someone writing a circuit for a neutral-atom machine, or deciding what to improve in one. It is not a way to
+run large circuits: the simulator stops at 24 qubits, and a circuit too big to simulate still gets an estimate.
+
+**An example.** A random circuit of 8 qubits and 30 two-qubit gates, on the example machine with zones
+(`machines/example-zoned.json`) and on one without. Each row changes one thing:
+
+| Change | With zones, simulated | One zone, simulated |
+|---|---|---|
+| nothing | 0.749 | 0.808 |
+| half the cz error | 0.815 | 0.867 |
+| half the one-qubit error | 0.787 | 0.833 |
+| half the move error | 0.770 | 0.816 |
+| twice the T2 | 0.754 | 0.808 |
+
+(8,000 runs each, within 0.005.) For this circuit, better cz gates help most, and a longer T2 hardly matters. Zones cost
+it 6 points, as atoms travel to the entangling zone and back. The error rates are illustrative, so these numbers describe
+the example machine and no real one.
+
+What is planned next is in [QUANTUM_MACHINE.md](QUANTUM_MACHINE.md#9-what-comes-next).
+
+## How it is built
+
 All of it reuses the infrastructure the rest of the compiler is built on: ODS (TableGen) definitions, MLIR's pattern
 rewriting and pass manager, the lowering to LLVM through a C runtime, and lit/FileCheck tests.
 
