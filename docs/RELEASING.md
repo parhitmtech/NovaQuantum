@@ -2,10 +2,13 @@
 
 Nova ships in VS Code as two extensions from one publisher:
 
-| Extension | ID | Repository | Folder |
+| Extension | ID | Folder | Tag |
 |---|---|---|---|
-| **Nova Compiler** | `parhitmathur.nova-programming-language` | [Nova](https://github.com/parhitmtech/Nova) | `editors/vscode/nova` |
-| **Nova Quantum Compiler** | `parhitmathur.nova-quantum` | [NovaQuantum](https://github.com/parhitmtech/NovaQuantum) | `editors/vscode/nova-quantum` |
+| **Nova Compiler** | `parhitmathur.nova-programming-language` | `editors/vscode/nova` | `nova-v<version>` |
+| **Nova Quantum Compiler** | `parhitmathur.nova-quantum` | `editors/vscode/nova-quantum` | `nova-quantum-v<version>` |
+
+Both are released from this repository, [NovaQuantum](https://github.com/parhitmtech/NovaQuantum). Up to version 0.5.1
+Nova Compiler was released from [Nova](https://github.com/parhitmtech/Nova), where its release workflow is now disabled.
 
 Nova Quantum declares Nova as a dependency, so installing it installs both. Each is published to the
 [VS Code Marketplace](https://marketplace.visualstudio.com/vscode) and to [Open VSX](https://open-vsx.org) (used by
@@ -31,7 +34,7 @@ These need the account owner; they can't be done from CI.
 2. Create an access token under *Settings → Access Tokens*.
 3. Create the namespace: `npx ovsx create-namespace parhitmathur -p <token>`.
 
-**CI secrets** (in both repositories: *Settings → Secrets and variables → Actions*)
+**CI secrets** (*Settings → Secrets and variables → Actions*)
 
 | Secret | Value |
 |---|---|
@@ -77,7 +80,7 @@ A release is a tag. To release the Nova extension:
 
    ```bash
    git tag nova-v0.3.0
-   git push origin nova-v0.3.0
+   git push <remote> nova-v0.3.0      # the remote that is NovaQuantum
    ```
 
 The workflow **Release the Nova extension** (`.github/workflows/release.yml`) then:
@@ -93,7 +96,7 @@ the GitHub release is made. To try a release without publishing, run the workflo
 Nova extension > Run workflow): it checks the version and builds and tests the packages. Ticking **publish**
 publishes them as well.
 
-Nova Quantum is released the same way from its repository, with a tag `nova-quantum-v<version>`: one package per
+Nova Quantum is released the same way, with a tag `nova-quantum-v<version>`: one package per
 platform (Linux and Windows), each with `nova-compile` and `nova-translate` inside, built and tested as CI builds
 them (`quantum-packages.yml`; LLVM and MLIR come from CI's cache, so a release takes minutes, not hours). It depends
 on the Nova extension, so release Nova first: the Marketplace refuses an extension whose dependency it does not have.

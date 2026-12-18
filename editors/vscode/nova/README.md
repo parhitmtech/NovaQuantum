@@ -21,7 +21,7 @@ ignite:                           # the entry point
 
 > **Preview.** The extension is a pre-release, for Linux (x64) and Windows (x64).
 
-**New to Nova?** [Getting started](https://github.com/parhitmtech/Nova/blob/main/docs/GETTING_STARTED.md) takes
+**New to Nova?** [Getting started](https://github.com/parhitmtech/NovaQuantum/blob/main/docs/GETTING_STARTED.md) takes
 five minutes: a first program, running it, reading its errors, debugging it, and the REPL.
 
 ## Features
@@ -51,7 +51,7 @@ None on Linux (x64) and Windows (x64): the extension ships Nova's compiler (`nov
 (`nova-lsp`) and the standard library, built to run with nothing else installed.
 
 To use tools you built yourself instead (a newer compiler, say), build them from
-[the repository](https://github.com/parhitmtech/Nova):
+[the repository](https://github.com/parhitmtech/NovaQuantum):
 
 ```bash
 make -C compiler          # compiler/build/nova
@@ -130,7 +130,7 @@ settings cannot change which Nova tools are used.
 | Two Nova extensions installed | An early build from a `.vsix` had the ID `parhitmathur.nova`: uninstall it. |
 
 For anything else, **Nova: Show Output** shows the extension's log; please include it when you
-[report a problem](https://github.com/parhitmtech/Nova/issues).
+[report a problem](https://github.com/parhitmtech/NovaQuantum/issues).
 
 ## Quantum programming
 
@@ -139,12 +139,12 @@ Qubits, quantum gates, OpenQASM and compiling for neutral-atom hardware come in 
 
 ## Links
 
-- [Getting started](https://github.com/parhitmtech/Nova/blob/main/docs/GETTING_STARTED.md)
-- The language: [the tour](https://github.com/parhitmtech/Nova/blob/main/docs/SYNTAX.md), [the grammar](https://github.com/parhitmtech/Nova/blob/main/docs/GRAMMAR.md), [every error and
-  warning](https://github.com/parhitmtech/Nova/blob/main/docs/ERRORS.md)
-- Source: [github.com/parhitmtech/Nova](https://github.com/parhitmtech/Nova)
-- Report a bug: [issues](https://github.com/parhitmtech/Nova/issues)
-- Security issues: see [SECURITY.md](https://github.com/parhitmtech/Nova/blob/main/SECURITY.md)
+- [Getting started](https://github.com/parhitmtech/NovaQuantum/blob/main/docs/GETTING_STARTED.md)
+- The language: [the tour](https://github.com/parhitmtech/NovaQuantum/blob/main/docs/SYNTAX.md), [the grammar](https://github.com/parhitmtech/NovaQuantum/blob/main/docs/GRAMMAR.md), [every error and
+  warning](https://github.com/parhitmtech/NovaQuantum/blob/main/docs/ERRORS.md)
+- Source: [github.com/parhitmtech/NovaQuantum](https://github.com/parhitmtech/NovaQuantum)
+- Report a bug: [issues](https://github.com/parhitmtech/NovaQuantum/issues)
+- Security issues: see [SECURITY.md](https://github.com/parhitmtech/NovaQuantum/blob/main/SECURITY.md)
 
 ## Privacy
 

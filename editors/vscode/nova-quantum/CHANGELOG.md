@@ -41,13 +41,15 @@ terminal.
 
 - Compiled hardware programs are shorter in time: moves that can share a sweep do.
 
+### Fixed
+
+- Quantum programs are no longer marked as errors in the editor. The fix is in version 0.7.0 of the Nova Compiler
+  extension, which installs with this one and checks your code as you type.
+
 ### Known issues
 
 - The ranks are threads on the CPU, so these options reduce each rank's memory but do not use several GPUs.
 - `--data-parallel` and `--tensor-parallel` cannot be used together yet.
-- Version 0.5.1 of the Nova Compiler extension, which checks your code as you type, does not know quantum programs or
-  these features yet: it marks `qubit`, `qpu`, `@fidelity`, `@kernel`, `adam_step` and `shard` as errors. The programs
-  still compile and run.
 
 ## [0.3.1] (pre-release)
 
