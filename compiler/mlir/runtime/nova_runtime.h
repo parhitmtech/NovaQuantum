@@ -5,6 +5,10 @@
 
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define NOVA_MAX_RANK 6  // as the interpreter's TENSOR_MAX_RANK
 
 typedef struct NovaTensor
@@ -34,5 +38,9 @@ void nova_fail(int32_t line, const char* code, const char* message);
 // A new tensor of zeros of rank dimensions (the unused ones 0)
 NovaTensor* nova_zeros(int32_t line, int32_t rank, int64_t d0, int64_t d1, int64_t d2, int64_t d3, int64_t d4,
                        int64_t d5);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

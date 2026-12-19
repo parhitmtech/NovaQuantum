@@ -5,7 +5,8 @@
 ##   make dropin-check    a circuit through the runtime's C functions, with the CPU runtime and with the GPU one
 ##   make reserve_check_gpu   the state allocated once against grown a qubit at a time (reserve_sol.sh runs it)
 ## libnova_runtime_gpu.a is the drop-in runtime: link a compiled Nova program with it (nova-compile --gpu) and its
-## circuits run on the GPU.
+## circuits and its tensors run on the GPU, each rank's on a GPU of its own. EXACT=1 builds the tensors' kernels without
+## fused multiply-adds, so their numbers are the CPU's.
 
 NVCC   ?= nvcc
 ARCH   ?= sm_80
@@ -32,14 +33,16 @@ nova_quantum_gpu.o: nova_quantum_gpu.cu statevector.cuh
 	$(NVCC) $(NVFLAGS) -Xcompiler -fPIC -c $< -o $@
 nova_quantum_shared.o: $(RT)/nova_quantum.c
 	$(CC) -O2 -fPIC -DNOVA_QUANTUM_GPU -c $< -o $@
-nova_runtime.o: $(RT)/nova_runtime.c
+nova_runtime.o: $(RT)/nova_runtime.c $(RT)/nova_runtime.h $(RT)/nova_device.h
+	$(CC) -O2 -fPIC -DNOVA_TENSOR_GPU -c $< -o $@
+nova_ranks.o: $(RT)/nova_ranks.c dist/ring.h $(RT)/nova_runtime.h $(RT)/nova_device.h
+	$(CC) -O2 -fPIC -DNOVA_TENSOR_GPU -I$(RT) -c $< -o $@
+nova_tensor_gpu.o: nova_tensor_gpu.cu $(RT)/nova_runtime.h $(RT)/nova_device.h
+	$(NVCC) $(NVFLAGS) --extended-lambda $(if $(EXACT),-fmad=false) -Xcompiler -fPIC -c $< -o $@
+ring.o: dist/ring.c dist/ring.h
 	$(CC) -O2 -fPIC -c $< -o $@
-nova_ranks.o: $(RT)/nova_ranks.c dist/ring.h 
-		$(CC) -O2 -fPIC -I$(RT) -c $< -o $@
-ring.o: dist/ring.c dist/ring.h 
-		$(CC) -O2 -fPIC -c $< -o $@ 
-libnova_runtime_gpu.a: statevector.o nova_quantum_gpu.o nova_quantum_shared.o nova_runtime.o nova_ranks.o ring.o 
-		ar rcs $@ $^
+libnova_runtime_gpu.a: statevector.o nova_quantum_gpu.o nova_quantum_shared.o nova_runtime.o nova_ranks.o nova_tensor_gpu.o ring.o
+	rm -f $@ && ar rcs $@ $^
 
 # The drop-in runtime: the same calls a compiled circuit makes, with the CPU runtime and with the GPU runtime; the two
 # must print the same
