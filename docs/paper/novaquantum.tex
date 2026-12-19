@@ -433,6 +433,26 @@ keeps the plan leaving each rank the least of the weights, then the fewest bytes
 the same split. Autodiff differentiates through the collectives, which are each other's adjoints (an all-reduce's
 gradient is its result's; an all-gather's, the rank's block of it), so the weight gradients need no communication.
 
+\paragraph{A decoder split over GPUs.} NovaLM applies the same split to SmolLM2-135M on 3 GPUs of one node, with the
+kernels of Section~\ref{sec:kernels}. Each GPU holds 3 of the 9 query heads with the key/value head they read and its
+cache, a third of the MLP's intermediate size and a third of the vocabulary, so only the output and down projections
+leave partial sums: 576 floats, twice a layer. At that size latency dominates, so each GPU copies every partial over
+NVLink and adds them itself, in one step instead of a ring's $2(N - 1)$. All GPUs add in the same order, which keeps
+their activations equal to the bit.
+
+\paragraph{Every link of a node.} A ring sends only to one neighbor. Where every pair of GPUs is linked, each GPU can
+instead read its chunk from all the others at once, then copy their finished chunks: an all-reduce in 2 steps that uses
+every link. Several link-disjoint rings are not an alternative on 4 GPUs, since the 12 directed links between them cannot
+be divided into 3 directed rings.
+
+\paragraph{Several nodes.} One process per node drives its GPUs, and the all-reduce has three levels: a reduce-scatter
+within each node; for each $g$, a ring through GPU $g$ of every node (a rail) that all-reduces chunk $g$ over MPI; and an
+all-gather within each node. Each of $M$ nodes sends $2(M - 1)/M$ of the buffer, against $2(R - 1)/R$ for one ring through
+all $R$ GPUs: 1.0 against 1.75 times the buffer for 2 nodes of 4. A rail moves its chunk in 4\,MB pieces through a few
+slots of pinned host memory, with steps overlapping. Its bookkeeping is a state machine in plain C that never waits, so
+one thread drives all of a node's rails, and continuous integration checks it on the CPU with random delays in 1{,}440
+cases.
+
 % ===============================================================================================================
 \section{Experimental Procedure}
 \label{sec:method}
@@ -689,8 +709,7 @@ node with four A100-SXM4-80GB, every pair joined by four NVLinks. Every result, 
 sum element by element. On two GPUs the ring is level with NCCL: about 70\% of the pair's 100\,GB/s at 1\,GB, and
 faster from 1 to 4\,MB. On four GPUs it stays near 75\,GB/s while NCCL reaches 221: a ring sends only to its next
 neighbor, so it can use 4 of each GPU's 12 NVLinks, whereas NCCL runs several rings over different links at once.
-Running several rings, and a protocol for small buffers, where NCCL is faster below 1\,MB on four GPUs, are the next
-steps. The first run reported NCCL wrong at mid sizes; the fault was our check, which filled buffers with a
+The direct exchange below uses them all. NCCL is also faster below 1\,MB on four GPUs. The first run reported NCCL wrong at mid sizes; the fault was our check, which filled buffers with a
 \texttt{cudaMemcpy} from pageable memory that can return before the copy lands, while both libraries run on
 non-blocking streams.
 
@@ -721,6 +740,36 @@ at the start of its \texttt{main}.
 \paragraph{Tensor parallelism.} Training a two-layer network with a bias and Adam, its first weight split by columns,
 gives one rank's weights to the last digit at 2, 4 and 8 ranks, with each rank's peak falling from 93{,}448 bytes to
 51{,}336, 30{,}280 and 19{,}752; the compiler's own choice of split gives the same numbers and memory.
+
+\paragraph{A decoder split over GPUs.} On three A100s, the split SmolLM2-135M gives one GPU's next token at all 73 steps of
+the comparison, its logits within $4.2 \times 10^{-6}$ (relative), and generates the same text. Each GPU holds 243\,MiB of
+weights against 513: a third of the layers, and all of the embedding table. It is slower, 188.5 tokens/s against 612.4,
+because a model this small does too little work between its 60 all-reduces a step to pay for them.
+
+\paragraph{Every link, and several nodes.} Table~\ref{tab:direct} compares the direct exchange with the ring and NCCL in one
+run on four A100s: at 1\,GB it is 3.1 times the ring and 6\% to 16\% faster than NCCL, while NCCL stays faster for an
+all-reduce below 1\,MB. Between two nodes of two A100s, joined by 200\,Gb/s InfiniBand over which MPI alone moves
+16.9\,GB/s, the all-reduce reaches 10.9\,GB/s of bus bandwidth at 1\,GB against NCCL's 12.8, and 48\% to 78\% of NCCL's from 1 to
+64\,MB. Every result is exact.
+
+\begin{table}[h]
+\centering
+\caption{Bus bandwidth (GB/s) on four A100s: the ring, the direct exchange and NCCL, in the same run.}
+\label{tab:direct}
+\small
+\begin{tabular}{llrrr}
+\toprule
+Operation & Size & Ring & Direct & NCCL \\
+\midrule
+all-reduce & 64\,KB & 1.0 & 1.9 & 2.4 \\
+all-reduce & 1\,MB & 14.2 & 28.0 & 25.7 \\
+all-reduce & 16\,MB & 68.0 & 150.8 & 120.6 \\
+all-reduce & 1\,GB & 73.6 & 227.9 & 215.5 \\
+reduce-scatter & 1\,GB & 74.4 & 222.1 & 202.6 \\
+all-gather & 1\,GB & 74.0 & 232.9 & 201.4 \\
+\bottomrule
+\end{tabular}
+\end{table}
 
 \paragraph{Sharding.} Table~\ref{tab:zero} gives each rank's peak for Adam training on 4 ranks. Every stage gives one
 rank's weights to the last digit, and every measured peak equals the predicted one; given a budget of 36\,000,

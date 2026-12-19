@@ -645,14 +645,13 @@ flowchart TB
   precision close to f32 (three TF32 products), split along their columns when they have few rows
   ([KERNELS.md](docs/KERNELS.md)).
 
-**Now: distributed training and inference (P1–P5).** Collectives of our own, data parallelism in the language,
+**Distributed training and inference (P1–P5).** Collectives of our own, data parallelism in the language,
 memory budgets that choose ZeRO-style sharding, tensor parallelism as a compiler pass, then several nodes
 ([DISTRIBUTED.md](docs/DISTRIBUTED.md)).
 
 - **P1 is done.** All-reduce, reduce-scatter and all-gather by a ring of our own, exact at every size. On two A100s
   joined by NVLink it matches NCCL (68.5 against 73.9 GB/s for all-reduce at 1 GB, and faster from 1 to 4 MB). On
-  four it reaches 75 GB/s against NCCL's 221: one ring uses 4 of each GPU's 12 NVLinks, and NCCL runs several rings
-  over different links. That is the next step for the collectives.
+  four it reaches 75 GB/s against NCCL's 221, as one ring uses 4 of each GPU's 12 NVLinks. P5 uses them all.
 - **P2 is done.** `nova-compile --data-parallel=4` runs a training program as 4 ranks, each on a quarter of every
   step's rows, with the gradients summed over the ranks. The compiler proves the step can be split (the analysis
   micro-batching uses), and places each bucket of gradients where its last gradient is final, so its sum runs while
@@ -670,8 +669,15 @@ memory budgets that choose ZeRO-style sharding, tensor parallelism as a compiler
   chooses between splitting a weight and gathering an activation by the bytes each moves. Given the first layer split
   by columns it splits the second by rows, Megatron-LM's split; given no annotation at all, it tries each weight's
   split and finds the same one. Autodiff treats the collectives as each other's adjoints, so the weight gradients need
-  no communication. On 2, 4 and 8 ranks, one rank's weights to the last digit. Next, P4b: NovaLM's decoder split
-  across GPUs.
+  no communication. On 2, 4 and 8 ranks, one rank's weights to the last digit.
+- **P4b is done.** NovaLM's decoder split over 3 A100s as Megatron-LM splits it gives one GPU's tokens, with 243 MiB of
+  weights on each GPU instead of 513. It is 3.2 times slower than one GPU, since a 135M-parameter model has too little
+  work in each step to pay for the communication.
+- **P5 is done.** Within a node, each GPU reads its part from all the others at once over every NVLink: 228 GB/s for
+  all-reduce on 4 A100s at 1 GB, against NCCL's 216 in the same run. Between nodes, each GPU runs a ring with its
+  counterparts over MPI: on 2 nodes of 2 A100s, 10.9 GB/s against NCCL's 12.8. Every result is exact.
+- **G1: training on GPUs, in testing.** With `nova-compile --gpu`, each rank of a data-parallel or tensor-parallel training
+  program computes on a GPU of its own. It is checked without a GPU in CI; its first run on A100s is next.
 
 **Next.** A Triton backend for a simulated AI accelerator (E).
 

@@ -11,7 +11,7 @@ budgets that choose how to shard, and tensor parallelism as a compiler pass.
 | **P2** | Data parallelism in the language: the compiler splits each training step's rows across ranks and sums the gradients in buckets, overlapped with the backward pass | the same training on one rank with the whole batch |
 | **P3** | Memory budgets that choose ZeRO-style sharding when a step does not fit each rank | the budget's formula against measured peaks |
 | **P4** | Tensor parallelism: sharding annotations or the compiler's own choice, a propagation pass on the `nova` dialect, collectives inserted, a communication cost model; NovaLM inference on 3 GPUs | one rank's numbers; the same tokens as one GPU |
-| **P5** | Several nodes (MPI over InfiniBand), topology-aware collectives | scaling curves |
+| **P5** | Every NVLink of a node at once, then several nodes (MPI over InfiniBand) | NCCL on one node and on two |
 
 The bar is the same as everywhere in the project: a distributed result must equal the single-GPU result. Integers
 must match exactly. Float sums may differ only by the order in which they were added, and the tests say so.
@@ -69,8 +69,8 @@ carried. It is comparable across N, and its ceiling is the link's bandwidth. We 
 **One process for all the GPUs (for now).** PyTorch's DDP runs one process per GPU, and the processes exchange
 memory handles. Within one node, one process that drives every GPU is simpler: device pointers on all GPUs share
 one address space (UVA), and with peer access enabled a kernel on GPU i can read GPU j's memory directly. Between
-nodes (P5) that stops working, and ranks become processes with MPI. The schedule layer does not change: only the
-transport does. That is why the schedule is a separate layer.
+nodes (P5) that stops working, so each node has a process of its own and the processes talk over MPI. The schedule layer
+does not change: only the transport does. That is why the schedule is a separate layer.
 
 **Chunks in pieces.** A chunk of a large buffer is moved in pieces (a few MB each), so GPU i+1 can start adding the
 first piece while the second is still arriving. This is pipelining within a step, and it is what keeps a ring near
@@ -108,8 +108,8 @@ that at 1 GB. From 1 to 4 MB our ring is 1.2 to 1.9 times faster on all three op
 12 NVLinks, four to each of the other three, but a ring sends only to its next neighbor, so it can use 4 of them: at
 most 100 GB/s, of which it reaches 75%. NCCL runs several rings at once (its channels), each over different links,
 and so uses most of the 12. Below 1 MB NCCL is faster too: its low-latency protocols beat our 2(N − 1) steps, each
-ordered by events. Both are what the next steps address: several rings over different links (the topology awareness
-of P5), and a protocol for small buffers if P2's gradient buckets turn out to need one.
+ordered by events. P5a addresses the first with a direct exchange over every link. A protocol for small buffers is left
+for later.
 
 **A bug the reference caught.** The first run on SOL reported NCCL's all-reduce wrong at 256 KB to 4 MB. With two
 ranks the sum is the same in either order, so the check was at fault: the benchmark filled each buffer with
@@ -306,7 +306,7 @@ for on its own rather than after everything queued before it; and sharding on GP
 Data parallelism gives each rank some of the rows; tensor parallelism gives each rank a block of the weights. Each
 rank then holds less of the model and does a share of each matrix product, at the cost of communication inside every
 layer. P4 is in two parts: P4a, tensor parallelism as compiler passes on the `nova` dialect, checked on CPU threads as
-P2 and P3 are; and P4b, NovaLM's decoder split across GPUs on SOL.
+P2 and P3 are; and P4b, NovaLM's decoder split over 3 GPUs.
 
 ### Layouts
 
@@ -387,6 +387,164 @@ ThreadSanitizer.
 Left for later: tensor and data parallelism together (a 2-D mesh of ranks), splits of tensors of rank above 2, sizes
 the ranks do not divide, and searching several seed weights at once.
 
+## P4b. NovaLM split over 3 GPUs
+
+NovaLM decodes one sequence with SmolLM2-135M's weights split over 3 GPUs of one node, as Megatron-LM splits a decoder.
+Each GPU runs the kernels that one GPU runs (`llama.nova`, [KERNELS.md](KERNELS.md)), on smaller matrices.
+
+### What each GPU holds
+
+| Part | Split | Communication |
+|---|---|---|
+| Attention | by heads: GPU r has 3 of the 9 query heads, the key/value head they read, and that head's KV cache | none |
+| MLP | by its intermediate size: a third of the rows of gate and of up | none |
+| Output and down projections | by input columns, so each GPU's product is a partial sum | an all-reduce each |
+| Output layer | by vocabulary: a third of the logits | one token and its value to the host |
+| Embedding table, norms | whole on every GPU | none |
+
+Why 3 GPUs: the split keeps every query head on the same GPU as the key/value head it reads. SmolLM2 has 3 key/value
+heads, so it divides evenly over 3 and not over 2 or 4. NovaLM refuses a number of GPUs that does not divide the model's
+heads, intermediate size and vocabulary.
+
+### An all-reduce for 2.3 KB
+
+The GPUs sum 576 floats twice a layer. For a buffer this small the time is in starting each step, not in moving the
+data, so a ring's 2(N - 1) steps would be slow. Instead each GPU copies every partial over NVLink, once an event says it
+is written, and adds them itself in one kernel. Each GPU therefore does all N sums, which would be wasteful for a large
+buffer and costs almost nothing for this one.
+
+Every GPU adds the partials in the same order, so all of them hold the same activations to the bit. If the order
+differed, each GPU's activations would drift apart by rounding, layer after layer. The sums do differ by rounding from
+one GPU's, which adds the same products in another order, so the check compares logits within a tolerance and requires
+the same tokens.
+
+Each all-reduce has its own buffer. No GPU can then overwrite a partial that another is still reading, and the step
+needs no barrier.
+
+### What to expect
+
+Splitting a model this small is not expected to make it faster. Every kernel has a fixed cost however little it computes
+([KERNELS.md](KERNELS.md)), a third of the work does not make it a third, and the split adds kernels, copies and events.
+It pays off for a model too large for one GPU, or with matrix products large enough to outweigh the communication. The
+goal here is the same tokens as one GPU, with each GPU holding less of the model.
+
+### Results (P4b)
+
+On three A100-SXM4-80GB (node sg014), fed the same tokens for 73 steps, the split model's logits are within 4.2e-6 of one
+GPU's (relative), and its next token is the same at all 73. Generating 64 tokens on its own, it writes the same text.
+
+| | One GPU | 3 GPUs |
+|---|---|---|
+| Weights on each GPU | 513 MiB | 243 MiB |
+| Tokens/s | 612.4 | 188.5 |
+
+**Less than half the weights, not a third.** Each GPU holds a third of the layers (135 MiB) and all of the embedding table
+(108 MiB), which is large next to a model this small.
+
+**3.2 times slower, as expected for this size.** A step takes 5.3 ms against 1.6. Each of the 60 all-reduces a step moves
+only 2.3 KB, so the time goes to starting copies, events and kernels, and to the host driving three GPUs in turn. Both
+rates are without CUDA graphs.
+
+On the CPU, the tests check that the GPUs' slices of every weight add back up to the whole (`src/tp.rs` in NovaLM).
+
+## P5. Every link, and several nodes
+
+P1 left two gaps: one ring uses a third of a node's links, and it stops at the node's edge. P5 closes them separately,
+because a link between nodes is several times slower than NVLink.
+
+### P5a. The direct exchange, within a node
+
+On SOL every pair of A100s is linked, so a GPU need not pass data along a ring. In a reduce-scatter each GPU reads its
+own chunk from all the others at once and adds them in rank order; in an all-gather it copies every other GPU's finished
+chunk. An all-reduce takes 2 steps instead of 2(N - 1), and each step uses all 12 of a GPU's NVLinks, up to 300 GB/s each
+way.
+
+**Why not several rings, as P1 suggested?** Each ring should use links that no other ring uses. With 4 GPUs there are 12
+one-way links and a ring takes 4, so 3 rings would be needed, and 4 GPUs is one of the two sizes (with 6) for which the
+links cannot be divided into such rings. The direct exchange uses every link with a simpler schedule.
+
+**Order.** The reduce-scatter writes only each GPU's own chunk, which no other GPU reads. The all-gather writes over
+chunks that the others read in the step before, so it starts only after every GPU has finished its reduce-scatter.
+
+The direct exchange needs every pair of GPUs to be able to read each other's memory. `nova_dist_direct` says whether
+they can, and the ring remains for nodes where they cannot.
+
+### P5b. Between nodes
+
+One process on each node drives that node's GPUs, as in P1, and the processes talk over MPI. An all-reduce has three
+levels:
+
+1. **Within each node,** a reduce-scatter: GPU g holds its node's sum of chunk g.
+2. **Between nodes,** GPU g of every node forms a ring, a *rail*, which all-reduces chunk g. All the rails run at once.
+3. **Within each node,** an all-gather.
+
+The network is the slow part, so what matters is how much crosses it. Over M nodes each node sends 2(M - 1)/M of the
+buffer. One flat ring through all R GPUs, with each node's GPUs next to each other, sends 2(R - 1)/R of it out of each
+node. For 2 nodes of 4 GPUs that is 1.0 against 1.75 times the buffer.
+
+**A rail never waits.** A rail sends its chunk in pieces (4 MB) through a few slots of host memory. A piece is copied
+from the GPU, sent, received, and added in by the next node's GPU. `rail.c` is only the bookkeeping: it starts whatever
+can start and returns, so one thread drives every rail of a node. Two rules make it correct: a slot is used again only
+when its last piece is finished with, and a piece is sent only after the same piece from the step before has been added
+in. The second rule lets steps overlap, since piece 0 of a step can leave while piece 5 of the one before is still
+arriving.
+
+**Tested without a network.** What a step does (copy, send, receive, add) is behind function pointers. On SOL they are
+CUDA and MPI. In `rail_check` they are host memory with random delays, and data moves only when a step finishes, so a
+slot used too early gives a wrong sum.
+
+**Through host memory.** Pieces go through pinned host memory, and the receiving GPU's kernel reads them from there. This
+works with any MPI. Sending straight from GPU memory (GPUDirect RDMA) would save a copy each way but needs an MPI built
+for it. Copies out and kernels in have a stream each, so PCIe works in both directions at once.
+
+### What P5 delivers
+
+All in `compiler/mlir/runtime/gpu/dist/`: the direct exchange in `dist.cu`, measured by `dist_bench`; `rail.h` and
+`rail.c`, with `rail_check.c`; `nodes.h` and `nodes.cc`, the CUDA and MPI side; `nodes_bench.cc`, which times the
+all-reduce against NCCL over several nodes and the network by MPI alone; and `run_nodes_sol.sh`, a SOL job on 2 nodes
+with 2 A100s each.
+
+### Results (P5)
+
+**One node** (sg044, four A100-SXM4-80GB). Bus bandwidth in GB/s, every result exact:
+
+| Operation | Size | Ring, 2 | Direct, 2 | NCCL, 2 | Ring, 4 | Direct, 4 | NCCL, 4 |
+|---|---|---|---|---|---|---|---|
+| all-reduce | 64 KB | 2.0 | 1.8 | 2.7 | 1.0 | 1.9 | 2.4 |
+| all-reduce | 1 MB | 23.8 | 25.7 | 17.6 | 14.2 | 28.0 | 25.7 |
+| all-reduce | 16 MB | 65.5 | 67.0 | 56.5 | 68.0 | 150.8 | 120.6 |
+| all-reduce | 1 GB | 68.2 | 78.0 | 71.6 | 73.6 | **227.9** | 215.5 |
+| reduce-scatter | 1 GB | 69.5 | 77.9 | 62.2 | 74.4 | **222.1** | 202.6 |
+| all-gather | 1 GB | 69.4 | 77.9 | 63.8 | 74.0 | **232.9** | 201.4 |
+
+On 4 GPUs the direct exchange is 3.1 times the ring and passes NCCL at 1 GB, by 6% for all-reduce, 10% for reduce-scatter
+and 16% for all-gather. It reaches about 76% of the 300 GB/s of a GPU's 12 links, the same share the ring reached of its
+4. For an all-reduce it leads from 1 MB up, and NCCL is faster below that. This is one run on one node.
+
+**Two nodes** of two A100s each (sg017 and sg034). MPI alone moves 16.9 GB/s between them, each way at once, over their
+200 Gb/s InfiniBand (25 GB/s at most). All-reduce over the 4 GPUs, every result exact:
+
+| Size | Ours | NCCL |
+|---|---|---|
+| 64 KB | 0.7 | 1.0 |
+| 1 MB | 1.6 | 3.2 |
+| 16 MB | 5.7 | 9.9 |
+| 64 MB | 10.0 | 21.0 |
+| 256 MB | 11.1 | 12.8 |
+| 1 GB | 10.9 | 12.8 |
+
+Ours reaches 85% of NCCL at 1 GB, and 48% to 78% of it from 1 to 64 MB. The network is not full: the 1 GB that each node
+sends would take 64 ms at MPI's own rate, and the whole operation takes 148 (NCCL's, 126). Where the rest goes is not
+measured yet. The candidates are the copies through host memory, which NCCL may avoid on some paths (its log shows GPU
+Direct RDMA enabled for the network cards but off for some GPUs), and the size and number of the pieces.
+
+`rail_check` passes all 1,440 cases (1 to 5 nodes of 1 to 4 GPUs, six sizes, three piece sizes, 1 to 4 slots), in CI
+under ASan and UBSan too. With a CPU stand-in for CUDA and real MPI processes on one machine, the all-reduce is exact in
+six layouts, from 1 node of 2 GPUs to 4 nodes of 2.
+
+Left for later: finding where the time between nodes goes, GPUDirect RDMA, a protocol for small buffers, and
+`--data-parallel` programs across nodes.
+
 ## G1. Training on GPUs
 
 P2 to P4a split a training program over ranks, and each rank was a CPU thread. With `nova-compile --gpu`, each rank now
@@ -419,12 +577,3 @@ CPU runtime's output and need the same memory. It does not test the ordering of 
 
 Left for later: single precision (numbers are doubles, as in the interpreter), faster matrix products, and kernels the
 compiler writes.
-
-## P4b and P5, in outline
-
-- **P4b. NovaLM on GPUs.** SmolLM2-135M's decoder split as Megatron-LM splits it, with P1's transport for the
-  all-reduces: each attention block's heads and each MLP's columns, then rows. SmolLM2 has 9 query heads on 3
-  key/value heads, so it splits over 3 GPUs. Checked against one GPU: the same tokens.
-- **P5. Several nodes.** Ranks become processes (MPI), the transport sends over InfiniBand between nodes and NVLink
-  within one, and the ring is ordered so that each node's GPUs are adjacent (topology awareness). Possibly pipeline
-  parallelism. This depends on SOL giving multi-node GPU jobs.
