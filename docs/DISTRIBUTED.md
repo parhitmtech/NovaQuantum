@@ -387,6 +387,39 @@ ThreadSanitizer.
 Left for later: tensor and data parallelism together (a 2-D mesh of ranks), splits of tensors of rank above 2, sizes
 the ranks do not divide, and searching several seed weights at once.
 
+## G1. Training on GPUs
+
+P2 to P4a split a training program over ranks, and each rank was a CPU thread. With `nova-compile --gpu`, each rank now
+computes on a GPU of its own. Nothing in the compiler changed for this: it decides how a step is split, and a program
+reaches its tensors only through calls to the runtime, so a second runtime is enough.
+
+**The seam.** `nova_device.h` is every way the runtime touches a tensor's memory, and `nova_device.c` is that on the CPU.
+`gpu/nova_tensor_gpu.cu` is the same on GPUs, with each tensor operation written as a kernel. Errors, shapes, budgets and
+the ranks' bookkeeping are shared, so a rank needs the same bytes on either.
+
+**One kernel an operation.** A thread computes one element of the result, adding its terms in the order the CPU does.
+Built with `EXACT=1` (no fused multiply-adds), matrix products should give the CPU's bits. These kernels were written by hand.
+The next step is for the compiler to write them, fusing several operations into one.
+
+**Two streams a rank.** A rank has a thread that runs the program and one that sums gradients, and each has a stream on the
+rank's GPU. A bucket's sum waits for an event that says its gradients are written, then runs beside the rest of the
+backward pass, as it did on the CPU.
+
+**Sums by the direct exchange.** Where P2 used a ring on host memory, the GPUs use P5's direct exchange: each reads its
+chunk from all the others over NVLink, adds them, and copies the others' sums.
+
+**Memory.** Tensors are in managed memory, because a Nova program fills and prints them an element at a time from the CPU.
+The runtime waits for the GPU before each such access. Freed blocks are kept for the next tensor of the same size, since a
+training step makes the same ones every time.
+
+**Checked without a GPU.** `gpu/train/check_on_host.sh`, in CI, builds the same file for the CPU and runs the test programs
+(data parallelism, ZeRO's stages 0 to 3, tensor parallelism) under ASan, UBSan and ThreadSanitizer. Each must print the
+CPU runtime's output and need the same memory. It does not test the ordering of streams, which needs a GPU:
+`gpu/train/run_train_sol.sh` is that run, and times a larger network on 1, 2 and 4 A100s.
+
+Left for later: single precision (numbers are doubles, as in the interpreter), faster matrix products, and kernels the
+compiler writes.
+
 ## P4b and P5, in outline
 
 - **P4b. NovaLM on GPUs.** SmolLM2-135M's decoder split as Megatron-LM splits it, with P1's transport for the

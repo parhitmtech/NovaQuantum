@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "nova_device.h"
 #include "nova_runtime.h"
 
 // ─── Scalars ────────────────────────────────────────────────────────────────
@@ -181,7 +182,7 @@ static void check_budget(int32_t line, int64_t bytes)
     nova_error(line, "R0012", message);
 }
 
-static NovaTensor* allocate(int32_t line, int32_t rank, const int64_t* shape)
+NovaTensor* nova_allocate(int32_t line, int32_t rank, const int64_t* shape)
 {
     int64_t size = 1, bytes;
     int huge = 0;  // more bytes than 64 bits count: over any budget
@@ -206,7 +207,7 @@ static NovaTensor* allocate(int32_t line, int32_t rank, const int64_t* shape)
     t->cols = rank == 0 ? 1 : shape[rank - 1];
     t->rows = 1;
     for (int32_t k = 0; k + 1 < rank; k++) t->rows *= shape[k];
-    t->data = (double*)calloc(t->size ? (size_t)t->size : 1, sizeof(double));  // zeros
+    t->data = (double*)nova_dev_alloc((size_t)t->size * sizeof(double));  // zeros
     count_bytes(t->size * (int64_t)sizeof(double));
     return t;
 }
@@ -224,15 +225,15 @@ void nova_release(NovaTensor* t)
                        (t->moment1 ? 2 * t->moments : 0) + 
                        (t->grad_shard ? t->shard_hi - t->shard_lo : 0);
     count_bytes(-elements * (int64_t)sizeof(double));
-    free(t->data);
-    free(t->grad);
-    free(t->moment1);
-    free(t->moment2);
-    free(t->grad_shard);
+    nova_dev_free(t->data);
+    nova_dev_free(t->grad);
+    nova_dev_free(t->moment1);
+    nova_dev_free(t->moment2);
+    nova_dev_free(t->grad_shard);
     free(t);
 }
 
-static NovaTensor* allocate_like(int32_t line, const NovaTensor* t) { return allocate(line, t->rank, t->shape); }
+NovaTensor* nova_allocate_like(int32_t line, const NovaTensor* t) { return nova_allocate(line, t->rank, t->shape); }
 
 static NovaTensor* filled(int32_t line, int32_t rank, int64_t d0, int64_t d1, int64_t d2, int64_t d3, int64_t d4,
                           int64_t d5, double value)
@@ -247,9 +248,8 @@ static NovaTensor* filled(int32_t line, int32_t rank, int64_t d0, int64_t d1, in
             nova_error(line, "R0004", message);
         }
     }
-    NovaTensor* t = allocate(line, rank, shape);
-    if (value != 0.0)
-        for (int64_t i = 0; i < t->size; i++) t->data[i] = value;
+    NovaTensor* t = nova_allocate(line, rank, shape);
+    if (value != 0.0) nova_dev_fill(t->data, t->size, value);
     return t;
 }
 
@@ -294,19 +294,23 @@ double nova_get(int32_t line, NovaTensor* t, int32_t n, int64_t i0, int64_t i1, 
                 int64_t i5)
 {
     int64_t idx[NOVA_MAX_RANK] = {i0, i1, i2, i3, i4, i5};
-    return t->data[offset(line, "tensor_get", t, n, idx)];
+    int64_t at = offset(line, "tensor_get", t, n, idx);
+    nova_dev_host();
+    return t->data[at];
 }
 
 void nova_set(int32_t line, NovaTensor* t, double value, int32_t n, int64_t i0, int64_t i1, int64_t i2, int64_t i3,
               int64_t i4, int64_t i5)
 {
     int64_t idx[NOVA_MAX_RANK] = {i0, i1, i2, i3, i4, i5};
-    t->data[offset(line, "tensor_set", t, n, idx)] = value;
+    int64_t at = offset(line, "tensor_set", t, n, idx);
+    nova_dev_host();
+    t->data[at] = value;
 }
 
 // ─── Element-wise ───────────────────────────────────────────────────────────
 
-static int same_shape(const NovaTensor* a, const NovaTensor* b)
+int nova_same_shape(const NovaTensor* a, const NovaTensor* b)
 {
     if (a->rank != b->rank) return 0;
     for (int32_t k = 0; k < a->rank; k++)
@@ -315,10 +319,10 @@ static int same_shape(const NovaTensor* a, const NovaTensor* b)
 }
 
 // Equal shapes; + and - also take an MxN matrix with a 1xN row on the right (require_elementwise)
-static void require_elementwise(int32_t line, const char* op, const NovaTensor* a, const NovaTensor* b,
-                                int rowBroadcast)
+void nova_require_elementwise(int32_t line, const char* op, const NovaTensor* a, const NovaTensor* b,
+                              int rowBroadcast)
 {
-    if (same_shape(a, b)) return;
+    if (nova_same_shape(a, b)) return;
     if (rowBroadcast && a->rank <= 2 && b->rank <= 2 && a->cols == b->cols && b->rows == 1) return;
     char as[96], bs[96], message[256];
     shape_text(a, as, sizeof as);
@@ -327,6 +331,7 @@ static void require_elementwise(int32_t line, const char* op, const NovaTensor* 
     nova_error(line, "R0003", message);
 }
 
+#ifndef NOVA_TENSOR_GPU
 NovaTensor* nova_add(int32_t line, NovaTensor* a, NovaTensor* b)
 {
     if (a->rows == 1 && b->rows > 1)  // + commutes: a row on the left moves to the right, the side that broadcasts
@@ -335,8 +340,8 @@ NovaTensor* nova_add(int32_t line, NovaTensor* a, NovaTensor* b)
         a = b;
         b = swap;
     }
-    require_elementwise(line, "+", a, b, 1);
-    NovaTensor* c = allocate_like(line, a);
+    nova_require_elementwise(line, "+", a, b, 1);
+    NovaTensor* c = nova_allocate_like(line, a);
     if (a->rows == b->rows && a->cols == b->cols)
         for (int64_t i = 0; i < a->size; i++) c->data[i] = a->data[i] + b->data[i];
     else  // b is a 1xN row, added to every row of a
@@ -347,8 +352,8 @@ NovaTensor* nova_add(int32_t line, NovaTensor* a, NovaTensor* b)
 
 NovaTensor* nova_sub(int32_t line, NovaTensor* a, NovaTensor* b)
 {
-    require_elementwise(line, "-", a, b, 1);
-    NovaTensor* c = allocate_like(line, a);
+    nova_require_elementwise(line, "-", a, b, 1);
+    NovaTensor* c = nova_allocate_like(line, a);
     if (a->rows == b->rows && a->cols == b->cols)
         for (int64_t i = 0; i < a->size; i++) c->data[i] = a->data[i] - b->data[i];
     else
@@ -359,57 +364,65 @@ NovaTensor* nova_sub(int32_t line, NovaTensor* a, NovaTensor* b)
 
 NovaTensor* nova_mul(int32_t line, NovaTensor* a, NovaTensor* b)
 {
-    require_elementwise(line, "*", a, b, 0);
-    NovaTensor* c = allocate_like(line, a);
+    nova_require_elementwise(line, "*", a, b, 0);
+    NovaTensor* c = nova_allocate_like(line, a);
     for (int64_t i = 0; i < a->size; i++) c->data[i] = a->data[i] * b->data[i];
     return c;
 }
 
 NovaTensor* nova_div(int32_t line, NovaTensor* a, NovaTensor* b)
 {
-    require_elementwise(line, "/", a, b, 0);
-    NovaTensor* c = allocate_like(line, a);
+    nova_require_elementwise(line, "/", a, b, 0);
+    NovaTensor* c = nova_allocate_like(line, a);
     for (int64_t i = 0; i < a->size; i++) c->data[i] = a->data[i] / b->data[i];
     return c;
 }
 
 NovaTensor* nova_scale(int32_t line, NovaTensor* t, double k)
 {
-    NovaTensor* c = allocate_like(line, t);
+    NovaTensor* c = nova_allocate_like(line, t);
     for (int64_t i = 0; i < t->size; i++) c->data[i] = t->data[i] * k;
     return c;
 }
 
 NovaTensor* nova_add_scalar(int32_t line, NovaTensor* t, double k)
 {
-    NovaTensor* c = allocate_like(line, t);
+    NovaTensor* c = nova_allocate_like(line, t);
     for (int64_t i = 0; i < t->size; i++) c->data[i] = t->data[i] + k;
     return c;
 }
+#endif
 
 // ─── Autograd ───────────────────────────────────────────────────────────────
 // Each tensor's gradient, as the interpreter keeps one per tensor (autograd.cc).  --nova-autodiff writes the backward
 // pass itself as nova ops; these are the state it adds to and the built-ins that read it.
 
+void nova_make_grad(int32_t line, NovaTensor* t)
+{
+    if (t->grad) return;
+    check_budget(line, t->size * (int64_t)sizeof(double));
+    t->grad = (double*)nova_dev_alloc((size_t)t->size * sizeof(double));
+    count_bytes(t->size * (int64_t)sizeof(double));
+}
+
+// What follows up to the matmuls, and the operations after them, are done on the host here, and by the kernels of
+// gpu/nova_tensor_gpu.cu in the runtime built for GPUs (NOVA_TENSOR_GPU).
 // g added to t's gradient (nova.accumulate_grad), which the first one allocates, counted with the tensors' bytes
+#ifndef NOVA_TENSOR_GPU
 void nova_accumulate_grad(int32_t line, NovaTensor* t, const NovaTensor* g)
 {
-    require_elementwise(line, "backward", t, g, 0);
-    if (!t->grad)
-    {
-        check_budget(line, t->size * (int64_t)sizeof(double));
-        t->grad = (double*)calloc(t->size ? (size_t)t->size : 1, sizeof(double));
-        count_bytes(t->size * (int64_t)sizeof(double));
-    }
+    nova_require_elementwise(line, "backward", t, g, 0);
+    nova_make_grad(line, t);
     for (int64_t i = 0; i < t->size; i++) t->grad[i] += g->data[i];
 }
+#endif
 
 // t's gradient, zeros first if backward has not reached it: a bucket sums every rank's (nova_ranks.c)
 double* nova_grad_of(NovaTensor* t)
 {
     if (!t->grad)
     {
-        t->grad = (double*)calloc(t->size ? (size_t)t->size : 1, sizeof(double));
+        t->grad = (double*)nova_dev_alloc((size_t)t->size * sizeof(double));
         count_bytes(t->size * (int64_t)sizeof(double));
     }
     return t->grad;
@@ -418,18 +431,18 @@ double* nova_grad_of(NovaTensor* t)
 // tensor_grad(t): a copy of its gradient, zeros if backward has not reached it
 NovaTensor* nova_grad(int32_t line, const NovaTensor* t)
 {
-    NovaTensor* c = allocate_like(line, t);
-    if (t->grad) memcpy(c->data, t->grad, (size_t)t->size * sizeof(double));
+    NovaTensor* c = nova_allocate_like(line, t);
+    if (t->grad) nova_dev_copy(c->data, t->grad, (size_t)t->size * sizeof(double));
     return c;
 }
 
 void nova_zero_grad(NovaTensor* t)
 {
-    if (t->grad) memset(t->grad, 0, (size_t)t->size * sizeof(double));
+    if (t->grad) nova_dev_zero(t->grad, (size_t)t->size * sizeof(double));
 }
 
 // What an optimizer step updates: all of t, or under ZeRO this rank's share, and the gradient for it (null if none)
-static double* step_range(NovaTensor* t, int64_t* lo, int64_t* hi)
+double* nova_step_range(NovaTensor* t, int64_t* lo, int64_t* hi)
 {
     *lo = 0;
     *hi = t->size;
@@ -440,12 +453,22 @@ static double* step_range(NovaTensor* t, int64_t* lo, int64_t* hi)
     return t->grad ? t->grad + t->shard_lo : NULL;
 }
 
+void nova_make_moments(NovaTensor* t, int64_t n)
+{
+    if (t->moment1) return;
+    t->moment1 = (double*)nova_dev_alloc((size_t)n * sizeof(double));
+    t->moment2 = (double*)nova_dev_alloc((size_t)n * sizeof(double));
+    t->moments = n;
+    count_bytes(2 * n * (int64_t)sizeof(double));
+}
+
 // grad_step(t, lr): t -= lr * gradient, in place; then the gradient is zero. Sharded, this rank's share only: the
 // ranks' shares are gathered after (nova_params_gather).
+#ifndef NOVA_TENSOR_GPU
 void nova_grad_step(NovaTensor* t, double lr)
 {
     int64_t lo, hi;
-    double* g = step_range(t, &lo, &hi);
+    double* g = nova_step_range(t, &lo, &hi);
     if (!g) return;
     if (t->sharded)
     {
@@ -469,16 +492,10 @@ void nova_grad_step(NovaTensor* t, double lr)
 void nova_adam_step(NovaTensor* t, double lr)
 {
     int64_t lo, hi;
-    double* g = step_range(t, &lo, &hi);
+    double* g = nova_step_range(t, &lo, &hi);
     if (!g) return;
     int64_t n = hi - lo;
-    if (!t->moment1)
-    {
-        t->moment1 = (double*)calloc(n ? (size_t)n : 1, sizeof(double));
-        t->moment2 = (double*)calloc(n ? (size_t)n : 1, sizeof(double));
-        t->moments = n;
-        count_bytes(2 * n * (int64_t)sizeof(double));
-    }
+    nova_make_moments(t, n);
     const double b1 = 0.9, b2 = 0.999, eps = 1e-8;
     t->steps++;
     double c1 = 1.0 - pow(b1, (double)t->steps), c2 = 1.0 - pow(b2, (double)t->steps);
@@ -492,49 +509,39 @@ void nova_adam_step(NovaTensor* t, double lr)
     memset(g, 0, (size_t)n * sizeof(double));
     if (t->sharded && t->grad) memset(t->grad, 0, (size_t)t->size * sizeof(double)); 
 }
+#endif
 
 // A tensor of ones of t's shape: the loss's own gradient
 NovaTensor* nova_ones_like(int32_t line, const NovaTensor* t)
 {
-    NovaTensor* c = allocate_like(line, t);
-    for (int64_t i = 0; i < c->size; i++) c->data[i] = 1.0;
+    NovaTensor* c = nova_allocate_like(line, t);
+    nova_dev_fill(c->data, c->size, 1.0);
     return c;
 }
 
 // g summed to like's shape: a copy of g if the shapes are equal, or, when like is the 1xN row that + or - broadcast
 // over g's rows, the sum of those rows (in order, as the interpreter sums them)
+#ifndef NOVA_TENSOR_GPU
 NovaTensor* nova_sum_to(int32_t line, const NovaTensor* g, const NovaTensor* like)
 {
-    NovaTensor* c = allocate_like(line, like);
-    if (same_shape(g, like))
+    NovaTensor* c = nova_allocate_like(line, like);
+    if (nova_same_shape(g, like))
     {
         memcpy(c->data, g->data, (size_t)g->size * sizeof(double));
         return c;
     }
-    require_elementwise(line, "backward", g, like, 1);
+    nova_require_elementwise(line, "backward", g, like, 1);
     for (int64_t i = 0; i < g->rows; i++)
     {
         for (int64_t j = 0; j < g->cols; j++) c->data[j] += g->data[i * g->cols + j];
     }
     return c;
 }
+#endif
 
 // ─── Matmul ─────────────────────────────────────────────────────────────────
 
-// The interpreter's matmul_plan: a right side of rank 1 or 2 is one (k x m) matrix every row of the left side
-// meets, (..., n, k) @ (k, m); a right side of rank 3 or more is a batched matmul, (b..., n, k) @ (b..., k, m), the
-// batch dimensions broadcast as NumPy's do. The product and its two gradients share it, so they agree on which of a's
-// and b's matrices each product q takes.
-typedef struct MatmulPlan 
-{
-    int64_t n, k, m, batches;
-    int32_t batch;                                                          // batch dimensions, 0 for one product
-    int64_t aDims[NOVA_MAX_RANK], bDims[NOVA_MAX_RANK], out[NOVA_MAX_RANK]; // lined up from the right
-    int32_t rank;                                                           // the product's shape
-    int64_t shape[NOVA_MAX_RANK];       
-} MatmulPlan;
-
-static void plan_matmul(int32_t line, const NovaTensor* a, const NovaTensor* b, MatmulPlan* p)
+void nova_plan_matmul(int32_t line, const NovaTensor* a, const NovaTensor* b, MatmulPlan* p)
 {
     char message[160];
     p->batches = 1;
@@ -598,7 +605,7 @@ static void plan_matmul(int32_t line, const NovaTensor* a, const NovaTensor* b, 
 
 // Which of a's and b's matrices product q takes: q counts through the batch, the last dimension fastest, and a 
 // stretched dimension (size 1) stays at 0
-static void plan_matrices(const MatmulPlan* p, int64_t q, int64_t* ai, int64_t* bi)
+void nova_plan_matrices(const MatmulPlan* p, int64_t q, int64_t* ai, int64_t* bi)
 {
     *ai = *bi = 0;
     int64_t rest = q, aStride = 1, bStride = 1;
@@ -614,16 +621,17 @@ static void plan_matrices(const MatmulPlan* p, int64_t q, int64_t* ai, int64_t* 
 }
 
 // The products are summed in the interpreter's order (i, then t, then j), so the numbers are the same
+#ifndef NOVA_TENSOR_GPU
 NovaTensor* nova_matmul(int32_t line, NovaTensor* a, NovaTensor* b)
 {
     MatmulPlan p;
-    plan_matmul(line, a, b, &p);
-    NovaTensor* c = allocate(line, p.rank, p.shape);
+    nova_plan_matmul(line, a, b, &p);
+    NovaTensor* c = nova_allocate(line, p.rank, p.shape);
     int64_t n = p.n, k = p.k, m = p.m;
     for (int64_t q = 0; q < p.batches; q++)
     {
         int64_t ai, bi;
-        plan_matrices(&p, q, &ai, &bi);
+        nova_plan_matrices(&p, q, &ai, &bi);
         const double* A = a->data + ai * n * k;
         const double* B = b->data + bi * k * m;
         double* C = c->data + q * n * m;
@@ -645,13 +653,13 @@ NovaTensor* nova_matmul(int32_t line, NovaTensor* a, NovaTensor* b)
 NovaTensor* nova_matmul_grad_lhs(int32_t line, const NovaTensor* g, const NovaTensor* a, const NovaTensor* b)
 {
     MatmulPlan p;
-    plan_matmul(line, a, b, &p);
-    NovaTensor* d = allocate_like(line, a);
+    nova_plan_matmul(line, a, b, &p);
+    NovaTensor* d = nova_allocate_like(line, a);
     int64_t n = p.n, k = p.k, m = p.m;
     for (int64_t q = 0; q < p.batches; q++)
     {
         int64_t ai, bi;
-        plan_matrices(&p, q, &ai, &bi);
+        nova_plan_matrices(&p, q, &ai, &bi);
         const double* G = g->data + q * n * m;
         const double* B = b->data + bi * k * m;
         double* D = d->data + ai * n * k;
@@ -669,13 +677,13 @@ NovaTensor* nova_matmul_grad_lhs(int32_t line, const NovaTensor* g, const NovaTe
 NovaTensor* nova_matmul_grad_rhs(int32_t line, const NovaTensor* g, const NovaTensor* a, const NovaTensor* b)
 {
     MatmulPlan p;
-    plan_matmul(line, a, b, &p);
-    NovaTensor* d = allocate_like(line, b);
+    nova_plan_matmul(line, a, b, &p);
+    NovaTensor* d = nova_allocate_like(line, b);
     int64_t n = p.n, k = p.k, m = p.m;
     for (int64_t q = 0; q < p.batches; q++)
     {
         int64_t ai, bi;
-        plan_matrices(&p, q, &ai, &bi);
+        nova_plan_matrices(&p, q, &ai, &bi);
         const double* G = g->data + q * n * m;
         const double* A = a->data + ai * n * k;
         double* D = d->data + bi * k * m;
@@ -704,21 +712,22 @@ NovaTensor* nova_transpose(int32_t line, const NovaTensor* a)
         nova_error(line, "R0003", message);
     }
     int64_t shape[2] = {a->cols, a->rows};
-    NovaTensor* c = allocate(line, 2, shape);
+    NovaTensor* c = nova_allocate(line, 2, shape);
     for (int64_t i = 0; i < a->rows; i++)
     {
         for (int64_t j = 0; j < a->cols; j++) c->data[j * a->rows + i] = a->data[i * a->cols + j];
     }
     return c;
 }
+#endif
 
 // ─── Rows ───────────────────────────────────────────────────────────────────
 
 // A copy of t: Nova's shard(t, dim) without --tensor-parallel, where one rank holds the whole (docs/DISTRIBUTED.md, P4)
 NovaTensor* nova_copy(int32_t line, const NovaTensor* t)
 {
-    NovaTensor* c = allocate_like(line, t);
-    memcpy(c->data, t->data, (size_t)t->size * sizeof(double));
+    NovaTensor* c = nova_allocate_like(line, t);
+    nova_dev_copy(c->data, t->data, (size_t)t->size * sizeof(double));
     return c;
 }
 
@@ -739,8 +748,8 @@ NovaTensor* nova_slice_rows(int32_t line, const NovaTensor* a, int64_t start, in
         nova_error(line, "R0002", message);
     }
     int64_t shape[2] = {end - start, a->cols};
-    NovaTensor* c = allocate(line, 2, shape);
-    memcpy(c->data, a->data + start * a->cols, (size_t)((end - start) * a->cols) * sizeof(double));
+    NovaTensor* c = nova_allocate(line, 2, shape);
+    nova_dev_copy(c->data, a->data + start * a->cols, (size_t)((end - start) * a->cols) * sizeof(double));
     return c;
 }
 
@@ -748,23 +757,24 @@ NovaTensor* nova_slice_rows(int32_t line, const NovaTensor* a, int64_t start, in
 
 // relu, sigmoid and tanh_t, element by element, with the interpreter's formulas (so the same numbers): relu(x) is
 // max(0, x), which is 0 for -0.0 and NaN too
+#ifndef NOVA_TENSOR_GPU
 NovaTensor* nova_relu(int32_t line, const NovaTensor* a)
 {
-    NovaTensor* c = allocate_like(line, a);
+    NovaTensor* c = nova_allocate_like(line, a);
     for (int64_t i = 0; i < a->size; i++) c->data[i] = a->data[i] > 0.0 ? a->data[i] : 0.0;
     return c;
 }
 
 NovaTensor* nova_sigmoid(int32_t line, const NovaTensor* a)
 {
-    NovaTensor* c = allocate_like(line, a);
+    NovaTensor* c = nova_allocate_like(line, a);
     for (int64_t i = 0; i < a->size; i++) c->data[i] = 1.0 / (1.0 + exp(-a->data[i]));
     return c;
 }
 
 NovaTensor* nova_tanh(int32_t line, const NovaTensor* a)
 {
-    NovaTensor* c = allocate_like(line, a);
+    NovaTensor* c = nova_allocate_like(line, a);
     for (int64_t i = 0; i < a->size; i++) c->data[i] = tanh(a->data[i]);
     return c;
 }
@@ -773,21 +783,21 @@ NovaTensor* nova_tanh(int32_t line, const NovaTensor* a)
 // as the interpreter reuses it: g * y * (1 - y) and g * (1 - y^2).
 NovaTensor* nova_relu_grad(int32_t line, const NovaTensor* g, const NovaTensor* x)
 {
-    NovaTensor* d = allocate_like(line, x);
+    NovaTensor* d = nova_allocate_like(line, x);
     for (int64_t i = 0; i < x->size; i++) d->data[i] = x->data[i] > 0.0 ? g->data[i] : 0.0;
     return d;
 }
 
 NovaTensor* nova_sigmoid_grad(int32_t line, const NovaTensor* g, const NovaTensor* y)
 {
-    NovaTensor* d = allocate_like(line, y);
+    NovaTensor* d = nova_allocate_like(line, y);
     for (int64_t i = 0; i < y->size; i++) d->data[i] = g->data[i] * y->data[i] * (1.0 - y->data[i]);
     return d;
 }
 
 NovaTensor* nova_tanh_grad(int32_t line, const NovaTensor* g, const NovaTensor* y)
 {
-    NovaTensor* d = allocate_like(line, y);
+    NovaTensor* d = nova_allocate_like(line, y);
     for (int64_t i = 0; i < y->size; i++) d->data[i] = g->data[i] * (1.0 - y->data[i] * y->data[i]);
     return d;
 }
@@ -797,7 +807,7 @@ NovaTensor* nova_tanh_grad(int32_t line, const NovaTensor* g, const NovaTensor* 
 NovaTensor* nova_sum_rows(int32_t line, const NovaTensor* a)
 {
     int64_t shape[2] = {1, a->cols};
-    NovaTensor* c = allocate(line, 2, shape);
+    NovaTensor* c = nova_allocate(line, 2, shape);
     for (int64_t j = 0; j < a->cols; j++)
     {
         double s = 0.0;
@@ -810,7 +820,7 @@ NovaTensor* nova_sum_rows(int32_t line, const NovaTensor* a)
 // Its gradient: the row g copied into every row of a tensor of like's shape (what sum_to undoes for a bias row)
 NovaTensor* nova_broadcast_rows(int32_t line, const NovaTensor* g, const NovaTensor* like)
 {
-    NovaTensor* d = allocate_like(line, like);
+    NovaTensor* d = nova_allocate_like(line, like);
     size_t row = (size_t)like->cols * sizeof(double);
     for (int64_t i = 0; i < like->rows; i++) memcpy(d->data + i * like->cols, g->data, row);
     return d;
@@ -834,7 +844,7 @@ NovaTensor* nova_mse_loss(int32_t line, const NovaTensor* p, const NovaTensor* t
         sum += d * d;
     }
     int64_t shape[2] = {1, 1};
-    NovaTensor* c = allocate(line, 2, shape);
+    NovaTensor* c = nova_allocate(line, 2, shape);
     c->data[0] = sum / (double)p->size;
     return c;
 }
@@ -843,11 +853,12 @@ NovaTensor* nova_mse_loss(int32_t line, const NovaTensor* p, const NovaTensor* t
 // interpreter, the target gets none: it is what pred is fitted to.
 NovaTensor* nova_mse_loss_grad(int32_t line, const NovaTensor* g, const NovaTensor* p, const NovaTensor* t)
 {
-    NovaTensor* d = allocate_like(line, p);
+    NovaTensor* d = nova_allocate_like(line, p);
     double scale = 2.0 / (double)p->size * g->data[0];
     for (int64_t i = 0; i < p->size; i++) d->data[i] = scale * (p->data[i] - t->data[i]);
     return d;
 }
+#endif
 
 // ─── Printing ───────────────────────────────────────────────────────────────
 
@@ -855,6 +866,7 @@ NovaTensor* nova_mse_loss_grad(int32_t line, const NovaTensor* g, const NovaTens
 // list of its 2-D blocks (the last two dimensions), separated by a blank line
 void nova_print_tensor(NovaTensor* t)
 {
+    nova_dev_host();
     int64_t bRows = t->rank >= 2 ? t->shape[t->rank - 2] : 1;
     int64_t bCols = t->cols;
     int64_t nBlocks = (bRows * bCols == 0) ? 0 : t->size / (bRows * bCols);

@@ -27,6 +27,7 @@
 #include <string.h>
 
 #include "gpu/dist/ring.h"
+#include "nova_device.h"
 #include "nova_runtime.h"
 
 // What nova_runtime.c gives this file: a tensor's gradient, allocated if it has none, and the memory counts
@@ -54,6 +55,7 @@ typedef struct Job
     size_t n;
     NovaTensor** tensors;       // the bucket's tensors
     int count;
+    void* ready;                // the program's work before it (nova_dev_mark): what it reads is written by then
     struct Job* next;
 } Job;
 
@@ -85,8 +87,30 @@ int64_t nova_rank(void) { return me ? me->id : 0; }
 // The stage of ZeRO the compiler chose; the main it writes calls this before nova_spmd
 void nova_set_zero(int64_t stage) { zero_stage = (int)stage; }
 
-// Rank r's part of the ring's operation on its buffer data, cut into N chunks: chunk c is at[c] to at[c + 1] - 1
-static void ring(nova_dist_op op, int r, double* data, const size_t* at)
+// Rank r's part of an operation on its buffer data, cut into N chunks: chunk c is at[c] to at[c + 1] - 1. On GPUs, the
+// direct exchange of P5: each reads its chunk from all the others at once, then copies their sums, and the ranks meet
+// after each half, so none reads a chunk before it is written.
+#ifdef NOVA_TENSOR_GPU
+static void exchange(nova_dist_op op, int r, double* data, const size_t* at)
+{
+    buffers[r] = data;
+    nova_dev_host();  // data is written before the others read it
+    pthread_barrier_wait(&meet);
+    if (op != NOVA_DIST_ALL_GATHER)
+    {
+        nova_dev_sum_chunk(buffers, rank_count, r, at);
+        nova_dev_host();
+        pthread_barrier_wait(&meet);
+    }
+    if (op != NOVA_DIST_REDUCE_SCATTER)
+    {
+        nova_dev_take_chunks(buffers, rank_count, r, at);
+        nova_dev_host();
+        pthread_barrier_wait(&meet);
+    }
+}
+#else
+static void exchange(nova_dist_op op, int r, double* data, const size_t* at)
 {
     int N = rank_count;
     buffers[r] = data;
@@ -109,6 +133,7 @@ static void ring(nova_dist_op op, int r, double* data, const size_t* at)
         pthread_barrier_wait(&meet);  // every rank's step done before any reads the next chunk
     }
 }
+#endif
 
 // A tensor's share q
 static nova_dist_chunk share(const NovaTensor* t, int q) { return nova_dist_chunk_of((size_t)t->size, rank_count, q); }
@@ -117,7 +142,7 @@ static nova_dist_chunk share(const NovaTensor* t, int q) { return nova_dist_chun
 // shares start. from(t) is what each tensor gives: its gradient or its elements.
 static double* by_rank(Job* job, size_t* at, double* (*from)(NovaTensor*))
 {
-    double* flat = (double*)malloc((job->n ? job->n : 1) * sizeof(double));
+    double* flat = nova_dev_buffer(job->n);
     size_t pos = 0;
     for (int q = 0; q < rank_count; q++)
     {
@@ -125,7 +150,7 @@ static double* by_rank(Job* job, size_t* at, double* (*from)(NovaTensor*))
         for (int k = 0; k < job->count; k++)
         {
             nova_dist_chunk c = share(job->tensors[k], q);
-            memcpy(flat + pos, from(job->tensors[k]) + c.offset, c.count * sizeof(double));
+            nova_dev_copy(flat + pos, from(job->tensors[k]) + c.offset, c.count * sizeof(double));
             pos += c.count;
         }
     }
@@ -139,37 +164,45 @@ static double* data_of(NovaTensor* t) { return t->data; }
 static void run_job(int r, Job* job)
 {
     int N = rank_count;
+    nova_dev_after(job->ready);
     size_t* at = (size_t*)malloc((size_t)(N + 1) * sizeof(size_t));
     if (job->kind == SUM  || job->kind == GRADS)
     {
-        double* data = job->data;
-        if (job->kind == GRADS)  // its gradients one after another in one buffer, summed, then back
+        double* data = nova_dev_buffer(job->n);
+        if (job->kind == SUM)
         {
-            data = (double*)malloc((job->n ? job->n : 1) * sizeof(double));
+            nova_dev_copy(data, job->data, job->n * sizeof(double));
+        }
+        else  // its gradients one after another in one buffer, summed, then back
+        {
             size_t pos = 0;
             for (int k = 0; k < job->count; k++)
             {
-                memcpy(data + pos, job->tensors[k]->grad, (size_t)job->tensors[k]->size * sizeof(double));
+                nova_dev_copy(data + pos, job->tensors[k]->grad, (size_t)job->tensors[k]->size * sizeof(double));
                 pos += (size_t)job->tensors[k]->size;
             }
         }
         for (int c= 0; c <= N; c++) at[c] = c < N ? nova_dist_chunk_of(job->n, N, c).offset : job->n;
-        ring(NOVA_DIST_ALL_REDUCE, r, data, at);
-        if (job->kind == GRADS)
+        exchange(NOVA_DIST_ALL_REDUCE, r, data, at);
+        if (job->kind == SUM)
+        {
+            nova_dev_copy(job->data, data, job->n * sizeof(double));
+        }
+        else
         {
             size_t pos = 0;
             for (int k = 0; k < job->count; k++)
             {
-                memcpy(job->tensors[k]->grad, data + pos, (size_t)job->tensors[k]->size * sizeof(double));
+                nova_dev_copy(job->tensors[k]->grad, data + pos, (size_t)job->tensors[k]->size * sizeof(double));
                 pos += (size_t)job->tensors[k]->size;
             }
-            free(data);
         }
+        nova_dev_buffer_free(data);
     }
     else if (job->kind == GRAD_SHARES)
     {
         double* flat = by_rank(job, at, grad_of);
-        ring(NOVA_DIST_REDUCE_SCATTER, r, flat, at);
+        exchange(NOVA_DIST_REDUCE_SCATTER, r, flat, at);
         size_t pos = at[r];
         for (int k = 0; k < job->count; k++)  // this rank's shares, summed
         {
@@ -179,49 +212,52 @@ static void run_job(int r, Job* job)
             {
                 if (!t->grad_shard)
                 {
-                    t->grad_shard = (double*)malloc((n ? n : 1) * sizeof(double));
+                    t->grad_shard = (double*)nova_dev_alloc(n * sizeof(double));
                     nova_count_bytes((int64_t)n * (int64_t)sizeof(double));
                 }
-                memcpy(t->grad_shard, flat + pos, n * sizeof(double));
-                free(t->grad);
+                nova_dev_copy(t->grad_shard, flat + pos, n * sizeof(double));
+                nova_dev_free(t->grad);
                 t->grad = NULL;
                 nova_count_bytes(-t->size * (int64_t)sizeof(double));
             }
             else 
             {
-                memcpy(t->grad + t->shard_lo, flat + pos, n * sizeof(double));
+                nova_dev_copy(t->grad + t->shard_lo, flat + pos, n * sizeof(double));
             }
             pos += n;
         }
-        free(flat);
+        nova_dev_buffer_free(flat);
     }
     else if (job->kind == GATHER)  // a compact weight's share, then every rank's, into data
     {
         NovaTensor* t = job->tensors[0];
         for (int q = 0; q <= N; q++) at[q] = q < N ? share(t, q).offset : (size_t)t->size;
-        memcpy(job->data + at[r], t->data, (at[r + 1] - at[r]) * sizeof(double));
-        ring(NOVA_DIST_ALL_GATHER, r, job->data, at);
+        double* flat = nova_dev_buffer(job->n);
+        nova_dev_copy(flat + at[r], t->data, (at[r + 1] - at[r]) * sizeof(double));
+        exchange(NOVA_DIST_ALL_GATHER, r, flat, at);
+        nova_dev_copy(job->data, flat, job->n * sizeof(double));
+        nova_dev_buffer_free(flat);
     }
     else if (job->kind == BLOCKS)
     {
         for (int q = 0; q <= N; q++) at[q] = (size_t)q * (job->n / (size_t)N);
-        ring(NOVA_DIST_ALL_GATHER, r, job->data, at);
+        exchange(NOVA_DIST_ALL_GATHER, r, job->data, at);
     }
     else  // WEIGHTS: each rank's shares to every rank
     {
         double* flat = by_rank(job, at, data_of);
-        ring(NOVA_DIST_ALL_GATHER, r, flat, at);
+        exchange(NOVA_DIST_ALL_GATHER, r, flat, at);
         for (int q = 0; q < N; q++)
         {
             size_t pos = at[q];
             for (int k = 0; k < job->count; k++)
             {
                 nova_dist_chunk c = share(job->tensors[k], q);
-                memcpy(job->tensors[k]->data + c.offset, flat + pos, c.count * sizeof(double));
+                nova_dev_copy(job->tensors[k]->data + c.offset, flat + pos, c.count * sizeof(double));
                 pos += c.count;
             }
         }
-        free(flat);
+        nova_dev_buffer_free(flat);
     }
     free(at);
 }
@@ -230,6 +266,7 @@ static void* communicate(void* arg)
 {
     Rank* r = (Rank*)arg;
     nova_count_into(r->counts);  // what it frees is the rank's memory
+    nova_dev_rank(r->id, 1);
     for (;;)
     {
         pthread_mutex_lock(&r->lock);
@@ -243,6 +280,7 @@ static void* communicate(void* arg)
         pthread_mutex_unlock(&r->lock);
         if (!job) return NULL;  // stopped, with nothing left
         run_job(r->id, job);
+        nova_dev_host();  // finished on the GPU too, before the program is told so
         free(job->tensors);
         free(job);
         pthread_mutex_lock(&r->lock);
@@ -255,6 +293,7 @@ static void* communicate(void* arg)
 static void enqueue(Job* job)
 {
     Rank* r = me;
+    job->ready = nova_dev_mark();
     pthread_mutex_lock(&r->lock);
     if (r->tail) r->tail->next = job;
     else r->head = job;
@@ -350,6 +389,7 @@ static void* run_rank(void* arg)
     Rank* r = (Rank*)arg;
     me = r;
     nova_count_into(r->counts);
+    nova_dev_rank(r->id, 0);
     r->status = r->main();
     nova_grads_wait();
     return NULL;
@@ -407,9 +447,9 @@ void nova_shard_weight(NovaTensor* t)
     Rank* r = me;
     if (!r || zero_stage < 3 || t->compact) return;
     nova_dist_chunk c = share(t, r->id);
-    double* mine = (double*)malloc((c.count ? c.count : 1) * sizeof(double));
-    memcpy(mine, t->data + c.offset, c.count * sizeof(double));
-    free(t->data);
+    double* mine = (double*)nova_dev_alloc(c.count * sizeof(double));
+    nova_dev_copy(mine, t->data + c.offset, c.count * sizeof(double));
+    nova_dev_free(t->data);
     t->data = mine;
     t->compact = t->sharded = 1;
     t->shard_lo = (int64_t)c.offset;
@@ -426,7 +466,7 @@ NovaTensor* nova_gather_weight(int32_t line, NovaTensor* t)
     NovaTensor* whole = nova_zeros(line, t->rank, d[0], d[1], d[2], d[3], d[4], d[5]);
     if (!me || !t->compact)
     {
-        memcpy(whole->data, t->data, (size_t)t->size * sizeof(double));
+        nova_dev_copy(whole->data, t->data, (size_t)t->size * sizeof(double));
         return whole;
     }
     Job* job = (Job*)calloc(1, sizeof(Job));
@@ -474,12 +514,12 @@ NovaTensor* nova_tp_slice(int32_t line, NovaTensor* t, int64_t dim)
     {
         int64_t b = rows / rank_count;
         NovaTensor* out = nova_zeros(line, 2, b, cols, 0, 0, 0, 0);
-        memcpy(out->data, t->data + r * b * cols, (size_t)(b * cols) * sizeof(double));
+        nova_dev_copy(out->data, t->data + r * b * cols, (size_t)(b * cols) * sizeof(double));
         return out;
     }
     int64_t b = cols / rank_count;
     NovaTensor* out = nova_zeros(line, 2, rows, b, 0, 0, 0, 0);
-    for (int64_t i = 0; i < rows; i++) memcpy(out->data + i * b, t->data + i * cols + r * b, (size_t)b * sizeof(double));
+    nova_dev_copy_rows(out->data, b, t->data + r * b, cols, b, rows);
     return out;
 }
 
@@ -500,8 +540,8 @@ NovaTensor* nova_tp_all_gather(int32_t line, NovaTensor* t, int64_t dim)
     int64_t rows = t->shape[0], cols = t->shape[1], block = rows * cols;
     NovaTensor* out = dim == 0 ? nova_zeros(line, 2, rows * N, cols, 0, 0, 0, 0)
                                : nova_zeros(line, 2, rows, cols * N, 0, 0, 0, 0);
-    double* flat = (double*)malloc((size_t)(block * N ? block * N : 1) * sizeof(double));
-    memcpy(flat + me->id * block, t->data, (size_t)block * sizeof(double));
+    double* flat = nova_dev_buffer((size_t)(block * N));
+    nova_dev_copy(flat + me->id * block, t->data, (size_t)block * sizeof(double));
     Job* job = (Job*)calloc(1, sizeof(Job));
     job->kind = BLOCKS;
     job->data = flat;
@@ -510,18 +550,15 @@ NovaTensor* nova_tp_all_gather(int32_t line, NovaTensor* t, int64_t dim)
     nova_grads_wait();
     if (dim == 0)
     {
-        memcpy(out->data, flat, (size_t)(block * N) * sizeof(double));
+        nova_dev_copy(out->data, flat, (size_t)(block * N) * sizeof(double));
     }
     else // rank q's columns of row i go to columns q * cols to (q + 1) * cols - 1
     {
         for (int q = 0; q < N; q++)
         {
-            for (int64_t i = 0; i < rows; i++)
-            {
-                memcpy(out->data + i * cols * N + q * cols, flat + q * block + i * cols, (size_t)cols * sizeof(double));
-            }
+            nova_dev_copy_rows(out->data + q * cols, cols * N, flat + q * block, cols, cols, rows);
         }
     }
-    free(flat);
+    nova_dev_buffer_free(flat);
     return out;
 }

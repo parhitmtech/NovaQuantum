@@ -1,0 +1,33 @@
+# A 1024 -> 1536 -> 64 network trained with Adam on 2048 examples: the program run_train_sol.sh times on GPUs. The data
+# and the weights are made up, the same every time, so every run should print the same losses. (The hidden size is not the
+# batch's: the compiler tells data from weights by their rows.)
+def fill(Tensor t, int rows, int cols, double from_a, double scale) -> double:
+    double a = from_a
+    for (int i = 0; i < rows; i += 1):
+        for (int j = 0; j < cols; j += 1):
+            a = a + 0.3719
+            if (a > 1.0):
+                a = a - 1.0
+            t[i, j] = scale * (a - 0.5)
+    return a
+
+ignite:
+    Tensor x = zeros(2048, 1024)
+    Tensor y = zeros(2048, 64)
+    Tensor w1 = zeros(1024, 1536)
+    Tensor w2 = zeros(1536, 64)
+    double a = fill(x, 2048, 1024, 0.0, 1.0)
+    a = fill(y, 2048, 64, a, 1.0)
+    a = fill(w1, 1024, 1536, a, 0.05)
+    a = fill(w2, 1536, 64, a, 0.05)
+    requires_grad(w1)
+    requires_grad(w2)
+    for (int step = 0; step < 50; step += 1):
+        Tensor h = relu(x @ w1)
+        Tensor out = sigmoid(h @ w2)
+        Tensor loss = mse_loss(out, y)
+        backward(loss)
+        print("step", step, loss[0, 0])
+        adam_step(w1, 0.0001)
+        adam_step(w2, 0.0001)
+    print("weights", w1[0, 0], w1[1000, 1500], w2[5, 7])
