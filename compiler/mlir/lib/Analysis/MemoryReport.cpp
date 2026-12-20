@@ -221,6 +221,11 @@ namespace
                     return flow(op->getOperands(), parent->getResults());
                 }
                 if (auto call = dyn_cast<func::CallOp>(op)) return visitCall(call);
+                if (auto fused = dyn_cast<nova::FusedOp>(op))  // its result's shape comes from the ops inside
+                {
+                    return flow(fused.getInputs(), fused.getBody().getArguments());
+                }
+                if (isa<nova::YieldOp>(op)) return flow(op->getOperands(), op->getParentOp()->getResults());
                 if (isa<scf::IfOp, ub::PoisonOp>(op)) return;  // an if's results come from its yields; poison is no tensor yet
                 if (isa<arith::SelectOp>(op))
                 {
@@ -492,6 +497,7 @@ namespace
                     }
                     for (Region& region : op.getRegions())
                     {
+                        if (isa<nova::FusedOp>(op)) break;  // no tensor is made inside one
                         for (Block& inner : region)
                         {
                             std::vector<Held> held = live;
@@ -574,6 +580,7 @@ namespace
                 Shapes shapes(f, {}, &symbols, nullptr);
                 SmallVector<std::string> lines;
                 f.walk([&](Operation* op) {
+                    if (isa<nova::FusedOp>(op->getParentOp())) return;  // no tensor is made inside one
                     for (Value v : allocated(op))
                     {
                         std::string line;
@@ -2317,12 +2324,13 @@ std::unique_ptr<Pass> nova::createMicroBatchPass(int64_t budget) { return std::m
 
 // The analyses read the program as it will run: cleaned up as --nova-to-llvm does, then with the reference counting that 
 // frees its tensors
-void nova::prepareForMemoryPasses(OpPassManager& pm)
+void nova::prepareForMemoryPasses(OpPassManager& pm, const FuseOptions& fuse)
 {
     pm.addPass(nova::createAutodiffPass());  // the backward pass, whose tensors count too
     pm.addPass(nova::createShardWeightsPass());  // ZeRO's stage 3: each weight's gathers, which count too
     pm.addPass(createCanonicalizerPass());
     pm.addPass(createCSEPass());
+    if (fuse.fuse) pm.addNestedPass<func::FuncOp>(nova::createFusePass(fuse.deviceMath));  // what it removes is not counted
     pm.addNestedPass<func::FuncOp>(nova::createFreeTensorsPass());
 }
 

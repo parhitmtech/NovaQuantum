@@ -12,6 +12,7 @@
 #else
 #include "cuda_on_host.h"
 #endif
+#include <dlfcn.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -136,6 +137,56 @@ void each(int64_t n, F f)
 }
 #endif
 
+// The kernels the compiler wrote come as PTX, which CUDA's driver compiles for its GPU when the program first runs one. The
+// driver's library is opened here, not linked, so that a program links on a machine without a GPU.
+#ifdef __CUDACC__
+struct Driver {
+    int (*load)(void** module, const void* ptx, unsigned options, void* names, void** values);
+    int (*find)(void** function, void* module, const char* name);
+    int (*launch)(void* function, unsigned gx, unsigned gy, unsigned gz, unsigned bx, unsigned by, unsigned bz,
+                  unsigned shared, cudaStream_t stream, void** arguments, void** extra);
+    int (*text)(int error, const char** text);
+
+    void check(int error, const char* what, const char* name)
+    {
+        if (!error) return;
+        const char* why = "an error";
+        text(error, &why);
+        fprintf(stderr, "nova: %s %s: %s\n", what, name, why);
+        exit(1);
+    }
+};
+
+Driver& driver()
+{
+    static Driver d = [] {
+        Driver d;
+        void* library = dlopen("libcuda.so.1", RTLD_NOW);
+        *(void**)&d.load = library ? dlsym(library, "cuModuleLoadDataEx") : nullptr;
+        *(void**)&d.find = library ? dlsym(library, "cuModuleGetFunction") : nullptr;
+        *(void**)&d.launch = library ? dlsym(library, "cuLaunchKernel") : nullptr;
+        *(void**)&d.text = library ? dlsym(library, "cuGetErrorString") : nullptr;
+        if (d.load && d.find && d.launch && d.text) return d;
+        fprintf(stderr, "nova: CUDA's driver (libcuda.so.1) could not be opened\n");
+        exit(1);
+    }();
+    return d;
+}
+
+// A kernel on this thread's GPU, found once. A thread has its own list, so none waits for another's.
+void* find_kernel(const char* ptx, const char* name)
+{
+    static thread_local std::map<const char*, void*> found, modules;
+    worker();  // the GPU, before anything is loaded on it
+    void*& kernel = found[name];
+    if (kernel) return kernel;
+    void*& module = modules[ptx];
+    if (!module) driver().check(driver().load(&module, ptx, 0, nullptr, nullptr), "compiling the program's kernels, for", name);
+    driver().check(driver().find(&kernel, module, name), "finding the kernel", name);
+    return kernel;
+}
+#endif
+
 // Every rank's buffer, to pass to a kernel
 const int MAX_RANKS = 16;
 struct Buffers {
@@ -147,6 +198,8 @@ struct Buffers {
 // ─── Memory ─────────────────────────────────────────────────────────────────
 
 extern "C" {
+
+void* nova_dev_alloc_raw(size_t bytes) { return take(bytes, 0); }
 
 void* nova_dev_alloc(size_t bytes)
 {
@@ -183,6 +236,30 @@ void nova_dev_host(void)
     if (!mine.busy) return;
     need(cudaStreamSynchronize(mine.stream), "the GPU's work");
     mine.busy = false;
+}
+
+void nova_dev_launch(int64_t n, NovaSlot* slots, int32_t count, NovaHostKernel host, const char* ptx, const char* name)
+{
+    if (n <= 0) return;
+#ifdef __CUDACC__
+    (void)host;
+    if (!ptx)
+    {
+        fprintf(stderr, "nova: the program has no kernels for a GPU: compile it with --gpu\n");
+        exit(1);
+    }
+    void* arguments[256];
+    for (int32_t k = 0; k < count; k++) arguments[k] = &slots[k];
+    void* kernel = find_kernel(ptx, name);
+    int64_t blocks = (n + 255) / 256;
+    driver().check(driver().launch(kernel, (unsigned)(blocks < 65536 ? blocks : 65536), 1, 1, 256, 1, 1, 0, worker().stream,
+                                   arguments, nullptr),
+                   "starting the kernel", name);
+#else
+    (void)count, (void)ptx, (void)name;
+    host(0, n, slots);
+#endif
+    worker().busy = true;
 }
 
 // ─── Ranks ──────────────────────────────────────────────────────────────────

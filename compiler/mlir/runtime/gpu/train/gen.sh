@@ -25,3 +25,18 @@ for n in 2 4; do
     one asm/mlp-tensor-$n mlp.nova --tensor-parallel=$n
 done
 one asm/mlp-zero3-4 mlp.nova --data-parallel=4 --zero=3
+# The same with the compiler's own kernels (docs/FUSION.md): this needs CUDA's libdevice here, not on the node
+for p in one data zero3 tensor; do
+    case $p in
+        one) set -- $RUN/zero.nova ;;
+        data) set -- $RUN/data-parallel.nova --data-parallel=4 ;;
+        zero3) set -- $RUN/zero.nova --data-parallel=4 --zero=3 ;;
+        tensor) set -- $RUN/tensor-parallel.nova --tensor-parallel=4 ;;
+    esac
+    one asm/check-$p-fused "$@" --fuse --gpu
+done
+one asm/check-fuse $RUN/fuse.nova
+one asm/check-fuse-fused $RUN/fuse.nova --fuse --gpu
+one asm/chain chain.nova
+one asm/chain-fused chain.nova --fuse --gpu
+one asm/mlp-1-fused mlp.nova --fuse --gpu

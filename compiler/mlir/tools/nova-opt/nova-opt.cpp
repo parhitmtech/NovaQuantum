@@ -29,6 +29,7 @@ int main(int argc, char** argv)
     mlir::DialectRegistry registry;
     registry.insert<nova::NovaDialect, mlir::arith::ArithDialect, mlir::func::FuncDialect, mlir::scf::SCFDialect,
                     mlir::ub::UBDialect, qnova::QNovaDialect, atom::AtomDialect, tile::TileDialect>();
+    nova::registerKernelTargets(registry);  // gpu, llvm and nvvm, for the kernels fusion writes
 
     return mlir::asMainReturnCode(mlir::MlirOptMain(argc, argv, "Nova's MLIR driver\n", registry));
 }

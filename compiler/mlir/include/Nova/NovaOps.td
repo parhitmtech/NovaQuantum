@@ -431,6 +431,34 @@ def Nova_MseLossGradOp : Nova_Op<"mse_loss_grad", [AllTypesMatch<["grad", "pred"
     let assemblyFormat = "$grad `,` $pred `,` $target attr-dict `:` qualified(type($result))";
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Fusion (docs/FUSION.md): element-wise ops that run as one kernel, one pass over the elements with nothing stored in
+// between. --nova-fuse makes them, and --nova-outline-kernels writes each one's kernel:
+//   %r = nova.fused(%a, %b, %k) : (!nova.tensor<f64>, !nova.tensor<f64>, f64) -> !nova.tensor<f64> {
+//   ^bb0(%x: !nova.tensor<f64>, %y: !nova.tensor<f64>, %s: f64):
+//     %0 = nova.scale %x, %s : !nova.tensor<f64>
+//     %1 = nova.add %0, %y : !nova.tensor<f64>
+//     nova.yield %1 : !nova.tensor<f64>
+//   }
+// The ops inside are the program's own, with their lines, so shapes and errors are worked out from them as before. Only
+// the result is allocated: the op does not have the effects of the ops inside it.
+// ─────────────────────────────────────────────────────────────────────────────
+
+def Nova_FusedOp : Nova_Op<"fused", [CanFail, IsolatedFromAbove, SingleBlock]> {
+    let summary = "element-wise ops run as one kernel";
+    let arguments = (ins Arg<Variadic<AnyType>, "", [MemRead]>:$inputs);
+    let results = (outs Res<Nova_TensorType, "a new tensor", [MemAlloc]>:$result);
+    let regions = (region SizedRegion<1>:$body);
+    let assemblyFormat = "`(` $inputs `)` attr-dict `:` functional-type(operands, results) $body";
+    let hasVerifier = 1;
+}
+
+def Nova_YieldOp : Nova_Op<"yield", [Pure, Terminator, HasParent<"FusedOp">]> {
+    let summary = "the tensor a nova.fused makes";
+    let arguments = (ins Nova_TensorType:$value);
+    let assemblyFormat = "$value attr-dict `:` qualified(type($value))";
+}
+
 // nova.print %t : !nova.tensor<f64>   (Nova's print and tensor_print: writes, so not Pure)
 def Nova_PrintOp : Nova_Op<"print"> {
     let summary = "print a value";

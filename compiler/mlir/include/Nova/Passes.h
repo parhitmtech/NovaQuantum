@@ -3,6 +3,7 @@
 #define NOVA_PASSES_H
 
 #include <memory>
+#include <string>
 
 #include "mlir/Pass/Pass.h"
 
@@ -19,9 +20,34 @@ std::unique_ptr<mlir::Pass> createAutodiffPass();
 // --nova-free-tensors: reference counting (nova.retain, nova.release), so each tensor is freed after its last use
 std::unique_ptr<mlir::Pass> createFreeTensorsPass();
 
-// The --nova-to-llvm pipeline: --nova-autodiff, canonicalize and CSE, --nova-free-tensors, --convert-nova-to-runtime, then MLIR's
-// conversions of scf, arith, cf, func and ub to the llvm dialect. pm runs on the module.
-void buildNovaToLLVMPipeline(mlir::OpPassManager& pm);
+// --nova-fuse: element-wise ops grouped into nova.fused (docs/FUSION.md), before --nova-free-tensors. deviceMath: whether
+// the kernels can call exp and tanh, which a GPU's get from a library of CUDA's
+std::unique_ptr<mlir::Pass> createFusePass(bool deviceMath = true);
+
+// --nova-outline-kernels, after --nova-free-tensors: each nova.fused as a kernel of its own and calls that launch it. The
+// kernel is written as a loop for the CPU and, given a GPU (sm_80), as a gpu.func too, in a module nova_kernels
+std::unique_ptr<mlir::Pass> createOutlineKernelsPass(std::string arch = "");
+
+// --nova-embed-kernels: the PTX of nova_kernels (a gpu.binary by then) as a string the program carries
+std::unique_ptr<mlir::Pass> createEmbedKernelsPass();
+
+// Whether the two pipelines below fuse, and for what
+struct FuseOptions
+{
+    bool fuse = false;
+    std::string arch;        // the GPU, as sm_80; none writes kernels for the CPU only
+    std::string toolkit;     // where CUDA is, for its library of device functions (exp, tanh)
+    bool deviceMath = true;  // false: that library was not found, so ops that need it are not fused
+};
+
+// Registers the three passes above, and the dialects of the kernels with what turns them into PTX
+void registerFusionPasses();
+void registerKernelTargets(mlir::DialectRegistry& registry);
+
+// The --nova-to-llvm pipeline: --nova-autodiff, canonicalize and CSE, fusion if asked for, --nova-free-tensors,
+// --convert-nova-to-runtime, then MLIR's conversions of scf, arith, cf, func and ub to the llvm dialect. pm runs on the
+// module.
+void buildNovaToLLVMPipeline(mlir::OpPassManager& pm, const FuseOptions& fuse = {});
 
 // Registers the passes above and the --nova-to-llvm pipeline with nova-opt's command line
 void registerPasses();
@@ -66,7 +92,7 @@ std::unique_ptr<mlir::Pass> createTensorParallelPass(int64_t ranks);
 std::unique_ptr<mlir::Pass> createShardWeightsPass();
 
 // Adds the passes the first four above need before them
-void prepareForMemoryPasses(mlir::OpPassManager& pm);
+void prepareForMemoryPasses(mlir::OpPassManager& pm, const FuseOptions& fuse = {});
 
 // Registers Nova's analyses (lib/Analysis) with nova-opt's command line
 void registerAnalysisPasses();

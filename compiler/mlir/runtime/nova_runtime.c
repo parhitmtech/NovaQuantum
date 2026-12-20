@@ -182,7 +182,7 @@ static void check_budget(int32_t line, int64_t bytes)
     nova_error(line, "R0012", message);
 }
 
-NovaTensor* nova_allocate(int32_t line, int32_t rank, const int64_t* shape)
+static NovaTensor* make_tensor(int32_t line, int32_t rank, const int64_t* shape, void* (*memory)(size_t))
 {
     int64_t size = 1, bytes;
     int huge = 0;  // more bytes than 64 bits count: over any budget
@@ -207,9 +207,14 @@ NovaTensor* nova_allocate(int32_t line, int32_t rank, const int64_t* shape)
     t->cols = rank == 0 ? 1 : shape[rank - 1];
     t->rows = 1;
     for (int32_t k = 0; k + 1 < rank; k++) t->rows *= shape[k];
-    t->data = (double*)nova_dev_alloc((size_t)t->size * sizeof(double));  // zeros
+    t->data = (double*)memory((size_t)t->size * sizeof(double));
     count_bytes(t->size * (int64_t)sizeof(double));
     return t;
+}
+
+NovaTensor* nova_allocate(int32_t line, int32_t rank, const int64_t* shape)
+{
+    return make_tensor(line, rank, shape, nova_dev_alloc);  // zeros
 }
 
 // A null tensor is a variable nothing was assigned to yet
@@ -392,6 +397,54 @@ NovaTensor* nova_add_scalar(int32_t line, NovaTensor* t, double k)
     return c;
 }
 #endif
+
+// ─── Kernels the compiler wrote ─────────────────────────────────────────────
+// A fused group of element-wise operations (docs/FUSION.md) is a few calls: nova_kernel_shape for each +, -, * and / in
+// it, which checks their shapes as the operations themselves do; its inputs, one by one; then nova_kernel_run.
+
+#define NOVA_MAX_INPUTS 64  // --nova-fuse's groups have fewer
+
+static _Thread_local NovaTensor* kernel_tensors[NOVA_MAX_INPUTS];
+static _Thread_local double kernel_numbers[NOVA_MAX_INPUTS];
+static _Thread_local int32_t kernel_tensor_count, kernel_number_count;
+
+// A tensor of a op b's shape: one of the two
+NovaTensor* nova_kernel_shape(int32_t line, int32_t op, NovaTensor* a, NovaTensor* b)
+{
+    if (op == '+' && a->rows == 1 && b->rows > 1)
+    {
+        NovaTensor* swap = a;
+        a = b;
+        b = swap;
+    }
+    char name[2] = {(char)op, 0};
+    nova_require_elementwise(line, name, a, b, op == '+' || op == '-');
+    return a;
+}
+
+int64_t nova_kernel_size(const NovaTensor* t) { return t->size; }
+void nova_kernel_tensor(NovaTensor* t) { kernel_tensors[kernel_tensor_count++] = t; }
+void nova_kernel_number(double x) { kernel_numbers[kernel_number_count++] = x; }
+
+// The group's result, of like's shape. The slots are in the order the kernel takes them (lib/Conversion/Kernels.cpp).
+NovaTensor* nova_kernel_run(int32_t line, const NovaTensor* like, NovaHostKernel host, const char* ptx, const char* name)
+{
+    NovaTensor* t = make_tensor(line, like->rank, like->shape, nova_dev_alloc_raw);
+    NovaSlot slots[3 + 3 * NOVA_MAX_INPUTS];
+    int32_t n = 0;
+    slots[n++].i = t->size;
+    slots[n++].i = t->cols;
+    slots[n++].p = t->data;
+    for (int32_t k = 0; k < kernel_tensor_count; k++)
+    {
+        slots[n++].p = kernel_tensors[k]->data;
+        slots[n++].i = kernel_tensors[k]->size == t->size;  // else a row, the same for every row of t
+    }
+    for (int32_t k = 0; k < kernel_number_count; k++) slots[n++].x = kernel_numbers[k];
+    kernel_tensor_count = kernel_number_count = 0;
+    nova_dev_launch(t->size, slots, n, host, ptx, name);
+    return t;
+}
 
 // ─── Autograd ───────────────────────────────────────────────────────────────
 // Each tensor's gradient, as the interpreter keeps one per tensor (autograd.cc).  --nova-autodiff writes the backward

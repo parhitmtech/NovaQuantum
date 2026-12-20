@@ -18,6 +18,7 @@
 // OpAdaptor), so a tensor operand arrives as the pointer.
 #include "Nova/Passes.h"
 
+#include "Nova/Lines.h"
 #include "Nova/NovaOps.h"
 #include "QNova/QNovaOps.h"
 #include "QNova/QNovaPasses.h"
@@ -26,6 +27,8 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Func/Transforms/FuncConversions.h"
+#include "mlir/Dialect/GPU/IR/GPUDialect.h"
+#include "mlir/Dialect/GPU/Transforms/Passes.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/SCF/Transforms/Patterns.h"
@@ -62,17 +65,7 @@ mlir::func::CallOp call_runtime(mlir::PatternRewriter& rewriter, mlir::Operation
     return rewriter.create<mlir::func::CallOp>(op->getLoc(), name, results, args);
 }
 
-// The Nova line an op came from (nova-lower gives every op its line), for the runtime's error messages
-int32_t line_of(mlir::Location loc)
-{
-    if (auto file = llvm::dyn_cast<mlir::FileLineColLoc>(loc)) return int32_t(file.getLine());
-    if (auto fused = llvm::dyn_cast<mlir::FusedLoc>(loc))  // CSE and canonicalize fuse the locations they merge
-    {
-        for (mlir::Location l : fused.getLocations())
-            if (int32_t line = line_of(l)) return line;
-    }
-    return 0;
-}
+using nova::line_of;
 
 mlir::Value i32(mlir::PatternRewriter& rewriter, mlir::Location loc, int32_t v)
 {
@@ -805,14 +798,29 @@ std::unique_ptr<mlir::Pass> nova::createConvertNovaToRuntimePass()
 }
 
 // nova, arith, scf and func, all the way to the llvm dialect: the input mlir-translate --mlir-to-llvmir takes
-void nova::buildNovaToLLVMPipeline(mlir::OpPassManager& pm)
+void nova::buildNovaToLLVMPipeline(mlir::OpPassManager& pm, const FuseOptions& fuse)
 {
     pm.addPass(nova::createAutodiffPass());  // the backward pass, as nova ops for everything after
     pm.addPass(mlir::createCanonicalizerPass());  // folds constants, and drops nova.check_divisor of one other than 0
     pm.addPass(mlir::createCSEPass());
+    if (fuse.fuse) pm.addNestedPass<mlir::func::FuncOp>(nova::createFusePass(fuse.deviceMath));
     pm.addNestedPass<mlir::func::FuncOp>(nova::createFreeTensorsPass());
+    if (fuse.fuse) pm.addPass(nova::createOutlineKernelsPass(fuse.arch));
+    if (fuse.fuse && !fuse.arch.empty())  // the GPU's kernels, down to PTX, by MLIR's own passes
+    {
+        mlir::OpPassManager& kernels = pm.nest<mlir::gpu::GPUModuleOp>();
+        kernels.addPass(mlir::createConvertSCFToCFPass());
+        kernels.addPass(mlir::createConvertGpuOpsToNVVMOps());  // arith and math too: math.exp is __nv_exp
+        kernels.addPass(mlir::createReconcileUnrealizedCastsPass());
+        mlir::GpuModuleToBinaryPassOptions binary;
+        binary.toolkitPath = fuse.toolkit;
+        binary.compilationTarget = "isa";  // PTX, which the driver compiles for its GPU
+        pm.addPass(mlir::createGpuModuleToBinaryPass(binary));
+        pm.addPass(nova::createEmbedKernelsPass());
+    }
     pm.addPass(nova::createConvertNovaToRuntimePass());
     pm.addPass(mlir::createConvertSCFToCFPass());  // scf.if, scf.while: blocks and branches
+    pm.addPass(mlir::createConvertMathToLibmPass());  // exp and tanh in kernels: the C library's, as the runtime's are
     pm.addPass(mlir::createArithToLLVMConversionPass());
     pm.addPass(mlir::createConvertControlFlowToLLVMPass());
     pm.addPass(mlir::createConvertFuncToLLVMPass());
@@ -825,6 +833,7 @@ void nova::registerPasses()
     mlir::PassRegistration<ConvertNovaToRuntime>();
     mlir::registerPass([] { return nova::createFreeTensorsPass(); });
     mlir::registerPass([] { return nova::createAutodiffPass(); });
+    nova::registerFusionPasses();
     mlir::PassPipelineRegistration<>("nova-to-llvm", "Lower a Nova program to the llvm dialect",
-                                     buildNovaToLLVMPipeline);
+                                     [](mlir::OpPassManager& pm) { nova::buildNovaToLLVMPipeline(pm); });
 }

@@ -62,6 +62,7 @@ namespace
             SmallVector<arith::SelectOp> selects;
             bool done = false;  // the pass has run on f before
             f.walk([&](Block* block) {
+                if (isa<nova::FusedOp>(block->getParentOp())) return;  // no tensor is made inside one
                 for (Value v : block->getArguments())
                 {
                     if (isTensor(v)) tensors.push_back(v);

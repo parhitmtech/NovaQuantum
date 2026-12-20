@@ -1,0 +1,24 @@
+# Element-wise work only, on 4096 x 4096 tensors: what fusing it is worth (docs/FUSION.md). One step is ten operations, so
+# ten passes over the GPU's memory without fusion and one with it. run_train_sol.sh times both.
+def step(Tensor x, Tensor y, Tensor bias) -> Tensor:
+    Tensor gate = sigmoid(x * 1.5 + bias)
+    Tensor mixed = gate * tanh_t(y) - x * 0.1
+    return relu(mixed + 0.25) * 0.9 + y
+
+ignite:
+    Tensor row = zeros(1, 4096)
+    Tensor bias = zeros(1, 4096)
+    double a = 0.0
+    for (int j = 0; j < 4096; j += 1):
+        a = a + 0.3719
+        if (a > 1.0):
+            a = a - 1.0
+        row[0, j] = a - 0.5
+        bias[0, j] = 0.5 * a
+    Tensor x = zeros(4096, 4096) + row
+    Tensor y = x * 0.5
+    for (int s = 0; s < 30; s += 1):
+        Tensor z = step(x, y, bias)
+        y = x * 1.0
+        x = z * 0.5
+        print("step", s, x[7, 11], x[4095, 4095])

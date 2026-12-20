@@ -16,6 +16,7 @@ extern "C" {
 // ─── Memory ─────────────────────────────────────────────────────────────────
 
 void* nova_dev_alloc(size_t bytes);  // zeros; the host can read and write it too, after nova_dev_host
+void* nova_dev_alloc_raw(size_t bytes);  // the same, not zeroed: for a result every element of which a kernel writes
 void nova_dev_free(void* p);         // null is fine; work already started on it still finishes
 void nova_dev_copy(void* to, const void* from, size_t bytes);
 void nova_dev_copy_rows(double* to, int64_t to_cols, const double* from, int64_t from_cols, int64_t cols, int64_t rows);
@@ -24,6 +25,19 @@ void nova_dev_fill(double* p, int64_t n, double value);
 
 // Before the host reads or writes a tensor: what this thread started is done
 void nova_dev_host(void);
+
+// ─── Kernels the compiler wrote (docs/FUSION.md) ────────────────────────────
+
+typedef union NovaSlot  // a kernel's argument
+{
+    int64_t i;
+    double x;
+    double* p;
+} NovaSlot;
+typedef void (*NovaHostKernel)(int64_t from, int64_t to, NovaSlot* slots);
+
+// Runs a kernel over n elements: host here, and on a GPU the function name of ptx, whose arguments are the slots
+void nova_dev_launch(int64_t n, NovaSlot* slots, int32_t count, NovaHostKernel host, const char* ptx, const char* name);
 
 // ─── Ranks ──────────────────────────────────────────────────────────────────
 
