@@ -35,6 +35,9 @@
 //   --gpu                                       link with the GPU runtime (runtime/gpu: make there first), so the
 //                                               circuits run on the GPU simulator; NOVA_GPU_RUNTIME and CUDA_HOME
 //                                               override where it and CUDA are
+//   --fuse                                      run chains of element-wise operations as one kernel each, which the
+//                                               compiler writes: for the CPU, and with --gpu as PTX too, for --gpu-arch
+//                                               (docs/FUSION.md)
 //
 // It is nova-lower | nova-opt --nova-to-llvm | mlir-translate --mlir-to-llvmir | clang, without the text in between:
 // the module stays in memory, so every op keeps the Nova line it came from, which the runtime's error messages
@@ -102,6 +105,8 @@ static cl::opt<double> fidelityBudget("fidelity-budget",
                                       cl::init(0));
 static cl::opt<bool> run("run", cl::desc("Compile in memory (JIT) and run, writing nothing"));
 static cl::opt<bool> gpu("gpu", cl::desc("Link with the GPU runtime (runtime/gpu): circuits run on the GPU"));
+static cl::opt<bool> fuse("fuse", cl::desc("Run chains of element-wise operations as one kernel each"));
+static cl::opt<std::string> gpuArch("gpu-arch", cl::desc("With --fuse and --gpu, the GPU to write kernels for"), cl::init("sm_80"));
 static cl::opt<bool> memoryReport("memory-report", cl::desc("Print each function's tensors and its peak memory"));
 static cl::opt<std::string> memoryBudget("memory-budget", cl::desc("An error if the tensors can need more than this"),
                                           cl::value_desc("8GiB"));
@@ -144,6 +149,7 @@ int main(int argc, char** argv)
     mlir::DialectRegistry registry;
     registry.insert<nova::NovaDialect, qnova::QNovaDialect, atom::AtomDialect, mlir::arith::ArithDialect,
                     mlir::func::FuncDialect, mlir::scf::SCFDialect, mlir::ub::UBDialect, tile::TileDialect>();
+    nova::registerKernelTargets(registry);
     mlir::MLIRContext context(registry);
     context.printOpOnDiagnostic(false);  // a pass's error names its line; the op printed after it is noise
     // MLIR's own errors (a circuit that does not import, an op that does not verify) read file:line:col: error: ...,
@@ -201,6 +207,19 @@ int main(int argc, char** argv)
         mlir::PassManager split(&context, mlir::ModuleOp::getOperationName());
         split.addPass(nova::createTensorParallelPass(tensorParallel));
         if (mlir::failed(split.run(*module))) return 1;
+    }
+
+    // Fusion (docs/FUSION.md): the GPU's exp and tanh are in a library of CUDA's; without it, ops that need them stay the
+    // runtime's
+    nova::FuseOptions fusion;
+    fusion.fuse = fuse;
+    if (fuse && gpu)
+    {
+        const char* home = std::getenv("CUDA_HOME");
+        std::string cuda = home ? home : "/usr/local/cuda";
+        fusion.arch = gpuArch;
+        fusion.deviceMath = llvm::sys::fs::exists(cuda + "/nvvm/libdevice/libdevice.10.bc");
+        if (fusion.deviceMath) fusion.toolkit = cuda;
     }
 
     // Data parallelism (docs/DISTRIBUTED.md, P2), first: every pass after sees one rank's share of each step
@@ -340,7 +359,7 @@ int main(int argc, char** argv)
     {
         mlir::PassManager fit(&context, mlir::ModuleOp::getOperationName());
         fit.addPass(nova::createMicroBatchPass(*budget - state));
-        nova::prepareForMemoryPasses(fit);
+        nova::prepareForMemoryPasses(fit, fusion);
         fit.addPass(nova::createRecomputePass(*budget - state));
         if (mlir::failed(fit.run(*module))) return 1;
     }
@@ -353,7 +372,7 @@ int main(int argc, char** argv)
     {
         mlir::OwningOpRef<mlir::ModuleOp> copy = module->clone();
         mlir::PassManager memory(&context, mlir::ModuleOp::getOperationName());
-        nova::prepareForMemoryPasses(memory);
+        nova::prepareForMemoryPasses(memory, fusion);
         if (memoryReport) memory.addPass(nova::createMemoryReportPass());
         if (budget) memory.addPass(nova::createMemoryBudgetPass(*budget));
         if (functionBudgets) memory.addPass(nova::createFunctionBudgetsPass());
@@ -374,7 +393,7 @@ int main(int argc, char** argv)
     // nova, arith, scf and func to the llvm dialect: the --nova-to-llvm pipeline, as nova-opt runs it. The pass
     // manager is anchored on the module, so the pipeline's passes run on this module, not on modules nested in it.
     mlir::PassManager pm(&context, mlir::ModuleOp::getOperationName());
-    nova::buildNovaToLLVMPipeline(pm);
+    nova::buildNovaToLLVMPipeline(pm, fusion);
     if (mlir::failed(pm.run(*module)))
     {
         llvm::errs() << "nova-compile: error: lowering to LLVM failed\n";
@@ -588,6 +607,7 @@ int main(int argc, char** argv)
         args.push_back(std::string("-L") + (cuda ? cuda : "/usr/local/cuda") + "/lib64");
         args.push_back("-lcudart");
         args.push_back("-lstdc++");
+        args.push_back("-ldl");  // the driver, which runs the kernels --fuse writes
     }
     else
         args.push_back(NOVA_RUNTIME);

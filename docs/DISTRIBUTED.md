@@ -557,7 +557,7 @@ the ranks' bookkeeping are shared, so a rank needs the same bytes on either.
 
 **One kernel an operation.** A thread computes one element of the result, adding its terms in the order the CPU does.
 Built with `EXACT=1` (no fused multiply-adds), matrix products should give the CPU's bits. These kernels were written by hand.
-The next step is for the compiler to write them, fusing several operations into one.
+The compiler writes its own for chains of element-wise operations, with `--fuse` ([FUSION.md](FUSION.md)).
 
 **Two streams a rank.** A rank has a thread that runs the program and one that sums gradients, and each has a stream on the
 rank's GPU. A bucket's sum waits for an event that says its gradients are written, then runs beside the rest of the
@@ -575,5 +575,4 @@ training step makes the same ones every time.
 CPU runtime's output and need the same memory. It does not test the ordering of streams, which needs a GPU:
 `gpu/train/run_train_sol.sh` is that run, and times a larger network on 1, 2 and 4 A100s.
 
-Left for later: single precision (numbers are doubles, as in the interpreter), faster matrix products, and kernels the
-compiler writes.
+Left for later: single precision (numbers are doubles, as in the interpreter), and faster matrix products.

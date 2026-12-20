@@ -4,6 +4,8 @@ add_mlir_library(NovaConversion
     NovaToRuntime.cpp
     FreeTensors.cpp
     Autodiff.cpp
+    Fuse.cpp
+    Kernels.cpp
 
     ADDITIONAL_HEADER_DIRS
     ${PROJECT_SOURCE_DIR}/include/Nova
@@ -20,6 +22,9 @@ add_mlir_library(NovaConversion
     MLIRSCFDialect
     MLIRUBDialect
     MLIRLLVMDialect
+    MLIRGPUDialect
+    MLIRMathDialect
+    MLIRNVVMDialect
     MLIRFuncTransforms
     MLIRSCFTransforms
     MLIRTransformUtils
@@ -31,5 +36,14 @@ add_mlir_library(NovaConversion
     MLIRControlFlowToLLVM
     MLIRFuncToLLVM
     MLIRUBToLLVM
+    MLIRMathToLibm
+    # the GPU kernels fusion writes, down to PTX
+    MLIRGPUToNVVMTransforms
+    MLIRGPUTransforms
+    MLIRNVVMTarget
+    MLIRNVVMToLLVMIRTranslation
+    MLIRGPUToLLVMIRTranslation
+    MLIRBuiltinToLLVMIRTranslation
+    MLIRLLVMToLLVMIRTranslation
     MLIRReconcileUnrealizedCasts
 )

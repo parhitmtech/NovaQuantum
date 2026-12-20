@@ -2,7 +2,9 @@
 # Training on a SOL node's GPUs (docs/DISTRIBUTED.md, G1): from this directory, `sbatch run_train_sol.sh`. The programs
 # in asm/ (gen.sh) are Nova's, compiled as one rank or split by the compiler; here they are linked with the GPU runtime.
 #   1. check: the test programs give the CPU's output, digit for digit, at every way of splitting them;
-#   2. speed: mlp.nova's time a step on one CPU core, then 1, 2 and 4 GPUs, and the same losses from all of them.
+#      with the kernels the compiler wrote (-fused) too;
+#   2. fusion: chain.nova, element-wise work only, with a kernel an operation and with one for all;
+#   3. speed: mlp.nova's time a step on one CPU core, then 1, 2 and 4 GPUs, and the same losses from all of them.
 # The output lands in nova-train-<job id>.out here.
 #SBATCH --job-name=nova-train
 #SBATCH --partition=public
@@ -39,6 +41,13 @@ for p in check-one check-data check-zero0 check-zero1 check-zero2 check-zero3 ch
     if "$W/$p-gpu-exact" > "$W/b" 2> "$W/err" && cmp -s "$W/a" "$W/b"; then echo "$p: the same"
     else echo "$p: DIFFERENT"; tail -3 "$W/err"; diff "$W/a" "$W/b" | head -6; status=1; fi
 done
+# The compiler's kernels, against the program without them on the CPU
+for p in check-fuse check-one check-data check-zero3 check-tensor; do
+    link $p cpu; link $p-fused gpu-exact
+    "$W/$p-cpu" > "$W/a" 2>/dev/null
+    if "$W/$p-fused-gpu-exact" > "$W/b" 2> "$W/err" && cmp -s "$W/a" "$W/b"; then echo "$p-fused: the same"
+    else echo "$p-fused: DIFFERENT"; tail -3 "$W/err"; diff "$W/a" "$W/b" | head -6; status=1; fi
+done
 
 # A program's lines with the time each came, and then the median time between two steps' losses
 timed() {  # name, program, seconds at most
@@ -48,11 +57,18 @@ timed() {  # name, program, seconds at most
     [ -s "$W/gaps" ] || { echo "$1: no steps"; tail -3 "$W/err"; status=1; return; }
     awk -v n="$1" '{t[NR] = $1} END {printf "%-15s %10.2f ms a step (median of %d)\n", n, t[int((NR + 1) / 2)], NR}' "$W/gaps"
 }
+echo; echo "== chain.nova: ten element-wise operations a step on 4096 x 4096 doubles"
+for p in chain chain-fused; do
+    link $p gpu; timed $p "$W/$p-gpu" 120
+    NOVA_MEMORY=1 "$W/$p-gpu" 2>&1 >/dev/null | grep -o 'peak [0-9]* bytes' || true
+done
+cmp -s "$W/chain.out" "$W/chain-fused.out" && echo "the same numbers" || { echo "OTHER numbers"; status=1; }
+
 echo; echo "== mlp.nova: 1024 -> 1536 -> 64, 2048 examples, Adam, in double precision"
 link mlp-1 cpu; timed "one CPU core" "$W/mlp-1-cpu" 90
-for p in mlp-1 mlp-data-2 mlp-data-4 mlp-zero3-4 mlp-tensor-2 mlp-tensor-4; do link $p gpu; timed $p "$W/$p-gpu" 120; done
+for p in mlp-1 mlp-1-fused mlp-data-2 mlp-data-4 mlp-zero3-4 mlp-tensor-2 mlp-tensor-4; do link $p gpu; timed $p "$W/$p-gpu" 120; done
 echo
-for p in "one CPU core" mlp-data-2 mlp-data-4 mlp-zero3-4 mlp-tensor-2 mlp-tensor-4; do
+for p in "one CPU core" mlp-1-fused mlp-data-2 mlp-data-4 mlp-zero3-4 mlp-tensor-2 mlp-tensor-4; do
     # the lines both printed: a run stopped by its time limit has fewer
     n=$(cat "$W/mlp-1.out" | wc -l); m=$(cat "$W/$p.out" | wc -l); [ "$m" -lt "$n" ] && n=$m
     if [ "$n" -gt 0 ] && cmp -s <(head -n "$n" "$W/mlp-1.out") <(head -n "$n" "$W/$p.out"); then

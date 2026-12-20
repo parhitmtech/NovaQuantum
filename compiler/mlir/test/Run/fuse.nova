@@ -1,0 +1,51 @@
+# Chains of element-wise operations as one kernel each (docs/FUSION.md): the same numbers, in less memory
+# RUN: nova-compile %s -o %t.plain
+# RUN: nova-compile %s --fuse -o %t.fused
+# RUN: env NOVA_MEMORY=1 %t.plain > %t.want 2> %t.memory
+# RUN: env NOVA_MEMORY=1 %t.fused > %t.got 2>> %t.memory
+# RUN: diff %t.want %t.got
+# RUN: FileCheck %s < %t.memory
+# CHECK: peak 1456 bytes, 0 never freed
+# CHECK: peak 1120 bytes, 0 never freed
+#
+# The GPU's kernels: CUDA's exp and tanh may not be here, so only whether they are PTX is checked
+# RUN: nova-compile %s --fuse --gpu --emit=llvm-ir | FileCheck %s --check-prefix=PTX
+# PTX: @nova_kernels_ptx = {{.*}}.target sm_80{{.*}}.visible .entry nova_kernel_0(
+def chain(Tensor x, Tensor row, Tensor y) -> Tensor:
+    Tensor a = x * 3.0 + row
+    Tensor b = sigmoid(a - y) * tanh_t(y)
+    return relu(b / (y * y + 1.0)) - 0.25
+
+def fill(Tensor t, int rows, int cols, double from_a) -> double:
+    double a = from_a
+    for (int i = 0; i < rows; i += 1):
+        for (int j = 0; j < cols; j += 1):
+            a = a + 0.3719
+            if (a > 1.0):
+                a = a - 1.0
+            t[i, j] = 3.0 * (a - 0.5)
+    return a
+
+ignite:
+    Tensor x = zeros(5, 7)
+    Tensor y = zeros(5, 7)
+    Tensor row = zeros(1, 7)
+    double a = fill(x, 5, 7, 0.0)
+    a = fill(y, 5, 7, a)
+    a = fill(row, 1, 7, a)
+    print(chain(x, row, y))
+    print(chain(row, row, row))
+    Tensor r = row * 2.0
+    print(r + (x - y) * 0.5)
+    Tensor k = x * 2.0
+    x[0, 0] = 100.0
+    print(k + y)
+    Tensor w = ones(7, 3) * 0.3
+    requires_grad(w)
+    for (int s = 0; s < 4; s += 1):
+        Tensor out = sigmoid(x @ w)
+        Tensor loss = mse_loss(out, ones(5, 3) * 0.2)
+        backward(loss)
+        print(loss[0, 0])
+        grad_step(w, 0.05)
+    print(w)

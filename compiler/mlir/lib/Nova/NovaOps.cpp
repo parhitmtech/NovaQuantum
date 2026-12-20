@@ -29,6 +29,17 @@ LogicalResult nova::CheckDivisorOp::canonicalize(CheckDivisorOp op, PatternRewri
     return success();
 }
 
+// What is inside takes the op's inputs and gives its result
+LogicalResult nova::FusedOp::verify()
+{
+    Block& body = getBody().front();
+    if (body.getArgumentTypes() != getInputs().getTypes()) return emitOpError("has a body that takes other types than it is given");
+    auto yield = llvm::dyn_cast<nova::YieldOp>(body.back());
+    if (!yield) return emitOpError("has a body that does not end in nova.yield");
+    if (yield.getValue().getType() != getResult().getType()) return emitOpError("yields another type than its result's");
+    return success();
+}
+
 // A NovaDB call reads and writes the indexes, may stop the program, reads its tensors and makes its tensor results
 void nova::VdbOp::getEffects(
     SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>& effects)

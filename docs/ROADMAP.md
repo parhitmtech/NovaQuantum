@@ -295,7 +295,7 @@ first token 11x sooner with prefill, every request the CPU's tokens exactly. Lef
 one).
 
 **P1–P5**, distributed training and inference ([DISTRIBUTED.md](DISTRIBUTED.md)), are closed. Now: **G1**, training on
-GPUs, then kernels the compiler writes. **E** comes after.
+GPUs, and **G2**, kernels the compiler writes ([FUSION.md](FUSION.md)). **E** comes after.
 
 **P1 is closed.** Collectives across the GPUs of one node by a ring of our own: the schedule in plain C, checked on
 the CPU in CI for 1 to 8 ranks, and a CUDA transport in which each GPU reads its neighbor's memory over NVLink, in
@@ -334,7 +334,12 @@ all-gather within each node: exact on 2 nodes of 2 A100s, at 85% of NCCL's rate 
 Left for later: GPUDirect RDMA, and training programs across nodes.
 
 **G1, training on GPUs, is in testing.** Each rank of a program the compiler splits computes on its own GPU, through a
-second runtime with a kernel for each tensor operation. Next, the compiler writes those kernels itself and fuses them.
+second runtime with a kernel for each tensor operation.
+
+**G2, kernels the compiler writes, is in testing.** With `--fuse`, chains of element-wise operations become one kernel each,
+written by the compiler as a CPU loop and as PTX from one description of the arithmetic. On one CPU core an element-wise
+program runs 2.8 times faster in 40% less memory, with the same bits. The GPU's kernels assemble and link, and wait for their
+first run on an A100. Left for later: fusing matrix products and sums, and single precision, which a language model needs.
 
 **E. A Triton backend for a simulated accelerator.**
 - A small accelerator defined for the project: a scratchpad memory, a DMA engine between it and main memory, a

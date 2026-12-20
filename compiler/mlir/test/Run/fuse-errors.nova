@@ -1,0 +1,16 @@
+# A shape error inside a fused group is the operation's own, at its line
+# RUN: nova-compile %s --fuse --emit=llvm-ir | FileCheck %s --check-prefix=FUSED
+# FUSED: define {{.*}}@nova_kernel_0
+# RUN: nova-compile %s --fuse -o %t
+# RUN: not %t 2>&1 | FileCheck %s
+# CHECK: before
+# CHECK: fuse-errors.nova:[[@LINE+6]]: runtime error[R0003]: '*' needs tensors of the same shape, got (2, 3) and (3, 2)
+# CHECK-NOT: after
+ignite:
+    Tensor a = ones(2, 3)
+    Tensor b = ones(3, 2)
+    print("before")
+    Tensor c = (a * 2.0 + 1.0) * b
+    Tensor d = c + a
+    print(d)
+    print("after")

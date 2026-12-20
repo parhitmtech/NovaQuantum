@@ -678,6 +678,9 @@ memory budgets that choose ZeRO-style sharding, tensor parallelism as a compiler
   counterparts over MPI: on 2 nodes of 2 A100s, 10.9 GB/s against NCCL's 12.8. Every result is exact.
 - **G1: training on GPUs, in testing.** With `nova-compile --gpu`, each rank of a data-parallel or tensor-parallel training
   program computes on a GPU of its own. It is checked without a GPU in CI; its first run on A100s is next.
+- **G2: kernels the compiler writes, in testing** ([FUSION.md](docs/FUSION.md)). With `nova-compile --fuse`, a chain of
+  element-wise operations runs as one kernel, a CPU loop or PTX. On one CPU core an element-wise program is 2.8 times
+  faster in 40% less memory, with the same numbers to the last bit. The PTX has not run on a GPU yet.
 
 **Next.** A Triton backend for a simulated AI accelerator (E).
 

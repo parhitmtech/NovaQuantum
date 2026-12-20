@@ -252,6 +252,21 @@ gradient checkpointing~\cite{chen2016}. \emph{Micro-batching} splits the batch: 
 batch size, the compiler solves it for the largest batch that fits. Quantum programs count against the same budget,
 since a statevector of $n$ qubits needs $2^n \times 16$ bytes.
 
+\subsection{Fusing element-wise operations}
+\label{sec:fusion}
+
+Run one at a time, the operations of $\mathrm{relu}(3x + y)$ each read and write whole tensors, two of which are used once.
+With \texttt{--fuse}, a pass on the \texttt{nova} dialect groups such a chain into one operation. A group grows backward
+from its last operation: the producer of an operand joins if it is element-wise, if all its uses are in the group, and if
+nothing in between writes a tensor, so each group has one result and no cycle can arise. The original operations stay
+inside the group, from which the memory analysis above derives its result's size, and the runtime checks shapes operation
+by operation, so an error names the same source line as without fusion.
+
+Each group is then lowered to a kernel by one routine that emits the scalar arithmetic, used once inside a loop for the CPU
+and once inside a GPU function that MLIR's \texttt{gpu} and \texttt{nvvm} dialects take to PTX. The operations keep the
+runtime's formulas and order, without fused multiply-adds, so results should be equal to the bit on either. A compiled
+program carries both versions and links with either runtime. Matrix products and reductions are not fused yet.
+
 \subsection{Quantum circuits: the \texttt{qnova} dialect}
 \label{sec:quantum}
 
@@ -519,6 +534,14 @@ compiler knows the number of qubits alive at once and allocates the whole statev
 A100 this matters: growing a statevector from 31 to 32 qubits needs the old and new states at once, 96\,GiB, more than
 the GPU has, while the 64\,GiB final state fits. Allocated once, the 32-qubit circuit runs, with 65{,}965\,MiB in use
 at its peak; grown qubit by qubit, it runs out of memory.
+
+\subsection{Fusion}
+
+On a program of element-wise work only, about ten operations a step on $4096 \times 4096$ tensors of doubles, one core of a
+laptop CPU (Core Ultra 7 155H) takes 54.9\,s without fusion and 19.9\,s with it (medians of three runs), $2.8\times$
+faster, and peak memory falls from 671 to 403\,MB. Every test program prints the same result fused, to the last bit,
+including those split over 2 and 4 ranks. The GPU kernels are accepted by NVIDIA's assembler for the A100 and the H100 but
+have not yet been run on a GPU.
 
 \subsection{Quantum circuits}
 

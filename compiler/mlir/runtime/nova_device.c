@@ -6,6 +6,7 @@
 #include <string.h>
 
 void* nova_dev_alloc(size_t bytes) { return calloc(bytes ? bytes : 1, 1); }
+void* nova_dev_alloc_raw(size_t bytes) { return malloc(bytes ? bytes : 1); }
 void nova_dev_free(void* p) { free(p); }
 void nova_dev_copy(void* to, const void* from, size_t bytes) { memcpy(to, from, bytes); }
 void nova_dev_zero(void* p, size_t bytes) { memset(p, 0, bytes); }
@@ -25,4 +26,10 @@ void nova_dev_fill(double* p, int64_t n, double value)
 void nova_dev_copy_rows(double* to, int64_t to_cols, const double* from, int64_t from_cols, int64_t cols, int64_t rows)
 {
     for (int64_t i = 0; i < rows; i++) memcpy(to + i * to_cols, from + i * from_cols, (size_t)cols * sizeof(double));
+}
+
+void nova_dev_launch(int64_t n, NovaSlot* slots, int32_t count, NovaHostKernel host, const char* ptx, const char* name)
+{
+    (void)count, (void)ptx, (void)name;
+    host(0, n, slots);
 }
