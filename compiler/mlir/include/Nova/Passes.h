@@ -9,6 +9,10 @@
 
 namespace nova
 {
+// --convert-graph-to-nova (docs/GRAPH_IR.md): the graph dialect's ops tidied while they are pure, then lowered to nova
+// ops, so the passes below see nova ops only. Nothing changes in a program without graph ops.
+std::unique_ptr<mlir::Pass> createConvertGraphToNovaPass();
+
 // --convert-nova-to-runtime: nova ops become calls to Nova's C runtime (runtime/nova_runtime.c), and @main returns
 // an i32, as C's main does
 std::unique_ptr<mlir::Pass> createConvertNovaToRuntimePass();

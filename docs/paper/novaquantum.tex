@@ -267,6 +267,20 @@ and once inside a GPU function that MLIR's \texttt{gpu} and \texttt{nvvm} dialec
 runtime's formulas and order, without fused multiply-adds, so results should be equal to the bit on either. A compiled
 program carries both versions and links with either runtime. Matrix products and reductions are not fused yet.
 
+\subsection{A graph IR for tensors}
+\label{sec:graphir}
+
+A \texttt{nova} tensor is a buffer that \texttt{nova.set} may change, so two equal matrix products are two tensors that
+may later differ, and merging them needs a proof that neither is written. The \texttt{graph} dialect instead writes tensor
+programs as pure operations on MLIR's \texttt{tensor} values, as XLA's HLO does, with shapes in the types and \texttt{?} for
+sizes known only at run time. Each operation's shape rule infers its result type, and broadcasting is explicit, so a
+mismatch is a compile-time error. Rewrites are admitted only if they give the same bits for every input, NaN and $-0$
+included: $x \cdot 1$ and $x + (-0)$ fold, but $x + 0$ does not, since $-0 + 0 = +0$, and $(x a) b$ is not reassociated.
+A lowering pass first tidies the graph while it is pure (folding, merging equal operations, removing unused ones) and then
+emits \texttt{nova} operations, so autodiff, fusion and memory budgets are unchanged. At the border, an imported tensor is
+copied only if the function may write a tensor, and an exported value hands over its own tensor only if nothing else can
+observe it.
+
 \subsection{Quantum circuits: the \texttt{qnova} dialect}
 \label{sec:quantum}
 
@@ -541,7 +555,9 @@ On a program of element-wise work only, about ten operations a step on $4096 \ti
 laptop CPU (Core Ultra 7 155H) takes 54.9\,s without fusion and 19.9\,s with it (medians of three runs), $2.8\times$
 faster, and peak memory falls from 671 to 403\,MB. Every test program prints the same result fused, to the last bit,
 including those split over 2 and 4 ranks. The GPU kernels are accepted by NVIDIA's assembler for the A100 and the H100 but
-have not yet been run on a GPU.
+have not yet been run on a GPU. A training-style step written in the \texttt{graph} dialect
+(Section~\ref{sec:graphir}) gives the same bits as the same step in \texttt{nova} operations, unfused, fused and in the JIT,
+with every tensor freed.
 
 \subsection{Quantum circuits}
 

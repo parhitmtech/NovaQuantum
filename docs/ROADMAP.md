@@ -294,8 +294,9 @@ first token 11x sooner with prefill, every request the CPU's tokens exactly. Lef
 (15% of the time) into the kernel that reads it, and FlashAttention for long prompts (prefill rows attend one by
 one).
 
-**P1–P5**, distributed training and inference ([DISTRIBUTED.md](DISTRIBUTED.md)), are closed. Now: **G1**, training on
-GPUs, and **G2**, kernels the compiler writes ([FUSION.md](FUSION.md)). **E** comes after.
+**P1–P5**, distributed training and inference ([DISTRIBUTED.md](DISTRIBUTED.md)), are closed. **G1**, training on
+GPUs, and **G2**, kernels the compiler writes ([FUSION.md](FUSION.md)), wait for their first GPU run. Now: **R**, a tensor
+compiler. **E** comes after.
 
 **P1 is closed.** Collectives across the GPUs of one node by a ring of our own: the schedule in plain C, checked on
 the CPU in CI for 1 to 8 ranks, and a CUDA transport in which each GPU reads its neighbor's memory over NVLink, in
@@ -340,6 +341,19 @@ second runtime with a kernel for each tensor operation.
 written by the compiler as a CPU loop and as PTX from one description of the arithmetic. On one CPU core an element-wise
 program runs 2.8 times faster in 40% less memory, with the same bits. The GPU's kernels assemble and link, and wait for their
 first run on an A100. Left for later: fusing matrix products and sums, and single precision, which a language model needs.
+
+**R. A tensor compiler**, in place of a G3. Development first; the GPU runs (G1, G2, R4, R7) come together later.
+- **R1, a graph IR, is in testing** ([GRAPH_IR.md](GRAPH_IR.md)). The `graph` dialect: pure operations on MLIR's
+  `tensor` values, shapes checked when compiling, rewrites that keep every bit, merging of equal operations, and a
+  lowering to `nova` ops that copies at the border only when a tensor could change. A graph step gives the nova ops'
+  bits exactly, plain, fused and in the JIT.
+- R2: graphs captured from Nova programs (`nova-compile --graph`), with the same output.
+- R3: the operations a Llama-style model needs: f32, softmax, RMSNorm, reductions along an axis, reshape,
+  broadcasting, SiLU, RoPE and embedding lookup.
+- R4: code generation through MLIR's `linalg`: tiling, fusing matrix products and reductions, CPU loops and PTX.
+- R5: models brought in from PyTorch through `torch.export`.
+- R6: rewriting by equality saturation, and proofs that a tensor-parallel split computes the same function.
+- R7: autotuning of tile sizes and schedules.
 
 **E. A Triton backend for a simulated accelerator.**
 - A small accelerator defined for the project: a scratchpad memory, a DMA engine between it and main memory, a
