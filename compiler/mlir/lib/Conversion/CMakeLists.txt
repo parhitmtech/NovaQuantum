@@ -6,15 +6,18 @@ add_mlir_library(NovaConversion
     Autodiff.cpp
     Fuse.cpp
     Kernels.cpp
+    GraphToNova.cpp
 
     ADDITIONAL_HEADER_DIRS
     ${PROJECT_SOURCE_DIR}/include/Nova
 
     DEPENDS
     MLIRNovaOpsIncGen
+    MLIRGraphOpsIncGen
 
     LINK_LIBS PUBLIC
     MLIRNova
+    MLIRGraph
     MLIRQNova
     MLIRAtom
     MLIRArithDialect

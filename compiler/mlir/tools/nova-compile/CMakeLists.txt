@@ -9,6 +9,7 @@ target_link_libraries(nova-compile PRIVATE
     MLIRQNova
     MLIRAtom
     MLIRTile
+    MLIRGraph
     NovaQASM
     MLIRParser
     MLIRPass

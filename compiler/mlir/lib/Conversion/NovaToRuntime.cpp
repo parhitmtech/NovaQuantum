@@ -800,6 +800,7 @@ std::unique_ptr<mlir::Pass> nova::createConvertNovaToRuntimePass()
 // nova, arith, scf and func, all the way to the llvm dialect: the input mlir-translate --mlir-to-llvmir takes
 void nova::buildNovaToLLVMPipeline(mlir::OpPassManager& pm, const FuseOptions& fuse)
 {
+    pm.addPass(nova::createConvertGraphToNovaPass());  // graphs, as nova ops for everything after
     pm.addPass(nova::createAutodiffPass());  // the backward pass, as nova ops for everything after
     pm.addPass(mlir::createCanonicalizerPass());  // folds constants, and drops nova.check_divisor of one other than 0
     pm.addPass(mlir::createCSEPass());
@@ -833,6 +834,7 @@ void nova::registerPasses()
     mlir::PassRegistration<ConvertNovaToRuntime>();
     mlir::registerPass([] { return nova::createFreeTensorsPass(); });
     mlir::registerPass([] { return nova::createAutodiffPass(); });
+    mlir::registerPass([] { return nova::createConvertGraphToNovaPass(); });
     nova::registerFusionPasses();
     mlir::PassPipelineRegistration<>("nova-to-llvm", "Lower a Nova program to the llvm dialect",
                                      [](mlir::OpPassManager& pm) { nova::buildNovaToLLVMPipeline(pm); });

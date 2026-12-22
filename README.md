@@ -681,8 +681,12 @@ memory budgets that choose ZeRO-style sharding, tensor parallelism as a compiler
 - **G2: kernels the compiler writes, in testing** ([FUSION.md](docs/FUSION.md)). With `nova-compile --fuse`, a chain of
   element-wise operations runs as one kernel, a CPU loop or PTX. On one CPU core an element-wise program is 2.8 times
   faster in 40% less memory, with the same numbers to the last bit. The PTX has not run on a GPU yet.
+- **R1: a graph IR, in testing** ([GRAPH_IR.md](docs/GRAPH_IR.md)). The `graph` dialect writes tensor programs as
+  graphs of pure operations on values, with shapes checked when compiling and only rewrites that keep every bit. It
+  lowers to Nova's ops, and a graph step gives the same bits as the same step written in them.
 
-**Next.** A Triton backend for a simulated AI accelerator (E).
+**Next.** The rest of the tensor compiler (R2 to R7: capture from Nova programs, Llama's operations, `linalg` code
+generation, `torch.export`, equality saturation, autotuning), then a Triton backend for a simulated AI accelerator (E).
 
 The full plan is in [docs/ROADMAP.md](docs/ROADMAP.md).
 

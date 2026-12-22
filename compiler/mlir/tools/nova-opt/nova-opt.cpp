@@ -16,6 +16,7 @@
 #include "Atom/AtomDialect.h"
 #include "Atom/AtomPasses.h"
 #include "Tile/TileDialect.h"
+#include "Graph/GraphDialect.h"
 
 int main(int argc, char** argv)
 {
@@ -25,10 +26,10 @@ int main(int argc, char** argv)
     qnova::registerPasses();           // compiling circuits for a neutral-atom machine
     atom::registerPasses();            // ... down to its timed hardware instructions
 
-    // The dialects a .mlir file may use: nova, and the upstream ones Nova lowers to (docs/DESIGN.md, C2)
+    // The dialects a .mlir file may use: nova, graph (docs/GRAPH_IR.md), and the upstream ones Nova lowers to (docs/DESIGN.md, C2)
     mlir::DialectRegistry registry;
     registry.insert<nova::NovaDialect, mlir::arith::ArithDialect, mlir::func::FuncDialect, mlir::scf::SCFDialect,
-                    mlir::ub::UBDialect, qnova::QNovaDialect, atom::AtomDialect, tile::TileDialect>();
+                    mlir::ub::UBDialect, qnova::QNovaDialect, atom::AtomDialect, tile::TileDialect, graph::GraphDialect>();
     nova::registerKernelTargets(registry);  // gpu, llvm and nvvm, for the kernels fusion writes
 
     return mlir::asMainReturnCode(mlir::MlirOptMain(argc, argv, "Nova's MLIR driver\n", registry));

@@ -57,6 +57,7 @@
 #include "Atom/AtomPasses.h"
 #include "Tile/TileDialect.h"
 #include "Tile/TileOps.h"
+#include "Graph/GraphDialect.h"
 #include "mlir/Transforms/Passes.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -148,7 +149,8 @@ int main(int argc, char** argv)
     // parsed as it is
     mlir::DialectRegistry registry;
     registry.insert<nova::NovaDialect, qnova::QNovaDialect, atom::AtomDialect, mlir::arith::ArithDialect,
-                    mlir::func::FuncDialect, mlir::scf::SCFDialect, mlir::ub::UBDialect, tile::TileDialect>();
+                    mlir::func::FuncDialect, mlir::scf::SCFDialect, mlir::ub::UBDialect, tile::TileDialect,
+                    graph::GraphDialect>();
     nova::registerKernelTargets(registry);
     mlir::MLIRContext context(registry);
     context.printOpOnDiagnostic(false);  // a pass's error names its line; the op printed after it is noise
@@ -194,6 +196,13 @@ int main(int argc, char** argv)
                                                                     : "--bucket takes a size such as 25MiB or 1KiB")
                                                 << "\n";
             return 1;
+    }
+
+    // Graphs (docs/GRAPH_IR.md) become nova ops before anything else, so every pass after sees the program as before
+    {
+        mlir::PassManager graphs(&context, mlir::ModuleOp::getOperationName());
+        graphs.addPass(nova::createConvertGraphToNovaPass());
+        if (mlir::failed(graphs.run(*module))) return 1;
     }
 
     // Tensor parallelism (P4), first, like data parallelism; the two together are not built yet
