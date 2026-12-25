@@ -343,11 +343,14 @@ program runs 2.8 times faster in 40% less memory, with the same bits. The GPU's 
 first run on an A100. Left for later: fusing matrix products and sums, and single precision, which a language model needs.
 
 **R. A tensor compiler**, in place of a G3. Development first; the GPU runs (G1, G2, R4, R7) come together later.
-- **R1, a graph IR, is in testing** ([GRAPH_IR.md](GRAPH_IR.md)). The `graph` dialect: pure operations on MLIR's
+- **R1, a graph IR, is done** ([GRAPH_IR.md](GRAPH_IR.md)). The `graph` dialect: pure operations on MLIR's
   `tensor` values, shapes checked when compiling, rewrites that keep every bit, merging of equal operations, and a
   lowering to `nova` ops that copies at the border only when a tensor could change. A graph step gives the nova ops'
   bits exactly, plain, fused and in the JIT.
-- R2: graphs captured from Nova programs (`nova-compile --graph`), with the same output.
+- **R2, graphs captured from Nova programs, is in testing** ([GRAPH_IR.md](GRAPH_IR.md)). `nova-compile --graph`
+  turns tensor operations whose shapes the memory analysis proves fit into graph operations, after autodiff, cut at
+  each write, then tidies and lowers them. Every test program prints the same with it; where work repeats, it is done
+  once (a training step: 26 operations to 24, peak memory 4,024 to 3,640 bytes).
 - R3: the operations a Llama-style model needs: f32, softmax, RMSNorm, reductions along an axis, reshape,
   broadcasting, SiLU, RoPE and embedding lookup.
 - R4: code generation through MLIR's `linalg`: tiling, fusing matrix products and reductions, CPU loops and PTX.

@@ -7,9 +7,11 @@ add_mlir_library(NovaAnalysis
 
     DEPENDS
     MLIRNovaOpsIncGen
+    MLIRGraphOpsIncGen
 
     LINK_LIBS PUBLIC
     MLIRNova 
+    MLIRGraph
     MLIRFuncDialect
     MLIRArithDialect
     MLIRSCFDialect

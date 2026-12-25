@@ -15,8 +15,9 @@ def Graph_Tensor : RankedTensorOf<[F32, F64]>;
 // ─────────────────────────────────────────────────────────────────────────────
 
 // %v = graph.import %t : !nova.tensor<f64> -> tensor<?x?xf64>
-// The value a Nova tensor holds here. Not pure: it reads the tensor, so it stays after the writes before it. Its sizes
-// are ?, since Nova's are known only at run time, and the rank is taken as given (2: R2 checks it).
+// The value a Nova tensor holds here. Not pure: it reads the tensor, so it stays after the writes before it. A matrix;
+// a size in its type is a promise nothing checks at run time, as tensor.cast's is, so only --nova-capture-graphs, which
+// proves the shapes, writes one. Written by hand, the sizes are ?.
 def Graph_ImportOp : Graph_Op<"import", [MemoryEffects<[MemRead]>]> {
     let summary = "the value a Nova tensor holds";
     let arguments = (ins AnyType:$tensor);

@@ -4,11 +4,12 @@
 // makes a tensor of its own.
 //
 // The border needs care, because a value never changes and a Nova tensor can:
-//   - graph.import is the tensor itself when nothing in the function can write a tensor, and a copy otherwise, so a
-//     later nova.set cannot reach the value;
-//   - graph.export is the value's own tensor when nothing else can see it: a nova op made it, and the export is its only
-//     use, in the same block (in a loop, one value could be exported many times). Otherwise it is a copy, so changing the
-//     export changes neither the value, nor another export of it, nor the tensor imported.
+//   - graph.import is the tensor itself when nothing can write a tensor while the graph still reads it (from the import
+//     to the last graph op that depends on it), and a copy otherwise, so a nova.set in between cannot reach the value;
+//   - graph.export is the value's own tensor when no one can tell: a graph op made it, in the same block (in a loop, one
+//     value could be exported many times), and either every use of the export only reads it, or it is the value's only
+//     export and nothing can write a tensor while the graph still reads the value. Otherwise it is a copy, so changing
+//     the export changes neither the value, nor another export of it, nor the tensor imported.
 #include "Graph/GraphOps.h"
 #include "Nova/NovaOps.h"
 #include "Nova/Passes.h"
@@ -22,30 +23,89 @@
 
 using namespace mlir;
 
+// Whether anything in op can change a tensor: an op that writes one, or writes without saying what, or a call
+bool nova::mayWriteTensors(Operation* op)
+{
+    return op
+        ->walk([](Operation* op) {
+            if (llvm::isa<func::CallOp>(op)) return WalkResult::interrupt();
+            auto effects = llvm::dyn_cast<MemoryEffectOpInterface>(op);
+            if (!effects) return WalkResult::advance();
+            SmallVector<MemoryEffects::EffectInstance> list;
+            effects.getEffects(list);
+            for (const MemoryEffects::EffectInstance& effect : list)
+            {
+                if (!llvm::isa<MemoryEffects::Write>(effect.getEffect())) continue;
+                if (llvm::isa<nova::RuntimeErrorResource>(effect.getResource())) continue;  // stopping is not writing
+                Value value = effect.getValue();
+                if (!value || llvm::isa<nova::TensorType>(value.getType())) return WalkResult::interrupt();
+            }
+            return WalkResult::advance();
+        })
+        .wasInterrupted();
+}
+
 namespace
 {
     bool isGraphOp(Operation* op) { return llvm::isa<graph::GraphDialect>(op->getDialect()); }
 
-    // Whether anything in fn can change a tensor: an op that writes one, or writes without saying what, or a call
-    bool mayWriteTensors(Operation* fn)
+    // Whether something may write a tensor, from the op from on, while value's tensor is still read: an op between from
+    // and the last graph op that reads it, in from's block (an op in a region counts as the op that holds it, a loop say,
+    // with everything in it). Lowered, value's tensor is read by its graph users, and by those of a broadcast of it, which
+    // may take the row as it is (rowTaken); every other graph op makes a tensor of its own.
+    bool writtenWhileRead(Operation* from, Value value)
     {
-        return fn
-            ->walk([](Operation* op) {
-                if (llvm::isa<func::CallOp>(op)) return WalkResult::interrupt();
-                auto effects = llvm::dyn_cast<MemoryEffectOpInterface>(op);
-                if (!effects) return WalkResult::advance();
-                SmallVector<MemoryEffects::EffectInstance> list;
-                effects.getEffects(list);
-                for (const MemoryEffects::EffectInstance& effect : list)
-                {
-                    if (!llvm::isa<MemoryEffects::Write>(effect.getEffect())) continue;
-                    if (llvm::isa<nova::RuntimeErrorResource>(effect.getResource())) continue;  // stopping is not writing
-                    Value value = effect.getValue();
-                    if (!value || llvm::isa<nova::TensorType>(value.getType())) return WalkResult::interrupt();
-                }
-                return WalkResult::advance();
-            })
-            .wasInterrupted();
+        SmallVector<Operation*> readers;
+        for (Operation* user : value.getUsers())
+        {
+            readers.push_back(user);
+            if (llvm::isa<graph::BroadcastRowsOp>(user)) llvm::append_range(readers, user->getUsers());
+        }
+        Block* block = from->getBlock();
+        Operation* last = from;
+        for (Operation* reader : readers)
+        {
+            if (!isGraphOp(reader) || llvm::isa<graph::ExportOp>(reader)) continue;
+            Operation* at = block->findAncestorOpInBlock(*reader);
+            if (!at) return true;
+            if (last->isBeforeInBlock(at)) last = at;
+        }
+        for (Operation* op = from->getNextNode(); op != last->getNextNode(); op = op->getNextNode())
+        {
+            if (nova::mayWriteTensors(op)) return true;
+        }
+        return false;
+    }
+
+    // Whether every use of an export only reads it: a nova op that writes neither it nor a tensor it does not name.
+    // Anything else could change it, or pass it on to what does (a call, a return, a select, a loop's yield).
+    bool onlyRead(graph::ExportOp op)
+    {
+        return llvm::all_of(op->getUsers(), [&](Operation* user) {
+            auto effects = llvm::dyn_cast<MemoryEffectOpInterface>(user);
+            if (!effects || !llvm::isa<nova::NovaDialect>(user->getDialect())) return false;
+            SmallVector<MemoryEffects::EffectInstance> list;
+            effects.getEffects(list);
+            return llvm::none_of(list, [&](const MemoryEffects::EffectInstance& effect) {
+                if (!llvm::isa<MemoryEffects::Write>(effect.getEffect())) return false;
+                if (llvm::isa<nova::RuntimeErrorResource>(effect.getResource())) return false;  // stopping is not writing
+                return !effect.getValue() || effect.getValue() == op.getResult();
+            });
+        });
+    }
+
+    // Whether an export can hand over its value's own tensor. A graph op must have made it (an import's is the program's),
+    // in the export's block (in a loop, one value could be exported many times). Then exports that are only read share
+    // it, as nothing changes it; and one that may be written has it if it is the value's only export and nothing can
+    // write the tensor while the graph still reads the value.
+    bool owns(graph::ExportOp op)
+    {
+        Value value = op.getValue();
+        Operation* maker = value.getDefiningOp();
+        if (!maker || llvm::isa<graph::ImportOp>(maker) || maker->getBlock() != op->getBlock()) return false;
+        if (onlyRead(op)) return true;
+        auto exports = llvm::count_if(value.getUsers(), [](Operation* user) { return llvm::isa<graph::ExportOp>(user); });
+        return exports == 1 && !writtenWhileRead(op, value);
     }
 
     // A copy of a Nova tensor, bit for bit: x * 1.0 is x for every double
@@ -138,29 +198,34 @@ namespace
 
     struct Import : OpConversionPattern<graph::ImportOp>
     {
-        using OpConversionPattern::OpConversionPattern;
+        Import(const TypeConverter& types, MLIRContext* context, const llvm::DenseSet<Operation*>& copied)
+            : OpConversionPattern(types, context), copied(copied) {}
+
         LogicalResult matchAndRewrite(graph::ImportOp op, OpAdaptor adaptor, ConversionPatternRewriter& rewriter) const override
         {
             Value tensor = adaptor.getTensor();
-            if (mayWriteTensors(op->getParentOfType<func::FuncOp>())) tensor = copy(rewriter, op.getLoc(), tensor);
+            if (copied.contains(op)) tensor = copy(rewriter, op.getLoc(), tensor);
             rewriter.replaceOp(op, tensor);
             return success();
         }
+
+        const llvm::DenseSet<Operation*>& copied;  // those writtenWhileRead finds, before lowering changes the graph
     };
 
     struct Export : OpConversionPattern<graph::ExportOp>
     {
-        using OpConversionPattern::OpConversionPattern;
+        Export(const TypeConverter& types, MLIRContext* context, const llvm::DenseSet<Operation*>& copied)
+            : OpConversionPattern(types, context), copied(copied) {}
+
         LogicalResult matchAndRewrite(graph::ExportOp op, OpAdaptor adaptor, ConversionPatternRewriter& rewriter) const override
         {
             Value tensor = adaptor.getValue();
-            Operation* maker = op.getValue().getDefiningOp();
-            bool own = maker && !llvm::isa<graph::ImportOp>(maker) && op.getValue().hasOneUse() &&
-                       maker->getBlock() == op->getBlock();
-            if (!own) tensor = copy(rewriter, op.getLoc(), tensor);
+            if (copied.contains(op)) tensor = copy(rewriter, op.getLoc(), tensor);
             rewriter.replaceOp(op, tensor);
             return success();
         }
+
+        const llvm::DenseSet<Operation*>& copied;  // those owns refuses
     };
 
     // Equal pure graph ops in one block become the first of them
@@ -261,6 +326,13 @@ namespace
             }
 
             // Lower
+            llvm::DenseSet<Operation*> copied;
+            module.walk([&](Operation* op) {
+                auto import = llvm::dyn_cast<graph::ImportOp>(op);
+                auto exported = llvm::dyn_cast<graph::ExportOp>(op);
+                if ((import && writtenWhileRead(import, import.getResult())) || (exported && !owns(exported)))
+                    copied.insert(op);
+            });
             TypeConverter types;
             types.addConversion([](Type type) { return type; });
             types.addConversion([](RankedTensorType type) -> Type {
@@ -270,7 +342,8 @@ namespace
             target.addIllegalDialect<graph::GraphDialect>();
             target.markUnknownOpDynamicallyLegal([](Operation*) { return true; });
             RewritePatternSet patterns(context);
-            patterns.add<Import, Export, RowWise<graph::AddOp, nova::AddOp>, RowWise<graph::SubOp, nova::SubOp>,
+            patterns.add<Import, Export>(types, context, copied);
+            patterns.add<RowWise<graph::AddOp, nova::AddOp>, RowWise<graph::SubOp, nova::SubOp>,
                          Direct<graph::MulOp, nova::MulOp>, Direct<graph::DivOp, nova::DivOp>,
                          Direct<graph::ReluOp, nova::ReluOp>, Direct<graph::SigmoidOp, nova::SigmoidOp>,
                          Direct<graph::TanhOp, nova::TanhOp>, Direct<graph::MulScalarOp, nova::ScaleOp>,

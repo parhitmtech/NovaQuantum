@@ -1,7 +1,7 @@
 # The graph IR: tensor programs as graphs of values
 
 The `graph` dialect writes a tensor program as a graph of pure operations on values, the way XLA's HLO and PyTorch's FX
-graphs do. It is R1 of the [roadmap](ROADMAP.md): the level that later steps capture programs into (R2, R5), rewrite
+graphs do. It is R1 of the [roadmap](ROADMAP.md): the level that later steps capture programs into (R2 below, R5), rewrite
 (R6) and generate kernels from (R4).
 
 ```mlir
@@ -65,20 +65,65 @@ a broadcast row becomes Nova's add of the row itself, without the full-size temp
 
 The border needs care, because a value never changes and a Nova tensor can:
 
-- `graph.import` is the tensor itself if nothing in the function can write a tensor (no write, no call), and a copy
-  otherwise, so a later `nova.set` cannot change the value;
-- `graph.export` hands over the value's own tensor if nothing else can see it: a graph operation made it, the export is
-  its only use, and in the same block (in a loop, one value could be exported many times). Otherwise it is a copy.
+- `graph.import` is the tensor itself unless something may write a tensor between the import and the last graph
+  operation that reads it; then it is a copy, so a `nova.set` in between cannot change the value;
+- `graph.export` hands over the value's own tensor when no one can tell: a graph operation made it, in the same block
+  (in a loop, one value could be exported many times), and either every use of the export is a nova operation that only
+  reads it, or it is the value's only export and nothing may write a tensor while the graph still reads the value.
+  Otherwise it is a copy. A returned export, or one given to a call, is never shared: the caller could write it.
 
 `test/Run/graph.mlir` runs a training-style step as a graph and as the same nova ops, plain, fused and in the JIT, and
 counts the elements that differ in any bit: none, with every tensor freed.
 
+## Capturing graphs from Nova programs (R2)
+
+```
+nova-compile prog.nova --graph -o prog
+```
+
+`--nova-capture-graphs` (in `lib/Analysis/MemoryReport.cpp`, beside the shape analysis it reads) turns ordinary Nova
+tensor code into graph operations, then `--convert-graph-to-nova` tidies and lowers them again. It runs after autodiff,
+so the backward pass is captured too, and before fusion and the memory analysis, which see the program as it will run.
+
+```python
+def step(Tensor x, Tensor w, Tensor b) -> Tensor:
+    Tensor h = relu(x @ w + b)
+    Tensor g = relu(x @ w + b)
+    return h + g
+```
+
+Without `--graph` this is seven tensor operations; with it, four, as the two `relu(x @ w + b)` are one. The program prints
+what it printed before.
+
+- **Only what is proved.** The memory budgets' shape analysis gives each tensor's sizes as formulas in what is known only
+  at run time (`n x 128`). An operation is captured if, in every run of its function the analysis follows from `main`,
+  its operands are matrices of doubles whose sizes agree as formulas, so it cannot fail. An operation that could fail
+  stays a nova operation with its run-time error, which is also what makes removing an unused graph operation safe.
+  A function the analysis cannot follow at every call, such as one that calls itself, is not captured.
+- **The same forms as Nova's runtime.** `x + row` and `row + x` become a `broadcast_rows` and an add, `x - row` likewise;
+  `row - x`, which the runtime rejects, is left to reject it.
+- **Known sizes in the types.** Where every call agrees on a size, the import's type has it (`tensor<4x3xf64>`), and
+  `?` elsewhere. A size in an import's type is a promise nothing checks at run time, as `tensor.cast`'s is, so only the
+  capture pass writes one.
+- **Writes cut the graph.** A value is read as a graph value up to the next operation that may write a tensor, an
+  in-place all-reduce included. After it the tensor is imported again, so the read sees the write.
+- **Exports.** Each captured operation's result is exported just after it, and every use outside the graph reads the
+  export; exports nothing uses are removed.
+
+`test/Run/graph-capture.nova` trains a small network with and without `--graph`, plain, fused and in the JIT: the same
+output, every tensor freed, and a lower peak (3,640 bytes against 4,024). Every test and example program that compiles
+prints the same with `--graph`.
+
 ## Limits
 
-- Graphs are written in `.mlir` only; capturing them from Nova programs is R2.
 - Only `f64` runs, since Nova's runtime holds doubles; `f32` parses and checks.
-- `graph.import` gives a matrix (`tensor<?x?xf64>`), as Nova's tensors are rank 2.
+- Imports are matrices, as Nova's tensors are rank 2 here; batched (rank 3) products are not captured.
 - A graph value is used only by graph operations, so it cannot be passed to a function, returned, or carried through
   a loop; `graph.export` it first.
-- An unused graph operation is removed, so a shape error it would have raised at run time is not raised.
-- A call counts as a possible write, so it makes every import in its function a copy.
+- In a hand-written graph, an unused graph operation is removed, so a shape error it would have raised at run time is not
+  raised. Captured graphs have none that could fail.
+- An operation that does not say what it does to memory (`nova.print`) counts as one that may write an export it is
+  given, so that export is a copy.
+- Inside a loop, a tensor is imported again rather than the import before the loop reused, so equal operations inside
+  and outside the loop are not merged.
+- Few test programs repeat work, so most compile to what they did; time has not been measured.
