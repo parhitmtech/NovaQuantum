@@ -13,6 +13,14 @@ namespace nova
 // ops, so the passes below see nova ops only. Nothing changes in a program without graph ops.
 std::unique_ptr<mlir::Pass> createConvertGraphToNovaPass();
 
+// --nova-capture-graphs (docs/GRAPH_IR.md, R2): nova ops whose shapes the analysis proves fit, as graph ops, for
+// --convert-graph-to-nova to tidy and lower back. It runs after autodiff, with nova-compile --graph.
+std::unique_ptr<mlir::Pass> createCaptureGraphsPass();
+
+// Whether anything in op (the op itself, or one in its regions) can change a tensor: a write to one, a write that does not
+// say to what, or a call
+bool mayWriteTensors(mlir::Operation* op);
+
 // --convert-nova-to-runtime: nova ops become calls to Nova's C runtime (runtime/nova_runtime.c), and @main returns
 // an i32, as C's main does
 std::unique_ptr<mlir::Pass> createConvertNovaToRuntimePass();
@@ -35,13 +43,14 @@ std::unique_ptr<mlir::Pass> createOutlineKernelsPass(std::string arch = "");
 // --nova-embed-kernels: the PTX of nova_kernels (a gpu.binary by then) as a string the program carries
 std::unique_ptr<mlir::Pass> createEmbedKernelsPass();
 
-// Whether the two pipelines below fuse, and for what
+// Whether the two pipelines below capture graphs and fuse, and for what
 struct FuseOptions
 {
     bool fuse = false;
     std::string arch;        // the GPU, as sm_80; none writes kernels for the CPU only
     std::string toolkit;     // where CUDA is, for its library of device functions (exp, tanh)
     bool deviceMath = true;  // false: that library was not found, so ops that need it are not fused
+    bool graph = false;      // --graph: tensor code captured as graphs and tidied, after autodiff (R2)
 };
 
 // Registers the three passes above, and the dialects of the kernels with what turns them into PTX

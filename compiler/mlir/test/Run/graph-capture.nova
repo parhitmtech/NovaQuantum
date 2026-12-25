@@ -1,0 +1,63 @@
+# Tensor code captured as graphs (docs/GRAPH_IR.md, R2): with --graph, alone, fused and in the JIT, a program prints what
+# it prints without, and frees every tensor
+# RUN: nova-compile %s -o %t.plain
+# RUN: nova-compile %s --graph -o %t.graph
+# RUN: nova-compile %s --graph --fuse -o %t.fused
+# RUN: env NOVA_MEMORY=1 %t.plain > %t.want 2> %t.memory
+# RUN: env NOVA_MEMORY=1 %t.graph > %t.got 2>> %t.memory
+# RUN: env NOVA_MEMORY=1 %t.fused > %t.fused.got 2>> %t.memory
+# RUN: diff %t.want %t.got
+# RUN: diff %t.want %t.fused.got
+# RUN: nova-compile %s --graph --run > %t.jit.got
+# RUN: diff %t.want %t.jit.got
+# RUN: FileCheck %s < %t.memory
+# CHECK: peak [[PLAIN:[0-9]+]] bytes, 0 never freed
+# CHECK: peak [[GRAPH:[0-9]+]] bytes, 0 never freed
+# CHECK: peak {{[0-9]+}} bytes, 0 never freed
+
+# Numbers between -0.5 and 0.5, the same every run
+def fill(int rows, int cols, double start) -> Tensor:
+    Tensor t = zeros(rows, cols)
+    double a = start
+    for (int i = 0; i < rows; i += 1):
+        for (int j = 0; j < cols; j += 1):
+            a = a + 0.3719
+            if (a > 1.0):
+                a = a - 1.0
+            t[i, j] = a - 0.5
+    return t
+
+# The same product twice, a bias row on either side of +, and one on the right of -
+def block(Tensor x, Tensor w, Tensor b) -> Tensor:
+    Tensor h = tanh_t(x @ w + b)
+    Tensor g = sigmoid(b + x @ w)
+    return h * g - b
+
+ignite:
+    Tensor x = fill(8, 4, 0.1)
+    Tensor w1 = fill(4, 6, 0.2)
+    Tensor b1 = fill(1, 6, 0.3)
+    Tensor w2 = fill(6, 1, 0.4)
+    Tensor y = fill(8, 1, 0.5)
+    print(block(x, w1, b1))
+    # a write between two reads of x: the second read sees it
+    Tensor before = relu(x) * 2.0
+    x[0, 0] = 3.0
+    Tensor after = relu(x) * 2.0
+    print(after - before)
+    # a write to a value made in the graph: what reads it after sees the write
+    Tensor scaled = relu(x) * 1.5
+    scaled[1, 1] = -4.0
+    print(scaled + x)
+    requires_grad(w1)
+    requires_grad(w2)
+    for (int step = 0; step < 4; step += 1):
+        Tensor h = tanh_t(x @ w1 + b1) * sigmoid(b1 + x @ w1)
+        Tensor out = sigmoid(h @ w2)
+        Tensor loss = mse_loss(out, y)
+        backward(loss)
+        print("step", step, loss[0, 0])
+        adam_step(w1, 0.01)
+        adam_step(w2, 0.01)
+    print(w1)
+    print(w2.T)

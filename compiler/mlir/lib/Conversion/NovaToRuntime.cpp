@@ -802,6 +802,11 @@ void nova::buildNovaToLLVMPipeline(mlir::OpPassManager& pm, const FuseOptions& f
 {
     pm.addPass(nova::createConvertGraphToNovaPass());  // graphs, as nova ops for everything after
     pm.addPass(nova::createAutodiffPass());  // the backward pass, as nova ops for everything after
+    if (fuse.graph)  // tensor code as graphs (R2), tidied, and nova ops again
+    {
+        pm.addPass(nova::createCaptureGraphsPass());
+        pm.addPass(nova::createConvertGraphToNovaPass());
+    }
     pm.addPass(mlir::createCanonicalizerPass());  // folds constants, and drops nova.check_divisor of one other than 0
     pm.addPass(mlir::createCSEPass());
     if (fuse.fuse) pm.addNestedPass<mlir::func::FuncOp>(nova::createFusePass(fuse.deviceMath));

@@ -95,3 +95,81 @@ func.func @row_first(%t: !nova.tensor<f64>) -> !nova.tensor<f64> {
     %out = graph.export %s : tensor<?x?xf64> -> !nova.tensor<f64>
     return %out : !nova.tensor<f64>
 }
+
+// -----
+
+// The tensor changes only after the graph's last read of it, so nothing is copied
+// CHECK-LABEL: func.func @written_after
+// CHECK-SAME: (%[[T:.*]]: !nova.tensor<f64>
+func.func @written_after(%t: !nova.tensor<f64>, %i: index, %v: f64) -> !nova.tensor<f64> {
+    // CHECK-NOT: nova.scale
+    // CHECK: %[[Y:.*]] = nova.tanh %[[T]]
+    // CHECK-NEXT: nova.set %{{.*}}, %[[T]]
+    // CHECK-NEXT: return %[[Y]]
+    %x = graph.import %t : !nova.tensor<f64> -> tensor<?x?xf64>
+    %y = graph.tanh %x : tensor<?x?xf64>
+    %out = graph.export %y : tensor<?x?xf64> -> !nova.tensor<f64>
+    nova.set %v, %t[%i, %i] : !nova.tensor<f64>
+    return %out : !nova.tensor<f64>
+}
+
+// -----
+
+// One export of a value the graph reads again: its own tensor, as nothing writes one in between; once something may, a
+// copy
+// CHECK-LABEL: func.func @read_again
+func.func @read_again(%t: !nova.tensor<f64>, %i: index, %v: f64) -> (!nova.tensor<f64>, !nova.tensor<f64>) {
+    // CHECK-NOT: nova.scale
+    // CHECK: %[[Y:.*]] = nova.tanh
+    // CHECK-NEXT: %[[Z:.*]] = nova.relu %[[Y]]
+    // CHECK-NEXT: return %[[Y]], %[[Z]]
+    %x = graph.import %t : !nova.tensor<f64> -> tensor<?x?xf64>
+    %y = graph.tanh %x : tensor<?x?xf64>
+    %a = graph.export %y : tensor<?x?xf64> -> !nova.tensor<f64>
+    %z = graph.relu %y : tensor<?x?xf64>
+    %b = graph.export %z : tensor<?x?xf64> -> !nova.tensor<f64>
+    return %a, %b : !nova.tensor<f64>, !nova.tensor<f64>
+}
+
+// CHECK-LABEL: func.func @written_between
+func.func @written_between(%t: !nova.tensor<f64>, %i: index, %v: f64) -> !nova.tensor<f64> {
+    // CHECK: %[[Y:.*]] = nova.tanh
+    // CHECK-NEXT: arith.constant 1.0
+    // CHECK-NEXT: %[[A:.*]] = nova.scale %[[Y]]
+    // CHECK-NEXT: nova.set %{{.*}}, %[[A]]
+    // CHECK-NEXT: nova.relu %[[Y]]
+    %x = graph.import %t : !nova.tensor<f64> -> tensor<?x?xf64>
+    %y = graph.tanh %x : tensor<?x?xf64>
+    %a = graph.export %y : tensor<?x?xf64> -> !nova.tensor<f64>
+    nova.set %v, %a[%i, %i] : !nova.tensor<f64>
+    %z = graph.relu %y : tensor<?x?xf64>
+    %b = graph.export %z : tensor<?x?xf64> -> !nova.tensor<f64>
+    return %b : !nova.tensor<f64>
+}
+
+// -----
+
+// Exports that only nova ops read share the value's tensor, however many. One returned, or given to an op that does not
+// say what it does to memory (nova.print), is a copy.
+// CHECK-LABEL: func.func @shared
+func.func @shared(%t: !nova.tensor<f64>) -> (!nova.tensor<f64>, !nova.tensor<f64>) {
+    // CHECK: %[[Y:.*]] = nova.tanh
+    // CHECK-NEXT: %[[S:.*]] = nova.sigmoid %[[Y]]
+    // CHECK-NEXT: %[[R:.*]] = nova.relu %[[Y]]
+    // CHECK-NEXT: arith.constant 1.0
+    // CHECK-NEXT: %[[P:.*]] = nova.scale %[[Y]]
+    // CHECK-NEXT: nova.print %[[P]]
+    // CHECK-NEXT: arith.constant 1.0
+    // CHECK-NEXT: %[[C:.*]] = nova.scale %[[Y]]
+    // CHECK-NEXT: return %[[C]], %[[S]]
+    %x = graph.import %t : !nova.tensor<f64> -> tensor<?x?xf64>
+    %y = graph.tanh %x : tensor<?x?xf64>
+    %a = graph.export %y : tensor<?x?xf64> -> !nova.tensor<f64>
+    %s = nova.sigmoid %a : !nova.tensor<f64>
+    %b = graph.export %y : tensor<?x?xf64> -> !nova.tensor<f64>
+    %r = nova.relu %b : !nova.tensor<f64>
+    %p = graph.export %y : tensor<?x?xf64> -> !nova.tensor<f64>
+    nova.print %p : !nova.tensor<f64>
+    %c = graph.export %y : tensor<?x?xf64> -> !nova.tensor<f64>
+    return %c, %s : !nova.tensor<f64>, !nova.tensor<f64>
+}

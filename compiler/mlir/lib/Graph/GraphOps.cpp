@@ -170,15 +170,15 @@ LogicalResult BroadcastRowsOp::inferReturnTypes(MLIRContext*, std::optional<Loca
 
 // ─── Checks ─────────────────────────────────────────────────────────────────
 
-// A Nova tensor of the value's element type, whose sizes are not known here
+// A Nova tensor of the value's element type, as a matrix. A size in the type is a promise, as tensor.cast's is: nothing
+// checks it when the program runs, so only --nova-capture-graphs, which proves it, gives one.
 LogicalResult ImportOp::verify()
 {
     auto from = llvm::dyn_cast<nova::TensorType>(getTensor().getType());
     auto to = getResult().getType();
     if (!from) return emitOpError("imports a Nova tensor, not ") << getTensor().getType();
     if (from.getElementType() != to.getElementType()) return emitOpError("cannot change the element type");
-    if (to.getRank() != 2 || to.hasStaticShape() || to.getNumDynamicDims() != 2)
-        return emitOpError("gives a matrix of sizes known at run time, tensor<?x?x") << to.getElementType() << ">";
+    if (to.getRank() != 2) return emitOpError("gives a matrix, as Nova's tensors are");
     return success();
 }
 

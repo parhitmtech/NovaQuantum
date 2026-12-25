@@ -21,6 +21,7 @@
 
 #include <string>
 
+#include "Graph/GraphOps.h"
 #include "Nova/NovaOps.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -42,6 +43,8 @@
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Transforms/Passes.h"
 #include "llvm/Support/Format.h"
+#include <map>
+#include <tuple>
 
 using namespace mlir;
 using nova::SizeExpr;
@@ -2308,6 +2311,250 @@ namespace
     };
 }
 
+// --nova-capture-graphs (docs/GRAPH_IR.md, R2): tensor code as graphs. Each nova op whose shapes the analysis above proves
+// fit becomes its graph op, so --convert-graph-to-nova can merge, fold and remove while the values are pure, then lower
+// them back:
+//   - proved in every run of the function the analysis follows from @main: matrices of doubles whose sizes agree as
+//     formulas, so the op cannot fail. That is what makes removing one nothing uses safe: it had no error to give;
+//   - a value is read as a graph value in the stretch of its block where it was made, up to the next op that may write a
+//     tensor (a segment). After that the tensor is imported afresh, as the program may have changed it;
+//   - every use outside the graph reads an export, placed just after the op it replaces.
+namespace
+{
+    // How an add, sub, mul or div combines its operands: as they are, or with a row repeated over the other's rows
+    enum class Form { Whole, RowRight, RowLeft };
+
+    std::optional<Dims> matrixIn(const Shapes& shapes, Value v)
+    {
+        Shape s = shapes.shape(v);
+        if (!s || s->size() != 2) return std::nullopt;
+        return s;
+    }
+
+    // How op can be a graph op in one run of its function, if its shapes are proved to fit
+    std::optional<Form> proved(Operation* op, const Shapes& shapes)
+    {
+        if (op->getNumResults() != 1 || !isTensor(op->getResult(0))) return std::nullopt;
+        if (!cast<nova::TensorType>(op->getResult(0).getType()).getElementType().isF64()) return std::nullopt;
+        if (isa<nova::ReluOp, nova::SigmoidOp, nova::TanhOp, nova::ScaleOp, nova::AddScalarOp, nova::TransposeOp,
+                nova::SumRowsOp>(op))
+        {
+            return matrixIn(shapes, op->getOperand(0)) ? std::optional(Form::Whole) : std::nullopt;
+        }
+        if (!isa<nova::AddOp, nova::SubOp, nova::MulOp, nova::DivOp, nova::MatmulOp, nova::MseLossOp,
+                 nova::BroadcastRowsOp>(op))
+        {
+            return std::nullopt;
+        }
+        std::optional<Dims> a = matrixIn(shapes, op->getOperand(0)), b = matrixIn(shapes, op->getOperand(1));
+        if (!a || !b) return std::nullopt;
+        auto rowOf = [](const Dims& row, const Dims& m) { return row[0].value() == 1 && row[1] == m[1]; };
+        if (isa<nova::MatmulOp>(op)) return (*a)[1] == (*b)[0] ? std::optional(Form::Whole) : std::nullopt;
+        if (isa<nova::BroadcastRowsOp>(op)) return rowOf(*a, *b) ? std::optional(Form::Whole) : std::nullopt;
+        if (*a == *b) return Form::Whole;
+        if (isa<nova::AddOp, nova::SubOp>(op) && rowOf(*b, *a)) return Form::RowRight;
+        if (isa<nova::AddOp>(op) && rowOf(*a, *b)) return Form::RowLeft;  // Nova's add takes a row on either side
+        return std::nullopt;
+    }
+
+    using Runs = DenseMap<Operation*, SmallVector<Shapes*, 1>>;
+
+    // Every analysis of each function, from @main's down through the calls it follows
+    void collectRuns(Shapes* shapes, Runs& runs)
+    {
+        runs[shapes->f].push_back(shapes);
+        shapes->f.walk([&](func::CallOp call) {
+            if (Shapes* inside = shapes->callee(call)) collectRuns(inside, runs);
+        });
+    }
+
+    // Whether every run of f is among its analyses: f is @main, or each use of it is a call that every analysis of a
+    // covered caller follows. Calls in a cycle are not followed, so a function that calls itself is not covered.
+    bool covered(func::FuncOp f, ModuleOp module, Runs& runs, DenseMap<Operation*, bool>& known)
+    {
+        if (auto it = known.find(f); it != known.end()) return it->second;
+        known[f] = false;  // while deciding: a call back to f is not followed
+        bool yes = f.getSymName() == "main";
+        std::optional<SymbolTable::UseRange> uses = SymbolTable::getSymbolUses(f, module);
+        if (!yes && uses && !uses->empty())
+        {
+            yes = true;
+            for (const SymbolTable::SymbolUse& use : *uses)
+            {
+                auto call = dyn_cast<func::CallOp>(use.getUser());
+                auto caller = call ? call->getParentOfType<func::FuncOp>() : nullptr;
+                if (!caller || !covered(caller, module, runs, known)) return known[f] = false;
+                for (Shapes* shapes : runs[caller])
+                {
+                    if (!shapes->callee(call)) return known[f] = false;
+                }
+            }
+        }
+        return known[f] = yes;
+    }
+
+    // A matrix's sizes where every run agrees on a number, ? elsewhere
+    RankedTensorType typeIn(Value v, ArrayRef<Shapes*> runs)
+    {
+        SmallVector<int64_t, 2> sizes;
+        for (int d = 0; d < 2; d++)
+        {
+            std::optional<int64_t> n = (*runs.front()->shape(v))[d].value();
+            for (Shapes* shapes : runs.drop_front())
+            {
+                if ((*shapes->shape(v))[d].value() != n) n.reset();
+            }
+            sizes.push_back(n ? *n : ShapedType::kDynamic);
+        }
+        return RankedTensorType::get(sizes, Float64Type::get(v.getContext()));
+    }
+
+    // What one function captures: its ops and their forms, and the types its imports may give
+    struct Plan
+    {
+        func::FuncOp f;
+        SmallVector<std::pair<Operation*, Form>> ops;  // in program order
+        DenseMap<Value, RankedTensorType> types;
+    };
+
+    // The graph op, or ops, for op; none if a type does not fit after all (then op stays)
+    Value build(OpBuilder& b, Operation* op, Form form, function_ref<Value(Value)> in)
+    {
+        Location loc = op->getLoc();
+        Value x = in(op->getOperand(0));
+        if (isa<nova::ReluOp>(op)) return b.create<graph::ReluOp>(loc, x.getType(), x);
+        if (isa<nova::SigmoidOp>(op)) return b.create<graph::SigmoidOp>(loc, x.getType(), x);
+        if (isa<nova::TanhOp>(op)) return b.create<graph::TanhOp>(loc, x.getType(), x);
+        if (isa<nova::ScaleOp>(op)) return b.create<graph::MulScalarOp>(loc, x.getType(), x, op->getOperand(1));
+        if (isa<nova::AddScalarOp>(op)) return b.create<graph::AddScalarOp>(loc, x.getType(), x, op->getOperand(1));
+        if (isa<nova::TransposeOp>(op)) return b.create<graph::TransposeOp>(loc, x);
+        if (isa<nova::SumRowsOp>(op)) return b.create<graph::SumRowsOp>(loc, x);
+        Value y = in(op->getOperand(1));
+        auto row = [](Value v) { return cast<RankedTensorType>(v.getType()).getDimSize(0) == 1; };
+        if (isa<nova::BroadcastRowsOp>(op) || form == Form::RowRight)
+        {
+            if (!row(isa<nova::BroadcastRowsOp>(op) ? x : y)) return {};
+        }
+        if (form == Form::RowLeft && !row(x)) return {};
+        if (isa<nova::MatmulOp>(op)) return b.create<graph::MatmulOp>(loc, x, y);
+        if (isa<nova::MseLossOp>(op)) return b.create<graph::MseLossOp>(loc, x, y);
+        if (isa<nova::BroadcastRowsOp>(op)) return b.create<graph::BroadcastRowsOp>(loc, x, y);
+        if (form == Form::RowRight) y = b.create<graph::BroadcastRowsOp>(loc, y, x);
+        if (form == Form::RowLeft) x = b.create<graph::BroadcastRowsOp>(loc, x, y);
+        if (isa<nova::AddOp>(op)) return b.create<graph::AddOp>(loc, x, y);
+        if (isa<nova::SubOp>(op)) return b.create<graph::SubOp>(loc, x, y);
+        if (isa<nova::MulOp>(op)) return b.create<graph::MulOp>(loc, x, y);
+        return b.create<graph::DivOp>(loc, x, y);
+    }
+
+    void capture(Plan& plan)
+    {
+        // Each op's segment: how many ops before it in its block may write a tensor
+        DenseMap<Operation*, int> segment;
+        plan.f.walk([&](Block* block) {
+            int n = 0;
+            for (Operation& op : *block)
+            {
+                segment[&op] = n;
+                if (nova::mayWriteTensors(&op)) n++;
+            }
+        });
+
+        struct Made
+        {
+            Block* block;
+            int segment;
+            Value value;
+        };
+        DenseMap<Value, Made> graphOf;  // an export, and the graph value it holds
+        std::map<std::tuple<Block*, int, void*>, Value> imports;  // a tensor's import, in one segment of a block
+        SmallVector<Operation*> made;  // the imports and exports, those unused removed at the end
+        OpBuilder b(plan.f.getContext());
+        for (auto [op, form] : plan.ops)
+        {
+            auto in = [&](Value v) -> Value {
+                // The value itself where it was made, or in an op there, which writes nothing
+                if (auto it = graphOf.find(v); it != graphOf.end())
+                {
+                    Operation* at = it->second.block->findAncestorOpInBlock(*op);
+                    if (at && segment.lookup(at) == it->second.segment) return it->second.value;
+                }
+                Value& import = imports[{op->getBlock(), segment.lookup(op), v.getAsOpaquePointer()}];
+                if (!import)
+                {
+                    b.setInsertionPoint(op);
+                    import = b.create<graph::ImportOp>(op->getLoc(), plan.types.lookup(v), v);
+                    made.push_back(import.getDefiningOp());
+                }
+                return import;
+            };
+            b.setInsertionPoint(op);
+            Value value = build(b, op, form, in);
+            if (!value) continue;
+            b.setInsertionPointAfter(op);
+            auto exported = b.create<graph::ExportOp>(op->getLoc(), op->getResult(0).getType(), value);
+            made.push_back(exported);
+            plan.types[exported] = plan.types.lookup(op->getResult(0));
+            graphOf[exported] = {op->getBlock(), segment.lookup(op), value};
+            op->getResult(0).replaceAllUsesWith(exported.getResult());
+            op->erase();
+        }
+        for (Operation* op : llvm::reverse(made))
+        {
+            if (op->use_empty()) op->erase();
+        }
+    }
+
+    struct CaptureGraphs : PassWrapper<CaptureGraphs, OperationPass<ModuleOp>>
+    {
+        MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(CaptureGraphs)
+
+        StringRef getArgument() const override { return "nova-capture-graphs"; }
+        StringRef getDescription() const override { return "Tensor ops whose shapes are proved, as graph ops"; }
+        void getDependentDialects(DialectRegistry& registry) const override { registry.insert<graph::GraphDialect>(); }
+
+        void runOnOperation() override
+        {
+            ModuleOp module = getOperation();
+            auto main = module.lookupSymbol<func::FuncOp>("main");
+            if (!main || main.isExternal()) return;
+            nova::Symbols symbols(main);
+            Shapes top(main, {}, &symbols, nullptr);
+            Runs runs;
+            collectRuns(&top, runs);
+
+            // Every decision first, from the analysis of the program as it is
+            DenseMap<Operation*, bool> known;
+            SmallVector<Plan> plans;
+            for (auto f : module.getOps<func::FuncOp>())
+            {
+                if (f.isExternal() || !covered(f, module, runs, known)) continue;
+                ArrayRef<Shapes*> all = runs[f];
+                Plan plan{f, {}, {}};
+                f.walk([&](Operation* op) {
+                    std::optional<Form> form;
+                    for (Shapes* shapes : all)
+                    {
+                        std::optional<Form> here = proved(op, *shapes);
+                        if (!here || (form && *form != *here)) return;
+                        form = here;
+                    }
+                    plan.ops.push_back({op, *form});
+                    for (Value v : op->getOperands())
+                    {
+                        if (isTensor(v)) plan.types[v] = typeIn(v, all);
+                    }
+                    plan.types[op->getResult(0)] = typeIn(op->getResult(0), all);
+                });
+                if (!plan.ops.empty()) plans.push_back(std::move(plan));
+            }
+            for (Plan& plan : plans) capture(plan);
+        }
+    };
+}  // namespace
+
+std::unique_ptr<Pass> nova::createCaptureGraphsPass() { return std::make_unique<CaptureGraphs>(); }
+
 std::unique_ptr<Pass> nova::createTensorParallelPass(int64_t ranks) { return std::make_unique<TensorParallel>(ranks); }
 
 std::unique_ptr<Pass> nova::createDataParallelPass(int64_t ranks) { return std::make_unique<DataParallel>(ranks); }
@@ -2327,6 +2574,11 @@ std::unique_ptr<Pass> nova::createMicroBatchPass(int64_t budget) { return std::m
 void nova::prepareForMemoryPasses(OpPassManager& pm, const FuseOptions& fuse)
 {
     pm.addPass(nova::createAutodiffPass());  // the backward pass, whose tensors count too
+    if (fuse.graph)  // graphs captured and tidied, as they will run
+    {
+        pm.addPass(nova::createCaptureGraphsPass());
+        pm.addPass(nova::createConvertGraphToNovaPass());
+    }
     pm.addPass(nova::createShardWeightsPass());  // ZeRO's stage 3: each weight's gathers, which count too
     pm.addPass(createCanonicalizerPass());
     pm.addPass(createCSEPass());
@@ -2336,6 +2588,7 @@ void nova::prepareForMemoryPasses(OpPassManager& pm, const FuseOptions& fuse)
 
 void nova::registerAnalysisPasses()
 {
+    PassRegistration<CaptureGraphs>();
     PassRegistration<Recompute>();  // on its own, after --nova-free-tensors: --nova-recompute=budget=320000
     PassRegistration<MicroBatch>();  // on its own, before the others: --nova-micro-batch=budget=320000
     PassRegistration<DataParallel>();  // before --nova-autodiff: --nova-data-parallel=ranks=4

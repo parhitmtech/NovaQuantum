@@ -76,7 +76,7 @@ func.func @zeros(%n: index) {
 // -----
 
 func.func @import(%t: !nova.tensor<f64>) {
-    // expected-error @below {{gives a matrix of sizes known at run time}}
-    %c = graph.import %t : !nova.tensor<f64> -> tensor<2x?xf64>
+    // expected-error @below {{gives a matrix, as Nova's tensors are}}
+    %c = graph.import %t : !nova.tensor<f64> -> tensor<2x?x?xf64>
     return
 }

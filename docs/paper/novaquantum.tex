@@ -281,6 +281,17 @@ emits \texttt{nova} operations, so autodiff, fusion and memory budgets are uncha
 copied only if the function may write a tensor, and an exported value hands over its own tensor only if nothing else can
 observe it.
 
+With \texttt{--graph}, graphs are captured from ordinary Nova programs, after automatic differentiation so that the
+backward pass is included. An operation becomes a graph operation only if the shape analysis behind memory budgets proves,
+in every call of its function that the analysis follows from \texttt{main}, that its operands are matrices whose sizes
+agree as polynomials in the run-time unknowns. Such an operation cannot fail, so removing or merging it never hides an
+error; one that could fail stays a \texttt{nova} operation with its run-time check. Where all calls agree, the sizes enter
+the types. A value is read as a graph value only until the next operation that may write a tensor, in-place collectives
+included, and is imported again after it. The border rules were refined to match: an import is copied only if a write
+can occur while the graph still reads the tensor, and exports used only by operations that merely read them share the
+value's tensor. On a small training step the backward and forward passes together fall from 26 tensor operations to 24
+and the peak from 4{,}024 to 3{,}640 bytes; every test program prints the same output with and without capture.
+
 \subsection{Quantum circuits: the \texttt{qnova} dialect}
 \label{sec:quantum}
 
