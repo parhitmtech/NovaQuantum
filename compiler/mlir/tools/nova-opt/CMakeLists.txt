@@ -13,6 +13,7 @@ target_link_libraries(nova-opt PRIVATE
     MLIRAtom
     MLIRTile
     MLIRGraph
+    MLIRTensorDialect
     MLIROptLib
     MLIRTransforms
 )

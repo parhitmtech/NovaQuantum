@@ -114,9 +114,53 @@ what it printed before.
 output, every tensor freed, and a lower peak (3,640 bytes against 4,024). Every test and example program that compiles
 prints the same with `--graph`.
 
+## Language models (R3)
+
+R3 adds what a Llama decoder layer is written in, and a second way to run graphs: through MLIR's `linalg`, `tensor`
+and `math` dialects to LLVM, for `f32` and `f64` alike, without Nova's runtime.
+
+```
+nova-opt layer.mlir --graph-decompose --convert-graph-to-linalg | mlir-opt <bufferize, lower to LLVM> | mlir-runner
+```
+
+| Operations | What they do |
+|---|---|
+| `exp`, `rsqrt`, `neg` | each element |
+| `reduce_sum`, `reduce_max` | along one axis, which stays with size 1 (PyTorch's `keepdim=True`) |
+| `broadcast` | a tensor repeated along its dimensions of size 1 to the result's sizes; the only op that broadcasts |
+| `reshape`, `permute`, `slice`, `concat` | elements moved, none computed; `reshape` needs both shapes known |
+| `gather` | the rows of a table that integer ids name: an embedding lookup |
+| `convert` | `f64` to `f32` and back |
+| `matmul` | now batched as well: `(batch..., m, k)` by `(batch..., k, n)` |
+| `softmax`, `rms_norm`, `silu`, `rope` | what models are written in, each in the ops above by `--graph-decompose` |
+
+**Two levels.** The model operations are what PyTorch hands over and what a reader recognises; R4's fused kernels and
+R6's rewrites will want to see a whole `softmax`. `--graph-decompose` writes each the way Hugging Face's Llama computes
+it, in the same order (the mean of RMSNorm divides, as `torch.mean` does; softmax subtracts the largest first), so its
+numbers are the ones to compare against.
+
+**One `linalg.generic` for each primitive.** Loops, maps saying which element each loop point reads and writes, and a
+body for one element: an element-wise op, a reduction, a permute, a broadcast and a (batched) product are all generics
+with different maps. Ops that only move elements become `tensor` slices and reshapes, which bufferization usually turns
+into views. Where Nova's runtime has the op, the arithmetic is its own, in its order (a product sums `acc + a * b`
+from the first `k` up, `relu` and `sigmoid` use its formulas), so an `f64` graph gives the runtime's numbers on either
+path. No tiling or fusion yet: that is R4.
+
+**Checked against numpy.** `test/Run/graph-llama-layer.mlir` runs one Llama decoder layer in `f32`: an embedding
+lookup, RMSNorm, query, key and value projections, rotary positions, grouped-query attention (4 query heads sharing 2
+key/value heads) with a causal mask, softmax, the output projection, and a SwiGLU MLP, with both residual adds. Every
+element is within 1.2e-6 of numpy's double-precision result. `test/Run/Inputs/llama_layer.py` writes that test, numpy's
+answer included, so the test itself needs no Python.
+
 ## Limits
 
-- Only `f64` runs, since Nova's runtime holds doubles; `f32` parses and checks.
+- On Nova's runtime only `f64` runs, since it holds doubles; `f32` runs through `--convert-graph-to-linalg`.
+- R3's operations run through `nova-opt`, `mlir-opt` and `mlir-runner`, not yet `nova-compile`, so Nova programs cannot
+  use them yet (R4).
+- `reshape`, and the decompositions of `softmax`, `rms_norm` and `rope`, need the sizes they reshape or repeat to be
+  known.
+- An id outside the table stops the program, but its message is lost: `cf.assert` prints it with `puts`, and `abort`
+  does not flush a piped stdout. An unused `gather` is removed like any pure operation, check included.
 - Imports are matrices, as Nova's tensors are rank 2 here; batched (rank 3) products are not captured.
 - A graph value is used only by graph operations, so it cannot be passed to a function, returned, or carried through
   a loop; `graph.export` it first.

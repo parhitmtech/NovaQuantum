@@ -117,8 +117,10 @@ def Graph_BroadcastRowsOp : Graph_Op<"broadcast_rows", [Pure, InferTypeOpAdaptor
 // ─────────────────────────────────────────────────────────────────────────────
 
 // %c = graph.matmul %a, %b : tensor<4x3xf64>, tensor<3x8xf64>   (the result: tensor<4x8xf64>; 4x3 by 5x8 is an error)
+// Batched when the operands have more dimensions, the same ones before the last two: tensor<2x4x3xf32> by
+// tensor<2x3x8xf32> is tensor<2x4x8xf32>, two products. No broadcasting of the batch: graph.broadcast first.
 def Graph_MatmulOp : Graph_Op<"matmul", [Pure, InferTypeOpAdaptor]> {
-    let summary = "matrix product";
+    let summary = "matrix product, batched over the dimensions before the last two";
     let arguments = (ins Graph_Tensor:$lhs, Graph_Tensor:$rhs);
     let results = (outs Graph_Tensor:$result);
     let assemblyFormat = "$lhs `,` $rhs attr-dict `:` type($lhs) `,` type($rhs)";
@@ -147,6 +149,134 @@ def Graph_MseLossOp : Graph_Op<"mse_loss", [Pure, InferTypeOpAdaptor]> {
     let arguments = (ins Graph_Tensor:$pred, Graph_Tensor:$target);
     let results = (outs Graph_Tensor:$result);
     let assemblyFormat = "$pred `,` $target attr-dict `:` type($pred) `,` type($target)";
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Language models (R3): what a Llama decoder is written in. These run through --convert-graph-to-linalg (MLIR's
+// linalg, tensor and math dialects, then LLVM), not on Nova's runtime, so f32 runs too. The first group are the
+// primitives that pass lowers; the second, softmax, rms_norm, silu and rope, are written in them by --graph-decompose.
+// ─────────────────────────────────────────────────────────────────────────────
+
+// An integer tensor: the ids graph.gather looks up
+def Graph_Ids : RankedTensorOf<[I32, I64]>;
+
+def Graph_ExpOp : Graph_UnaryOp<"exp", "e^x">;
+def Graph_RsqrtOp : Graph_UnaryOp<"rsqrt", "1 / sqrt(x)">;
+def Graph_NegOp : Graph_UnaryOp<"neg", "-x">;
+
+// %s = graph.reduce_sum %x along 1 : tensor<4x8xf32>   (the result: tensor<4x1xf32>)
+// The sum, or the largest, along one axis, which stays with size 1 (PyTorch's keepdim=True), so the result broadcasts
+// back against the tensor
+class Graph_ReduceOp<string mnemonic, string what> : Graph_Op<mnemonic, [Pure, InferTypeOpAdaptor]> {
+    let summary = what # " along an axis";
+    let arguments = (ins Graph_Tensor:$tensor, I64Attr:$axis);
+    let results = (outs Graph_Tensor:$result);
+    let assemblyFormat = "$tensor `along` $axis attr-dict `:` type($tensor)";
+}
+
+def Graph_ReduceSumOp : Graph_ReduceOp<"reduce_sum", "the sum">;
+def Graph_ReduceMaxOp : Graph_ReduceOp<"reduce_max", "the largest element">;
+
+// %b = graph.broadcast %x : tensor<1x8xf32> -> tensor<4x8xf32>
+// The tensor repeated along each dimension of size 1 to the result's size. The rank stays: graph.reshape adds
+// dimensions. Explicit, as in XLA, so no other op broadcasts.
+def Graph_BroadcastOp : Graph_Op<"broadcast", [Pure]> {
+    let summary = "a tensor repeated along its dimensions of size 1";
+    let arguments = (ins Graph_Tensor:$tensor);
+    let results = (outs Graph_Tensor:$result);
+    let assemblyFormat = "$tensor attr-dict `:` type($tensor) `->` type($result)";
+    let hasVerifier = 1;
+    let hasFolder = 1;
+}
+
+// %r = graph.reshape %x : tensor<4x8xf32> -> tensor<4x2x4xf32>
+// The same elements, in the same order, in another shape. Both shapes known (R3).
+def Graph_ReshapeOp : Graph_Op<"reshape", [Pure]> {
+    let summary = "the same elements in another shape";
+    let arguments = (ins Graph_Tensor:$tensor);
+    let results = (outs Graph_Tensor:$result);
+    let assemblyFormat = "$tensor attr-dict `:` type($tensor) `->` type($result)";
+    let hasVerifier = 1;
+    let hasFolder = 1;
+}
+
+// %p = graph.permute %x [1, 0, 2] : tensor<4x2x8xf32>   (the result: tensor<2x4x8xf32>; dimension i of the result is
+// dimension perm[i] of the tensor)
+def Graph_PermuteOp : Graph_Op<"permute", [Pure, InferTypeOpAdaptor]> {
+    let summary = "a tensor's dimensions in another order";
+    let arguments = (ins Graph_Tensor:$tensor, DenseI64ArrayAttr:$perm);
+    let results = (outs Graph_Tensor:$result);
+    let assemblyFormat = "$tensor $perm attr-dict `:` type($tensor)";
+    let hasFolder = 1;
+}
+
+// %s = graph.slice %x along 1 from 0 to 4 : tensor<2x8xf32>   (the result: tensor<2x4xf32>, elements 0 to 3)
+def Graph_SliceOp : Graph_Op<"slice", [Pure, InferTypeOpAdaptor]> {
+    let summary = "the elements from start to end - 1 along an axis";
+    let arguments = (ins Graph_Tensor:$tensor, I64Attr:$axis, I64Attr:$start, I64Attr:$end);
+    let results = (outs Graph_Tensor:$result);
+    let assemblyFormat = "$tensor `along` $axis `from` $start `to` $end attr-dict `:` type($tensor)";
+}
+
+// %c = graph.concat %a, %b along 1 : tensor<2x4xf32>, tensor<2x4xf32>   (the result: tensor<2x8xf32>)
+def Graph_ConcatOp : Graph_Op<"concat", [Pure, InferTypeOpAdaptor]> {
+    let summary = "tensors joined along an axis";
+    let arguments = (ins Variadic<Graph_Tensor>:$tensors, I64Attr:$axis);
+    let results = (outs Graph_Tensor:$result);
+    let assemblyFormat = "$tensors `along` $axis attr-dict `:` type($tensors)";
+}
+
+// %e = graph.gather %table[%ids] : tensor<32x16xf32>, tensor<5xi64>   (the result: tensor<5x16xf32>)
+// The rows of table that ids name: an embedding lookup. An id outside the table stops the program.
+def Graph_GatherOp : Graph_Op<"gather", [Pure, InferTypeOpAdaptor]> {
+    let summary = "the rows of a table that ids name";
+    let arguments = (ins Graph_Tensor:$table, Graph_Ids:$ids);
+    let results = (outs Graph_Tensor:$result);
+    let assemblyFormat = "$table `[` $ids `]` attr-dict `:` type($table) `,` type($ids)";
+}
+
+// %y = graph.convert %x : tensor<4x8xf64> -> tensor<4x8xf32>   each element rounded to the other float type
+def Graph_ConvertOp : Graph_Op<"convert", [Pure]> {
+    let summary = "a tensor in another float type";
+    let arguments = (ins Graph_Tensor:$tensor);
+    let results = (outs Graph_Tensor:$result);
+    let assemblyFormat = "$tensor attr-dict `:` type($tensor) `->` type($result)";
+    let hasVerifier = 1;
+}
+
+// The ops models are written in, each the primitives above by --graph-decompose (GraphDecompose.cpp says how)
+
+// %y = graph.silu %x : tensor<4x8xf32>   x * sigmoid(x), the activation of Llama's MLP
+def Graph_SiluOp : Graph_UnaryOp<"silu", "x * sigmoid(x)">;
+
+// %p = graph.softmax %x along 2 : tensor<2x4x4xf32>   e^x / the sum of e^x along the axis, with the largest
+// subtracted first so e^x cannot overflow
+def Graph_SoftmaxOp : Graph_Op<"softmax", [Pure, SameOperandsAndResultType]> {
+    let summary = "softmax along an axis";
+    let arguments = (ins Graph_Tensor:$tensor, I64Attr:$axis);
+    let results = (outs Graph_Tensor:$result);
+    let assemblyFormat = "$tensor `along` $axis attr-dict `:` type($tensor)";
+    let hasVerifier = 1;
+}
+
+// %n = graph.rms_norm %x, %w eps 1.0e-05 : tensor<5x16xf32>, tensor<16xf32>
+// Llama's RMSNorm over the last axis: x / sqrt(mean(x^2) + eps) * w, w one number for each element of that axis
+def Graph_RmsNormOp : Graph_Op<"rms_norm", [Pure, InferTypeOpAdaptor]> {
+    let summary = "root-mean-square normalization over the last axis";
+    let arguments = (ins Graph_Tensor:$tensor, Graph_Tensor:$weight, F64Attr:$eps);
+    let results = (outs Graph_Tensor:$result);
+    let assemblyFormat = "$tensor `,` $weight `eps` $eps attr-dict `:` type($tensor) `,` type($weight)";
+}
+
+// %r = graph.rope %q, %cos, %sin : tensor<4x5x4xf32>, tensor<5x4xf32>, tensor<5x4xf32>
+// Rotary position embedding as Llama applies it: x * cos + rotate_half(x) * sin, where rotate_half(x) is the
+// second half of the last axis negated, then the first half. cos and sin hold a row for each position (the axis
+// before the last) and are the same for every dimension before that.
+def Graph_RopeOp : Graph_Op<"rope", [Pure, InferTypeOpAdaptor]> {
+    let summary = "rotary position embedding";
+    let arguments = (ins Graph_Tensor:$tensor, Graph_Tensor:$cos, Graph_Tensor:$sin);
+    let results = (outs Graph_Tensor:$result);
+    let assemblyFormat = "$tensor `,` $cos `,` $sin attr-dict `:` type($tensor) `,` type($cos) `,` type($sin)";
 }
 
 #endif  // GRAPH_OPS

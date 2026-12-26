@@ -17,6 +17,12 @@ std::unique_ptr<mlir::Pass> createConvertGraphToNovaPass();
 // --convert-graph-to-nova to tidy and lower back. It runs after autodiff, with nova-compile --graph.
 std::unique_ptr<mlir::Pass> createCaptureGraphsPass();
 
+// --graph-decompose (R3): softmax, rms_norm, silu and rope written in the graph's primitives
+std::unique_ptr<mlir::Pass> createGraphDecomposePass();
+
+// --convert-graph-to-linalg (R3): the graph's primitives as linalg, tensor and math ops, for MLIR's own lowering to LLVM
+std::unique_ptr<mlir::Pass> createConvertGraphToLinalgPass();
+
 // Whether anything in op (the op itself, or one in its regions) can change a tensor: a write to one, a write that does not
 // say to what, or a call
 bool mayWriteTensors(mlir::Operation* op);

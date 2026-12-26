@@ -292,6 +292,16 @@ can occur while the graph still reads the tensor, and exports used only by opera
 value's tensor. On a small training step the backward and forward passes together fall from 26 tensor operations to 24
 and the peak from 4{,}024 to 3{,}640 bytes; every test program prints the same output with and without capture.
 
+The dialect also holds what a Llama decoder layer is written in: reductions along an axis that keep it with size 1,
+an explicit broadcast as the only op that repeats a tensor, reshape, permutation, slicing, concatenation, an embedding
+lookup, batched products and a conversion between \texttt{f64} and \texttt{f32}. Softmax, RMSNorm, SiLU and rotary
+position embeddings are ops of their own, which a decomposition pass writes in those primitives in the order Hugging
+Face's reference computes them. A second lowering turns each primitive into one \texttt{linalg.generic} (or a
+\texttt{tensor} op for those that only move elements), which MLIR's own passes bufferize and take to LLVM, so graphs run
+in single precision without Nova's runtime; where the runtime has an op, the arithmetic follows its order. One decoder
+layer with grouped-query attention, rotary positions, a causal mask and a SwiGLU MLP, run in \texttt{f32}, is within
+$1.2\times10^{-6}$ of NumPy's double-precision result in every element. Tiling and fusion on this path are next.
+
 \subsection{Quantum circuits: the \texttt{qnova} dialect}
 \label{sec:quantum}
 

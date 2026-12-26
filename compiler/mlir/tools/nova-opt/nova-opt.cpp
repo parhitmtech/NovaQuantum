@@ -2,6 +2,7 @@
 // (--canonicalize, --cse, Nova's --convert-nova-to-runtime, the --nova-to-llvm pipeline), and prints the result;
 // the dialect tests are written against it.
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
@@ -29,7 +30,8 @@ int main(int argc, char** argv)
     // The dialects a .mlir file may use: nova, graph (docs/GRAPH_IR.md), and the upstream ones Nova lowers to (docs/DESIGN.md, C2)
     mlir::DialectRegistry registry;
     registry.insert<nova::NovaDialect, mlir::arith::ArithDialect, mlir::func::FuncDialect, mlir::scf::SCFDialect,
-                    mlir::ub::UBDialect, qnova::QNovaDialect, atom::AtomDialect, tile::TileDialect, graph::GraphDialect>();
+                    mlir::ub::UBDialect, qnova::QNovaDialect, atom::AtomDialect, tile::TileDialect, graph::GraphDialect,
+                    mlir::tensor::TensorDialect>();  // tensor: graph programs' tests print through tensor.cast
     nova::registerKernelTargets(registry);  // gpu, llvm and nvvm, for the kernels fusion writes
 
     return mlir::asMainReturnCode(mlir::MlirOptMain(argc, argv, "Nova's MLIR driver\n", registry));

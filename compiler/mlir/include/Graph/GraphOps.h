@@ -2,6 +2,7 @@
 #ifndef GRAPH_GRAPHOPS_H
 #define GRAPH_GRAPHOPS_H
 
+#include "mlir/Bytecode/BytecodeOpInterface.h"  // ops with attributes (R3) read and write them as bytecode
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/OpDefinition.h"
 #include "mlir/Interfaces/InferTypeOpInterface.h"
