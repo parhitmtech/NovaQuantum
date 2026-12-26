@@ -80,3 +80,84 @@ func.func @import(%t: !nova.tensor<f64>) {
     %c = graph.import %t : !nova.tensor<f64> -> tensor<2x?x?xf64>
     return
 }
+
+// -----
+
+// R3's shapes, each checked when compiling
+func.func @batches(%a: tensor<2x4x3xf32>, %b: tensor<3x3x8xf32>) {
+    // expected-error @below {{graph.matmul: batches of 2 and 3 in dimension 0 (graph.broadcast one first)}}
+    %c = graph.matmul %a, %b : tensor<2x4x3xf32>, tensor<3x3x8xf32>
+    return
+}
+
+// -----
+
+func.func @broadcast(%a: tensor<2x8xf32>) {
+    // expected-error @below {{repeats dimensions of size 1 to a known size; dimension 0 is 2 to 4}}
+    %b = graph.broadcast %a : tensor<2x8xf32> -> tensor<4x8xf32>
+    return
+}
+
+// -----
+
+func.func @broadcast_unknown(%a: tensor<1x8xf32>) {
+    // expected-error @below {{repeats dimensions of size 1 to a known size; dimension 0 is 1 to ?}}
+    %b = graph.broadcast %a : tensor<1x8xf32> -> tensor<?x8xf32>
+    return
+}
+
+// -----
+
+func.func @reshape(%a: tensor<4x8xf32>) {
+    // expected-error @below {{keeps the number of elements, not 32 to 30}}
+    %b = graph.reshape %a : tensor<4x8xf32> -> tensor<5x6xf32>
+    return
+}
+
+// -----
+
+func.func @permute(%a: tensor<4x2x8xf32>) {
+    // expected-error @below {{graph.permute needs each dimension once, 0 to 2}}
+    %b = graph.permute %a [0, 0, 1] : tensor<4x2x8xf32>
+    return
+}
+
+// -----
+
+func.func @slice(%a: tensor<4x8xf32>) {
+    // expected-error @below {{graph.slice: elements 6 to 10 of 8}}
+    %b = graph.slice %a along 1 from 6 to 10 : tensor<4x8xf32>
+    return
+}
+
+// -----
+
+func.func @concat(%a: tensor<2x3xf32>, %b: tensor<2x4xf32>) {
+    // expected-error @below {{graph.concat: sizes 3 and 4 differ in dimension 1}}
+    %c = graph.concat %a, %b along 0 : tensor<2x3xf32>, tensor<2x4xf32>
+    return
+}
+
+// -----
+
+func.func @reduce(%a: tensor<4x8xf32>) {
+    // expected-error @below {{graph.reduce_sum: no axis 2 in a tensor of rank 2}}
+    %b = graph.reduce_sum %a along 2 : tensor<4x8xf32>
+    return
+}
+
+// -----
+
+func.func @rms_norm(%a: tensor<4x8xf32>, %w: tensor<6xf32>) {
+    // expected-error @below {{graph.rms_norm needs a weight of one dimension, as long as the tensor's last}}
+    %b = graph.rms_norm %a, %w eps 1.0e-05 : tensor<4x8xf32>, tensor<6xf32>
+    return
+}
+
+// -----
+
+func.func @rope(%a: tensor<2x5x3xf32>, %c: tensor<5x3xf32>) {
+    // expected-error @below {{graph.rope rotates pairs: an even last axis}}
+    %b = graph.rope %a, %c, %c : tensor<2x5x3xf32>, tensor<5x3xf32>, tensor<5x3xf32>
+    return
+}

@@ -840,6 +840,8 @@ void nova::registerPasses()
     mlir::registerPass([] { return nova::createFreeTensorsPass(); });
     mlir::registerPass([] { return nova::createAutodiffPass(); });
     mlir::registerPass([] { return nova::createConvertGraphToNovaPass(); });
+    mlir::registerPass([] { return nova::createGraphDecomposePass(); });
+    mlir::registerPass([] { return nova::createConvertGraphToLinalgPass(); });
     nova::registerFusionPasses();
     mlir::PassPipelineRegistration<>("nova-to-llvm", "Lower a Nova program to the llvm dialect",
                                      [](mlir::OpPassManager& pm) { nova::buildNovaToLLVMPipeline(pm); });

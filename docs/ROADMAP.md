@@ -347,12 +347,14 @@ first run on an A100. Left for later: fusing matrix products and sums, and singl
   `tensor` values, shapes checked when compiling, rewrites that keep every bit, merging of equal operations, and a
   lowering to `nova` ops that copies at the border only when a tensor could change. A graph step gives the nova ops'
   bits exactly, plain, fused and in the JIT.
-- **R2, graphs captured from Nova programs, is in testing** ([GRAPH_IR.md](GRAPH_IR.md)). `nova-compile --graph`
+- **R2, graphs captured from Nova programs, is done** ([GRAPH_IR.md](GRAPH_IR.md)). `nova-compile --graph`
   turns tensor operations whose shapes the memory analysis proves fit into graph operations, after autodiff, cut at
   each write, then tidies and lowers them. Every test program prints the same with it; where work repeats, it is done
   once (a training step: 26 operations to 24, peak memory 4,024 to 3,640 bytes).
-- R3: the operations a Llama-style model needs: f32, softmax, RMSNorm, reductions along an axis, reshape,
-  broadcasting, SiLU, RoPE and embedding lookup.
+- **R3, the operations a Llama decoder needs, is in testing** ([GRAPH_IR.md](GRAPH_IR.md)). Softmax, RMSNorm, SiLU,
+  RoPE, reductions along an axis, explicit broadcasting, reshape, permute, slice, concat, embedding lookup and batched
+  products, in f32 and f64, lowered through `linalg` to LLVM. One Llama decoder layer (grouped-query attention, rotary
+  positions, a SwiGLU MLP) matches numpy's to within 1.2e-6 in every element.
 - R4: code generation through MLIR's `linalg`: tiling, fusing matrix products and reductions, CPU loops and PTX.
 - R5: models brought in from PyTorch through `torch.export`.
 - R6: rewriting by equality saturation, and proofs that a tensor-parallel split computes the same function.

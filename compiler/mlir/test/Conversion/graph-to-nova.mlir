@@ -75,8 +75,18 @@ func.func @twice(%t: !nova.tensor<f64>) -> (!nova.tensor<f64>, !nova.tensor<f64>
 // -----
 
 func.func @floats(%t: !nova.tensor<f32>) {
-    // expected-error @below {{graph tensors of 'f32' cannot run yet, only of f64}}
+    // expected-error @below {{graph tensors of 'f32' are not on Nova's runtime, which holds f64: --convert-graph-to-linalg runs them}}
     %x = graph.import %t : !nova.tensor<f32> -> tensor<?x?xf32>
+    return
+}
+
+// -----
+
+// R3's ops run through linalg, not on Nova's runtime
+func.func @model(%t: !nova.tensor<f64>) {
+    %x = graph.import %t : !nova.tensor<f64> -> tensor<?x?xf64>
+    // expected-error @below {{graph.softmax is not on Nova's runtime: --convert-graph-to-linalg runs it}}
+    %y = graph.softmax %x along 1 : tensor<?x?xf64>
     return
 }
 

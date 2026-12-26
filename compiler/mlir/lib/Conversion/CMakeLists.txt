@@ -7,6 +7,8 @@ add_mlir_library(NovaConversion
     Fuse.cpp
     Kernels.cpp
     GraphToNova.cpp
+    GraphDecompose.cpp
+    GraphToLinalg.cpp
 
     ADDITIONAL_HEADER_DIRS
     ${PROJECT_SOURCE_DIR}/include/Nova
@@ -27,6 +29,10 @@ add_mlir_library(NovaConversion
     MLIRLLVMDialect
     MLIRGPUDialect
     MLIRMathDialect
+    MLIRLinalgDialect
+    MLIRTensorDialect
+    MLIRControlFlowDialect
+    MLIRArithUtils
     MLIRNVVMDialect
     MLIRFuncTransforms
     MLIRSCFTransforms

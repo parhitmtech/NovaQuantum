@@ -281,16 +281,29 @@ namespace
             if (ops.empty()) return;
 
             // A graph value is made by a graph op and used only by graph ops, so it never crosses a function or a loop
-            // (R1); and Nova's runtime holds doubles only
+            // (R1); Nova's runtime holds matrices of doubles only, and has R1's ops only: the rest run through linalg
             for (Operation* op : ops)
             {
+                bool runtimeHasIt = llvm::isa<graph::ImportOp, graph::ExportOp, graph::ZerosOp, graph::OnesOp, graph::AddOp,
+                                              graph::SubOp, graph::MulOp, graph::DivOp, graph::ReluOp, graph::SigmoidOp,
+                                              graph::TanhOp, graph::MulScalarOp, graph::AddScalarOp, graph::BroadcastRowsOp,
+                                              graph::TransposeOp, graph::SumRowsOp, graph::MseLossOp>(op) ||
+                                    (llvm::isa<graph::MatmulOp>(op) &&
+                                     llvm::cast<RankedTensorType>(op->getResult(0).getType()).getRank() == 2);
+                if (!runtimeHasIt)
+                {
+                    op->emitError() << op->getName() << " is not on Nova's runtime: --convert-graph-to-linalg runs it";
+                    return signalPassFailure();
+                }
                 for (Value result : op->getResults())
                 {
                     auto type = llvm::dyn_cast<RankedTensorType>(result.getType());
                     if (!type) continue;
                     if (!type.getElementType().isF64())
                     {
-                        op->emitError("graph tensors of ") << type.getElementType() << " cannot run yet, only of f64";
+                        op->emitError("graph tensors of ") << type.getElementType()
+                                                            << " are not on Nova's runtime, which holds f64: "
+                                                               "--convert-graph-to-linalg runs them";
                         return signalPassFailure();
                     }
                     for (Operation* user : result.getUsers())

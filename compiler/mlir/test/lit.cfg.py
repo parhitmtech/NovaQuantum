@@ -25,6 +25,23 @@ llvm_config.add_tool_substitutions(
 # A test that compiles a program to a binary and runs it: mlir-translate and clang come with LLVM, and
 # %nova_runtime is the runtime library the binary links with
 llvm_config.add_tool_substitutions(["mlir-translate", "clang"], [config.llvm_tools_dir])
+
+# Graph programs lowered through linalg (docs/GRAPH_IR.md, R3), run by MLIR's own tools: %graph_to_llvm takes the output
+# of --convert-graph-to-linalg to the llvm dialect, and %graph_run runs its @main, with MLIR's printing functions
+llvm_config.add_tool_substitutions(["mlir-opt", "mlir-runner"], [config.llvm_tools_dir])
+mlir_lib_dir = os.path.join(config.llvm_tools_dir, "..", "lib")
+config.substitutions.append((
+    "%graph_to_llvm",
+    "mlir-opt --one-shot-bufferize=\"bufferize-function-boundaries function-boundary-type-conversion=identity-layout-map\""
+    " --buffer-deallocation-pipeline --convert-linalg-to-loops --expand-strided-metadata --lower-affine"
+    " --convert-scf-to-cf --convert-math-to-llvm --convert-math-to-libm --convert-arith-to-llvm --convert-cf-to-llvm"
+    " --finalize-memref-to-llvm --convert-func-to-llvm --reconcile-unrealized-casts",
+))
+config.substitutions.append((
+    "%graph_run",
+    "mlir-runner -e main -entry-point-result=void -shared-libs="
+    + os.path.join(mlir_lib_dir, "libmlir_runner_utils.so") + "," + os.path.join(mlir_lib_dir, "libmlir_c_runner_utils.so"),
+))
 config.substitutions.append(("%nova_runtime", os.path.join(config.nova_lib_dir, "libnova_runtime.a")))
 
 # REQUIRES: novadb, for tests of the vdb_* built-ins in compiled code (NovaDB linked in when cargo was found)
