@@ -382,7 +382,8 @@ namespace
                                      LLVM::Linkage::Internal, PtxName, b.getStringAttr(ptx));
             global.erase();
             binary.erase();
-            module->removeAttr(gpu::GPUDialect::getContainerModuleAttrName());
+            // A module that launches no other kernels (a graph's, --graph --gpu) is a plain module again
+            if (module.getOps<gpu::BinaryOp>().empty()) module->removeAttr(gpu::GPUDialect::getContainerModuleAttrName());
         }
     };
 }  // namespace
@@ -407,6 +408,7 @@ void nova::registerKernelTargets(DialectRegistry& registry)
     NVVM::registerNVVMTargetInterfaceExternalModels(registry);
     registerBuiltinDialectTranslation(registry);
     registerGPUDialectTranslation(registry);
+    gpu::registerOffloadingLLVMTranslationInterfaceExternalModels(registry);  // a graph's kernels, loaded at their launch
     registerLLVMDialectTranslation(registry);
     registerNVVMDialectTranslation(registry);
 }

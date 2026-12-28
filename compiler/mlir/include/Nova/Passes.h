@@ -23,6 +23,30 @@ std::unique_ptr<mlir::Pass> createGraphDecomposePass();
 // --convert-graph-to-linalg (R3): the graph's primitives as linalg, tensor and math ops, for MLIR's own lowering to LLVM
 std::unique_ptr<mlir::Pass> createConvertGraphToLinalgPass();
 
+// --graph-fuse (R4): element-wise linalg loops merged into their readers, where nothing is computed twice
+std::unique_ptr<mlir::Pass> createGraphFusePass();
+
+// --graph-tile (R4): linalg loops cut into tiles that fit the cache, each chain fused into its last loop's tiles
+// (tile x tile, 32 if not given)
+std::unique_ptr<mlir::Pass> createGraphTilePass(int64_t tile = 32);
+
+// --nova-graph-loops (R4): each captured graph whose sizes are numbers as a function of its own, called with its tensors,
+// whose graph ops buildGraphLoopsPipeline compiles to loops that read and write their elements in place. Graphs that
+// cannot be are left for --convert-graph-to-nova. Without deviceMath (a GPU without CUDA's library of exp and the like),
+// graphs that need those are left too.
+std::unique_ptr<mlir::Pass> createGraphLoopsPass(bool deviceMath = true);
+
+// --nova-graph-buffers: MLIR's deallocation, on those functions only
+std::unique_ptr<mlir::Pass> createGraphBuffersPass();
+
+// --nova-graph-gpu: in those functions, the parallel loops mapped to a GPU's blocks and threads, and their buffers the GPU's
+std::unique_ptr<mlir::Pass> createGraphGpuPass();
+
+// What makes those functions loops: the graph ops tidied, written in primitives, as linalg, fused and cut into tiles of
+// tile (0: not cut), then given buffers, the exports' the tensors' own, and lowered to loops over memrefs; with gpu, to
+// GPU kernels instead, not cut into tiles of the cache (the GPU's blocks take their place)
+void buildGraphLoopsPipeline(mlir::OpPassManager& pm, int64_t tile, bool gpu = false);
+
 // Whether anything in op (the op itself, or one in its regions) can change a tensor: a write to one, a write that does not
 // say to what, or a call
 bool mayWriteTensors(mlir::Operation* op);
@@ -57,6 +81,9 @@ struct FuseOptions
     std::string toolkit;     // where CUDA is, for its library of device functions (exp, tanh)
     bool deviceMath = true;  // false: that library was not found, so ops that need it are not fused
     bool graph = false;      // --graph: tensor code captured as graphs and tidied, after autodiff (R2)
+    bool graphLoops = false; // with graph: those graphs compiled to loops (R4), not run on the runtime
+    int64_t graphTile = 32;  // and the size of their tiles (0: not cut)
+    bool graphGpu = false;   // and on the GPU (arch), as kernels
 };
 
 // Registers the three passes above, and the dialects of the kernels with what turns them into PTX

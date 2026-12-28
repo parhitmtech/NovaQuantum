@@ -2,6 +2,9 @@
 // (--canonicalize, --cse, Nova's --convert-nova-to-runtime, the --nova-to-llvm pipeline), and prints the result;
 // the dialect tests are written against it.
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Bufferization/IR/Bufferization.h"
+#include "mlir/Dialect/Linalg/Passes.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -22,6 +25,7 @@
 int main(int argc, char** argv)
 {
     mlir::registerTransformsPasses();  // the general passes: canonicalize, cse, loop-invariant code motion, ...
+    mlir::registerLinalgPasses();      // linalg's own, as --linalg-fuse-elementwise-ops (R4)
     nova::registerPasses();            // Nova's lowering toward LLVM
     nova::registerAnalysisPasses();    // Nova's analyses: --nova-memory-report
     qnova::registerPasses();           // compiling circuits for a neutral-atom machine
@@ -31,7 +35,9 @@ int main(int argc, char** argv)
     mlir::DialectRegistry registry;
     registry.insert<nova::NovaDialect, mlir::arith::ArithDialect, mlir::func::FuncDialect, mlir::scf::SCFDialect,
                     mlir::ub::UBDialect, qnova::QNovaDialect, atom::AtomDialect, tile::TileDialect, graph::GraphDialect,
-                    mlir::tensor::TensorDialect>();  // tensor: graph programs' tests print through tensor.cast
+                    mlir::tensor::TensorDialect, mlir::memref::MemRefDialect,
+                    mlir::bufferization::BufferizationDialect>();  // tensor: graph programs' tests print through
+                                                                   // tensor.cast; memref and bufferization: R4's loops
     nova::registerKernelTargets(registry);  // gpu, llvm and nvvm, for the kernels fusion writes
 
     return mlir::asMainReturnCode(mlir::MlirOptMain(argc, argv, "Nova's MLIR driver\n", registry));

@@ -1,6 +1,8 @@
 // R1's ops through linalg (docs/GRAPH_IR.md, R3), in f64, and f32 through graph.convert: the numbers Nova's runtime
 // gives for them
 // RUN: nova-opt %s --graph-decompose --convert-graph-to-linalg | %graph_to_llvm | %graph_run | FileCheck %s
+// RUN: nova-opt %s --graph-decompose --convert-graph-to-linalg --graph-fuse | %graph_to_llvm | %graph_run | FileCheck %s
+// RUN: nova-opt %s %graph_tile=2 | %graph_to_llvm | %graph_run | FileCheck %s
 func.func private @printMemrefF64(tensor<*xf64>)
 func.func private @printMemrefF32(tensor<*xf32>)
 
@@ -60,6 +62,20 @@ func.func @main() {
     %pf = graph.reshape %pp : tensor<3x1x2xf64> -> tensor<3x2xf64>
     %p1 = tensor.cast %pf : tensor<3x2xf64> to tensor<?x?xf64>
     call @show(%p1) : (tensor<?x?xf64>) -> ()
+    // the same permutation read by a loop (R4: through its map, no copy made), and a slice read the same way
+    // CHECK: {{\[\[}}-1,   -4],
+    // CHECK-NEXT: [-2,   -5],
+    // CHECK-NEXT: [-3,   -6]]
+    %pn = graph.neg %pp : tensor<3x1x2xf64>
+    %pnf = graph.reshape %pn : tensor<3x1x2xf64> -> tensor<3x2xf64>
+    %pn1 = tensor.cast %pnf : tensor<3x2xf64> to tensor<?x?xf64>
+    call @show(%pn1) : (tensor<?x?xf64>) -> ()
+    // CHECK: {{\[\[}}2,   -0],
+    // CHECK-NEXT: [-0.5,   1]]
+    %cols = graph.slice %x along 1 from 1 to 3 : tensor<2x3xf64>
+    %colsn = graph.neg %cols : tensor<2x2xf64>
+    %cn1 = tensor.cast %colsn : tensor<2x2xf64> to tensor<?x?xf64>
+    call @show(%cn1) : (tensor<?x?xf64>) -> ()
     // the largest of numbers all below 0, and of a row with -0 and 0
     // CHECK: {{\[\[}}-1],
     // CHECK-NEXT: [0]]

@@ -73,10 +73,13 @@ func.func @softmax(%x: tensor<4x8xf32>) -> tensor<4x8xf32> {
 // DECOMPOSED: graph.add_scalar %[[MEAN]]
 // DECOMPOSED-NEXT: graph.rsqrt
 // DECOMPOSED: graph.reshape %{{.*}} : tensor<8xf32> -> tensor<1x8xf32>
+// The weight's reshape and broadcast only move elements, so the product reads the weight itself, at column d1
+// LINALG-DAG: affine_map<(d0, d1) -> (d1)>
 // LINALG-LABEL: func.func @rms_norm
 // LINALG-NOT: graph.
 // LINALG: math.rsqrt
-// LINALG: tensor.expand_shape
+// LINALG-NOT: tensor.expand_shape
+// LINALG: ins(%arg1, %{{[0-9]+}} : tensor<8xf32>, tensor<4x8xf32>)
 // LINALG-NOT: graph.
 func.func @rms_norm(%x: tensor<4x8xf32>, %w: tensor<8xf32>) -> tensor<4x8xf32> {
     %n = graph.rms_norm %x, %w eps 1.0e-05 : tensor<4x8xf32>, tensor<8xf32>
@@ -85,20 +88,45 @@ func.func @rms_norm(%x: tensor<4x8xf32>, %w: tensor<8xf32>) -> tensor<4x8xf32> {
 
 // -----
 
-// rope: the second half negated, then the first, joined; cos and sin as 1 x 5 x 4 repeated over the heads
+// rope: one loop, rotate_half's halves a read and not a tensor. Element d1 reads x at d1 and its partner at
+// (d1 + 2) mod 4, negated in the first half, and cos and sin at (position, d1), whatever the head.
 // DECOMPOSED-LABEL: func.func @rope
-// DECOMPOSED: %[[A:.*]] = graph.slice %[[X:.*]] along 2 from 0 to 2
-// DECOMPOSED-NEXT: %[[B:.*]] = graph.slice %[[X]] along 2 from 2 to 4
-// DECOMPOSED-NEXT: %[[NB:.*]] = graph.neg %[[B]]
-// DECOMPOSED-NEXT: graph.concat %[[NB]], %[[A]] along 2
-// DECOMPOSED: graph.reshape %{{.*}} : tensor<5x4xf32> -> tensor<1x5x4xf32>
-// DECOMPOSED-NEXT: graph.broadcast %{{.*}} : tensor<1x5x4xf32> -> tensor<3x5x4xf32>
+// DECOMPOSED-NEXT: graph.rope
+// LINALG-DAG: affine_map<(d0, d1, d2) -> (d0, d1, (d2 + 2) mod 4)>
+// LINALG-DAG: affine_map<(d0, d1, d2) -> (d1, d2)>
 // LINALG-LABEL: func.func @rope
-// LINALG: tensor.extract_slice
-// LINALG: tensor.insert_slice
+// LINALG-NOT: tensor.extract_slice
+// LINALG: ins(%arg0, %arg0, %arg1, %arg2 : tensor<3x5x4xf32>, tensor<3x5x4xf32>, tensor<5x4xf32>, tensor<5x4xf32>)
+// LINALG: arith.cmpi ult
+// LINALG: arith.negf
+// LINALG: arith.select
+// LINALG-NOT: tensor.insert_slice
 func.func @rope(%x: tensor<3x5x4xf32>, %cos: tensor<5x4xf32>, %sin: tensor<5x4xf32>) -> tensor<3x5x4xf32> {
     %r = graph.rope %x, %cos, %sin : tensor<3x5x4xf32>, tensor<5x4xf32>, tensor<5x4xf32>
     return %r : tensor<3x5x4xf32>
+}
+
+// -----
+
+// Grouped-query attention's repeated keys: a split, a broadcast and a join, which only move elements. The split and the
+// broadcast are read through, a key head d0 read for query heads 2 * d0 and 2 * d0 + 1, but the join's map would
+// divide (head floordiv 2), which tiling cannot cut (R4): so the repeat is made once, as one copy, the join after it is a
+// free collapse_shape, and the product reads it plainly.
+// LINALG-LABEL: func.func @shared_keys
+// LINALG: linalg.generic
+// LINALG-SAME: ins(%arg1 : tensor<2x5x4xf32>) outs(%{{[0-9]+}} : tensor<2x2x5x4xf32>)
+// LINALG: tensor.collapse_shape %{{[0-9]+}} {{\[\[}}0, 1], [2], [3]] : tensor<2x2x5x4xf32> into tensor<4x5x4xf32>
+// LINALG: linalg.fill
+// LINALG-NEXT: linalg.generic
+// LINALG-SAME: ins(%arg0, %collapsed : tensor<4x5x4xf32>, tensor<4x5x4xf32>)
+// LINALG-NOT: floordiv
+func.func @shared_keys(%q: tensor<4x5x4xf32>, %k: tensor<2x5x4xf32>) -> tensor<4x5x5xf32> {
+    %k4 = graph.reshape %k : tensor<2x5x4xf32> -> tensor<2x1x5x4xf32>
+    %kb = graph.broadcast %k4 : tensor<2x1x5x4xf32> -> tensor<2x2x5x4xf32>
+    %kf = graph.reshape %kb : tensor<2x2x5x4xf32> -> tensor<4x5x4xf32>
+    %kt = graph.permute %kf [0, 2, 1] : tensor<4x5x4xf32>
+    %s = graph.matmul %q, %kt : tensor<4x5x4xf32>, tensor<4x4x5xf32>
+    return %s : tensor<4x5x5xf32>
 }
 
 // -----

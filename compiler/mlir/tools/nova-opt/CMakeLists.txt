@@ -14,6 +14,9 @@ target_link_libraries(nova-opt PRIVATE
     MLIRTile
     MLIRGraph
     MLIRTensorDialect
+    MLIRLinalgTransforms
+    MLIRMemRefDialect
+    MLIRBufferizationDialect
     MLIROptLib
     MLIRTransforms
 )

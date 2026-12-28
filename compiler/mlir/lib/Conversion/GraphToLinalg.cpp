@@ -1,7 +1,8 @@
-// --convert-graph-to-linalg (docs/GRAPH_IR.md, R3): the graph's primitives as MLIR's linalg, tensor and math ops, which
-// MLIR's own passes bufferize and lower to loops and LLVM, for f32 and f64 alike. One graph op becomes one linalg op, or
-// a tensor op that only moves elements: no tiling or fusion yet (R4). Where Nova's runtime has an op (relu, sigmoid, a
-// product's sum), the arithmetic is the runtime's, in its order; the rest is IEEE arithmetic, element by element.
+// --convert-graph-to-linalg (docs/GRAPH_IR.md, R3 and R4): the graph's primitives as MLIR's linalg, tensor and math
+// ops, which MLIR's own passes bufferize and lower to loops and LLVM, for f32 and f64 alike. Each graph op becomes one
+// linalg op, or a tensor op that only moves elements; an op that only moves elements is not made at all where a loop can
+// read through it (R4). No tiling yet. Where Nova's runtime has an op (relu, sigmoid, a product's sum), the arithmetic is
+// the runtime's, in its order; the rest is IEEE arithmetic, element by element.
 //
 // The values stay tensors, so nothing here allocates or frees: --one-shot-bufferize later decides which results can
 // reuse their inputs' memory, and the ownership-based deallocation frees the rest.
@@ -13,6 +14,7 @@
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/Dialect/Utils/ReshapeOpsUtils.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Pass/Pass.h"
@@ -54,11 +56,118 @@ namespace
         return b.create<linalg::FillOp>(loc, v, init).getResult(0);
     }
 
-    // A linalg.generic writing into init: the inputs read through their maps, body given their elements and the result's
-    Value generic(OpBuilder& b, Location loc, Value init, ValueRange inputs, ArrayRef<AffineMap> inputMaps,
+    // place, a position in the row of the elements of the dimensions dims of type, as an index into each of them
+    void split(AffineExpr place, ArrayRef<int64_t> dims, RankedTensorType type, SmallVectorImpl<AffineExpr>& in)
+    {
+        int64_t stride = 1;
+        for (int64_t d : dims) stride *= type.getDimSize(d);
+        for (auto [i, d] : llvm::enumerate(dims))
+        {
+            stride /= type.getDimSize(d);
+            AffineExpr e = stride == 1 ? place : place.floorDiv(stride);
+            in[d] = i == 0 ? e : e % type.getDimSize(d);
+        }
+    }
+
+    // An op that only moves elements (permute, transpose, broadcast, a reshape of known shapes, slice), as the map from an
+    // index of its result to the index of its tensor that holds the same element; none for any other op
+    std::optional<AffineMap> movement(Operation* op)
+    {
+        MLIRContext* c = op->getContext();
+        if (!llvm::isa<graph::PermuteOp, graph::TransposeOp, graph::BroadcastOp, graph::ReshapeOp, graph::SliceOp>(op))
+            return std::nullopt;
+        RankedTensorType to = typeOf(op->getResult(0)), from = typeOf(op->getOperand(0));
+        int64_t r = to.getRank();
+        auto dim = [&](int64_t d) { return getAffineDimExpr(d, c); };
+        SmallVector<AffineExpr> in(from.getRank());
+        if (isa<graph::PermuteOp, graph::TransposeOp>(op))
+        {
+            SmallVector<int64_t> perm{1, 0};
+            if (auto p = dyn_cast<graph::PermuteOp>(op)) perm.assign(p.getPerm().begin(), p.getPerm().end());
+            for (int64_t i = 0; i < r; i++) in[perm[i]] = dim(i);  // the tensor's dimension perm[i] is index i
+        }
+        else if (isa<graph::BroadcastOp>(op))
+        {
+            for (int64_t d = 0; d < r; d++)
+                in[d] = from.getDimSize(d) == 1 && to.getDimSize(d) != 1 ? getAffineConstantExpr(0, c) : dim(d);
+        }
+        else if (auto s = dyn_cast<graph::SliceOp>(op))
+        {
+            for (int64_t d = 0; d < r; d++) in[d] = d == int64_t(s.getAxis()) ? dim(d) + int64_t(s.getStart()) : dim(d);
+        }
+        else  // a reshape: what each group of dimensions it splits or joins is in the other shape
+        {
+            std::optional<SmallVector<ReassociationIndices>> groups =
+                to.getRank() == from.getRank() ? std::nullopt : getReassociationIndicesForReshape(from, to);
+            if (groups && to.getRank() > from.getRank())  // a split: the tensor's dimension j is its group's place
+            {
+                for (auto [j, group] : llvm::enumerate(*groups))
+                {
+                    AffineExpr place = getAffineConstantExpr(0, c);
+                    for (int64_t d : group) place = place * to.getDimSize(d) + dim(d);
+                    in[j] = place;
+                }
+            }
+            else if (groups)  // a join: index g is a place in its group of the tensor's dimensions
+            {
+                for (auto [g, group] : llvm::enumerate(*groups)) split(dim(g), group, from, in);
+            }
+            else  // neither: the element's place in the row of all of them, then that place in the tensor's shape
+            {
+                AffineExpr place = getAffineConstantExpr(0, c);
+                for (int64_t d = 0; d < r; d++) place = place * to.getDimSize(d) + dim(d);
+                ReassociationIndices all;
+                for (int64_t d = 0; d < from.getRank(); d++) all.push_back(d);
+                split(place, all, from, in);
+            }
+        }
+        return AffineMap::get(r, 0, in, c);
+    }
+
+    // Whether a map only multiplies, adds and offsets indices: no floordiv or mod, which a join or a flatten needs
+    bool linear(AffineMap map)
+    {
+        bool divides = false;
+        for (AffineExpr e : map.getResults())
+        {
+            e.walk([&](AffineExpr sub) {
+                AffineExprKind k = sub.getKind();
+                divides |= k == AffineExprKind::FloorDiv || k == AffineExprKind::CeilDiv || k == AffineExprKind::Mod;
+            });
+        }
+        return !divides;
+    }
+
+    // Where the elements of v are: the tensor they are read from, and the map from v's index to that tensor's, through
+    // the element-moving graph ops in between. A loop that reads v through it needs no copy of the moved elements. It
+    // stops at a move whose map divides (a join): a loop read through a floordiv or a mod could not be tiled (R4,
+    // GraphTile.cpp), so that move is made, as a copy of what is before it and a free collapse_shape.
+    std::pair<Value, AffineMap> source(Value v)
+    {
+        AffineMap map = AffineMap::getMultiDimIdentityMap(typeOf(v).getRank(), v.getContext());
+        while (Operation* op = v.getDefiningOp())
+        {
+            std::optional<AffineMap> step = movement(op);
+            if (!step || !linear(*step)) break;
+            map = simplifyAffineMap(step->compose(map));
+            v = op->getOperand(0);
+        }
+        return {v, map};
+    }
+
+    // A linalg.generic writing into init: the inputs read through their maps, body given their elements and the result's.
+    // An input that element-moving ops made is read where its elements are (source).
+    Value generic(OpBuilder& b, Location loc, Value init, ValueRange values, ArrayRef<AffineMap> inputMaps,
                   AffineMap outputMap, ArrayRef<utils::IteratorType> iterators, Body body)
     {
-        SmallVector<AffineMap> maps(inputMaps);
+        SmallVector<Value> inputs;
+        SmallVector<AffineMap> maps;
+        for (auto [v, m] : llvm::zip_equal(values, inputMaps))
+        {
+            auto [from, map] = source(v);
+            inputs.push_back(from);
+            maps.push_back(map.isIdentity() ? m : simplifyAffineMap(map.compose(m)));  // as written where nothing moved
+        }
         maps.push_back(outputMap);
         auto op = b.create<linalg::GenericOp>(loc, TypeRange{init.getType()}, inputs, ValueRange{init}, maps, iterators,
                                               [&](OpBuilder& nested, Location at, ValueRange args) {
@@ -154,15 +263,27 @@ namespace
                        });
     }
 
-    // The same elements in another shape, both known: all in one row, then in the new shape
+    // The same elements in another shape, both known. Where the new shape only splits dimensions, or only joins
+    // neighbours ([5, 16] to [5, 4, 4]), one tensor.expand_shape or collapse_shape that says which: what fusion can move
+    // through the loops on either side. Otherwise all in one row, then in the new shape.
     Value reshape(OpBuilder& b, Location loc, Value x, RankedTensorType type)
     {
+        RankedTensorType from = typeOf(x);
+        if (type.getRank() > from.getRank())
+        {
+            if (auto groups = getReassociationIndicesForReshape(from, type))
+                return b.create<tensor::ExpandShapeOp>(loc, type, x, *groups);
+        }
+        if (type.getRank() < from.getRank())
+        {
+            if (auto groups = getReassociationIndicesForReshape(from, type))
+                return b.create<tensor::CollapseShapeOp>(loc, type, x, *groups);
+        }
         auto all = [](int64_t rank) {
             ReassociationIndices group;
             for (int64_t d = 0; d < rank; d++) group.push_back(d);
             return SmallVector<ReassociationIndices>{group};
         };
-        RankedTensorType from = typeOf(x);
         Value row = x;
         if (from.getRank() != 1) row = b.create<tensor::CollapseShapeOp>(loc, x, all(from.getRank()));
         if (type.getRank() == 1) return row;
@@ -248,6 +369,37 @@ namespace
                            SmallVector<Value> index{id};
                            for (int64_t d = k; d < r; d++) index.push_back(n.create<linalg::IndexOp>(at, d));
                            return n.create<tensor::ExtractOp>(at, table, index);
+                       });
+    }
+
+    // x * cos + rotate_half(x) * sin in one loop, rotate_half's halves as a read, not a tensor: element dd reads x[dd]
+    // and its partner x[(dd + d/2) mod d], negated in the first half, and cos and sin at (its position, dd). The same
+    // arithmetic as rope written in slices, a neg and a concat, so the same bits.
+    Value rope(OpBuilder& b, Location loc, graph::RopeOp op)
+    {
+        Value x = op.getTensor();
+        RankedTensorType type = op.getType();
+        int64_t r = type.getRank(), d = type.getDimSize(r - 1);
+        if (ShapedType::isDynamic(d))
+        {
+            op->emitError("graph.rope needs its last axis known, to pair its halves");
+            return {};
+        }
+        MLIRContext* c = b.getContext();
+        AffineMap same = b.getMultiDimIdentityMap(r);
+        SmallVector<AffineExpr> partner(same.getResults());
+        partner[r - 1] = (b.getAffineDimExpr(r - 1) + d / 2) % d;
+        AffineMap table = AffineMap::get(r, 0, {b.getAffineDimExpr(r - 2), b.getAffineDimExpr(r - 1)}, c);
+        Value half = b.create<arith::ConstantIndexOp>(loc, d / 2);
+        SmallVector<utils::IteratorType> parallel(r, utils::IteratorType::parallel);
+        return generic(b, loc, empty(b, loc, type, dimsOf(x)), ValueRange{x, x, op.getCos(), op.getSin()},
+                       {same, AffineMap::get(r, 0, partner, c), table, table}, same, parallel,
+                       [&](OpBuilder& n, Location at, ValueRange a) -> Value {
+                           Value i = n.create<linalg::IndexOp>(at, r - 1);
+                           Value first = n.create<arith::CmpIOp>(at, arith::CmpIPredicate::ult, i, half);
+                           Value rotated = n.create<arith::SelectOp>(at, first, n.create<arith::NegFOp>(at, a[1]), a[1]);
+                           Value cos = n.create<arith::MulFOp>(at, a[0], a[2]);
+                           return n.create<arith::AddFOp>(at, cos, n.create<arith::MulFOp>(at, rotated, a[3]));
                        });
     }
 
@@ -358,12 +510,13 @@ namespace
         if (auto s = dyn_cast<graph::SliceOp>(op)) return slice(b, loc, s);
         if (auto c = dyn_cast<graph::ConcatOp>(op)) return concat(b, loc, c);
         if (auto g = dyn_cast<graph::GatherOp>(op)) return gather(b, loc, g);
+        if (auto rp = dyn_cast<graph::RopeOp>(op)) return rope(b, loc, rp);
         if (isa<graph::ZerosOp, graph::OnesOp>(op))
         {
             Value init = b.create<tensor::EmptyOp>(loc, type, op->getOperands());
             return fill(b, loc, init, isa<graph::OnesOp>(op) ? 1.0 : 0.0);
         }
-        if (isa<graph::SiluOp, graph::SoftmaxOp, graph::RmsNormOp, graph::RopeOp>(op))
+        if (isa<graph::SiluOp, graph::SoftmaxOp, graph::RmsNormOp>(op))
             op->emitError() << op->getName() << " is written in other graph ops first: --graph-decompose";
         else op->emitError() << op->getName() << " is the border with Nova's runtime: --convert-graph-to-nova";
         return {};
@@ -381,7 +534,9 @@ namespace
                             cf::ControlFlowDialect>();
         }
 
-        // Each op where it is: its operands and results are tensors before and after, so the order does not matter
+        // Each op where it is, the last first: a loop is made while what it reads is still graph ops, so it can read
+        // through those that only move elements (source). One of those that nothing reads any more needs no loop.
+        // Operands and results are tensors before and after, so the order changes no type.
         void runOnOperation() override
         {
             SmallVector<Operation*> ops;
@@ -389,8 +544,13 @@ namespace
                 if (llvm::isa<graph::GraphDialect>(op->getDialect())) ops.push_back(op);
             });
             IRRewriter rewriter(&getContext());
-            for (Operation* op : ops)
+            for (Operation* op : llvm::reverse(ops))
             {
+                if (movement(op) && op->use_empty())
+                {
+                    rewriter.eraseOp(op);
+                    continue;
+                }
                 rewriter.setInsertionPoint(op);
                 Value value = lower(rewriter, op);
                 if (!value) return signalPassFailure();

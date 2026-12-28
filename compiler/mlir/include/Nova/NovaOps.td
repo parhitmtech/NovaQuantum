@@ -484,4 +484,19 @@ def Nova_NewlineOp : Nova_Op<"newline"> {
     let assemblyFormat = "attr-dict";
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Graphs compiled to loops (docs/GRAPH_IR.md, R4): %m = nova.elements %t : !nova.tensor<f64> -> memref<4x3xf64>
+// A tensor's numbers where they are, as a memref, for the loops of a graph --nova-graph-loops compiled: they read an
+// import's elements in place and write an export's. The sizes are the ones the graph was proved to have; the runtime
+// checks them all the same (R0003). It reads and writes the tensor, since the loops may do either through it.
+// ─────────────────────────────────────────────────────────────────────────────
+
+def Nova_ElementsOp : Nova_Op<"elements", [CanFail]> {
+    let summary = "a tensor's elements, in place, as a memref";
+    let arguments = (ins Arg<Nova_TensorType, "", [MemRead, MemWrite]>:$tensor);
+    let results = (outs AnyStaticShapeMemRef:$result);
+    let assemblyFormat = "$tensor attr-dict `:` qualified(type($tensor)) `->` type($result)";
+    let hasVerifier = 1;
+}
+
 #endif  // NOVA_OPS

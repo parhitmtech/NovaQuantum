@@ -300,7 +300,30 @@ Face's reference computes them. A second lowering turns each primitive into one 
 \texttt{tensor} op for those that only move elements), which MLIR's own passes bufferize and take to LLVM, so graphs run
 in single precision without Nova's runtime; where the runtime has an op, the arithmetic follows its order. One decoder
 layer with grouped-query attention, rotary positions, a causal mask and a SwiGLU MLP, run in \texttt{f32}, is within
-$1.2\times10^{-6}$ of NumPy's double-precision result in every element. Tiling and fusion on this path are next.
+$1.2\times10^{-6}$ of NumPy's double-precision result in every element.
+
+Code generation on this path keeps the same rule as the rewrites: no step may change a bit. Operations that only move
+elements (permutations, broadcasts, reshapes, slices) become affine maps that the loops reading them read through, so the
+moved elements are never stored; rotary embeddings become one loop. Element-wise loops are fused into their readers only
+where the reader uses each value once, that is, where its indexing map names every parallel loop; MLIR's own fusion,
+which lacks the rule, recomputes a producer for every column of a product it feeds and made a decoder layer slower. Each
+chain is then tiled from its last loop, with every loop that only it reads computed tile by tile inside it, and a
+product's reduction is cut into steps along $k$ kept in order, so the additions and their order are unchanged. Loops read
+through a \texttt{floordiv} or \texttt{mod} are neither tiled nor fused, since MLIR's slicing of such inputs is wrong;
+moves that divide are made as a copy and a free reshape instead.
+
+With \texttt{--graph}, \texttt{nova-compile} now compiles each captured graph whose sizes are constants to a function
+of its own, called at its first export. Inside, an operation exposes a Nova tensor's elements in place as a memref, so
+imports are read without a copy and each export's last loop writes into the export's tensor; reference counting is
+unchanged because the graph is an ordinary call. A graph is left on the runtime when a size is known only at run time,
+an import follows its first export, or a tensor may be written between its first import and the call. A differential
+test checks the whole path: random programs, with sizes around the tile size and writes between graphs, are compiled as
+written, on the runtime and with three tilings, run with every float printed in hexadecimal, and compared bit for bit.
+It found that two graphs joined by a tensor were treated as one and left on the runtime, and that the C compiler fused
+the runtime's own multiply-add on a CPU with FMA, one unit in the last place from the loops; the runtime is now built
+without contraction. For GPUs, the same functions become parallel loops mapped to blocks of $8 \times 32$ threads, the
+last dimension on thread $x$, with each sum kept in order in its thread and every multiply and add rounded separately in
+the PTX (\texttt{mul.rn}, \texttt{add.rn}), launched through functions the GPU runtime provides.
 
 \subsection{Quantum circuits: the \texttt{qnova} dialect}
 \label{sec:quantum}
@@ -579,6 +602,30 @@ including those split over 2 and 4 ranks. The GPU kernels are accepted by NVIDIA
 have not yet been run on a GPU. A training-style step written in the \texttt{graph} dialect
 (Section~\ref{sec:graphir}) gives the same bits as the same step in \texttt{nova} operations, unfused, fused and in the JIT,
 with every tensor freed.
+
+Table~\ref{tab:graphcodegen} times the graph path's code generation on one core of the same CPU. In single precision,
+$\mathrm{silu}(AB + b)$ at $1024 \times 1024$ falls from 3.4\,s with one loop per operation to 0.091\,s fused and tiled,
+and a Llama decoder layer (128 positions, width 512, 8 query heads sharing 4 key/value heads) from 0.31\,s to 0.023\,s,
+while MLIR's own element-wise fusion makes it slower (0.46\,s). Tiles of $32 \times 32$ are best: three of them fit in
+the L1 cache, and at $64 \times 64$ the gain is gone. Compiled from a Nova program, a gated layer on $512 \times 512$
+doubles runs in 0.61\,s as written, 0.30\,s with its graphs on the runtime and 0.08\,s as tiled loops. Every variant
+prints the same bits; over 112 random programs and 270 compiled graphs, the differential test found no element that
+differs in any bit.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lrrrr}
+\toprule
+ & one loop each & MLIR fusion & no-recompute fusion & + tiles \\
+\midrule
+$\mathrm{silu}(AB+b)$, $1024^2$, f32 & 3.4\,s & & & 0.091\,s \\
+Llama layer, f32 & 0.31\,s & 0.46\,s & 0.32\,s & 0.023\,s \\
+\bottomrule
+\end{tabular}
+\caption{Graph code generation on one CPU core. Every column gives the same bits of a checksum of the whole output.}
+\label{tab:graphcodegen}
+\end{table}
 
 \subsection{Quantum circuits}
 
@@ -897,7 +944,11 @@ configurable but not calibrated against a specific device, so absolute times and
 rather than predict hardware runs. On the GPU, the TF32 matrix multiplication and FP32 attention need larger tiles,
 and the batched decoding kernels are checked on the CPU but not yet measured on the GPU; driving them from NovaLM's
 scheduler, and processing prompts in one pass on tensor cores, are the next steps. The model measured is small (135M parameters), which
-makes launch latency a larger share of the time than it would be for a larger model.
+makes launch latency a larger share of the time than it would be for a larger model. The graph path's GPU kernels are
+compiled but have not run, and they are deliberately simple (one output per thread, no shared memory): fast GPU products
+use fused multiply-adds, split reductions or tensor cores, all of which change the bits, so a future mode will have to
+trade exact equality for a stated error bound. Exact equality on the CPU also assumes both sides call the same math
+library.
 
 % ===============================================================================================================
 \section{Conclusion}

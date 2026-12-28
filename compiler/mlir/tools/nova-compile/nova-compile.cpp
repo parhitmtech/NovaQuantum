@@ -107,8 +107,13 @@ static cl::opt<double> fidelityBudget("fidelity-budget",
 static cl::opt<bool> run("run", cl::desc("Compile in memory (JIT) and run, writing nothing"));
 static cl::opt<bool> gpu("gpu", cl::desc("Link with the GPU runtime (runtime/gpu): circuits run on the GPU"));
 static cl::opt<bool> fuse("fuse", cl::desc("Run chains of element-wise operations as one kernel each"));
-static cl::opt<bool> captureGraphs("graph", cl::desc("Capture tensor code whose shapes are proved as graphs, and "
-                                                  "tidy them (docs/GRAPH_IR.md)"));
+static cl::opt<bool> captureGraphs("graph", cl::desc("Capture tensor code whose shapes are proved as graphs, tidy them, "
+                                                  "and compile those whose sizes are numbers to loops (docs/GRAPH_IR.md)"));
+static cl::opt<bool> graphRuntime("graph-runtime", cl::desc("With --graph, run the graphs on Nova's runtime instead of "
+                                                            "compiling them to loops"));
+static cl::opt<int> graphTile("graph-tile", cl::desc("With --graph, the size of the tiles of the graphs' loops; 0 does "
+                                                     "not cut them"),
+                              cl::init(32));
 static cl::opt<std::string> gpuArch("gpu-arch", cl::desc("With --fuse and --gpu, the GPU to write kernels for"), cl::init("sm_80"));
 static cl::opt<bool> memoryReport("memory-report", cl::desc("Print each function's tensors and its peak memory"));
 static cl::opt<std::string> memoryBudget("memory-budget", cl::desc("An error if the tensors can need more than this"),
@@ -225,7 +230,16 @@ int main(int argc, char** argv)
     nova::FuseOptions fusion;
     fusion.fuse = fuse;
     fusion.graph = captureGraphs;
-    if (fuse && gpu)
+    // Graphs compiled to loops (R4): with --gpu, where the tensors' elements are, as GPU kernels
+    fusion.graphLoops = captureGraphs && !graphRuntime;
+    fusion.graphGpu = fusion.graphLoops && gpu;
+    fusion.graphTile = graphTile;
+    if (graphTile < 0)
+    {
+        llvm::errs() << "nova-compile: error: --graph-tile takes a size of 1 or more, or 0\n";
+        return 1;
+    }
+    if ((fuse || fusion.graphGpu) && gpu)
     {
         const char* home = std::getenv("CUDA_HOME");
         std::string cuda = home ? home : "/usr/local/cuda";
