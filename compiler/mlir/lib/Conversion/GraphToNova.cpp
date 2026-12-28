@@ -49,6 +49,13 @@ namespace
 {
     bool isGraphOp(Operation* op) { return llvm::isa<graph::GraphDialect>(op->getDialect()); }
 
+    // Whether op is in a function --nova-graph-loops wrote, whose graph ops become loops instead (R4)
+    bool compiled(Operation* op)
+    {
+        auto f = op->getParentOfType<func::FuncOp>();
+        return f && f->hasAttr("nova.graph_loops");
+    }
+
     // Whether something may write a tensor, from the op from on, while value's tensor is still read: an op between from
     // and the last graph op that reads it, in from's block (an op in a region counts as the op that holds it, a loop say,
     // with everything in it). Lowered, value's tensor is read by its graph users, and by those of a broadcast of it, which
@@ -276,7 +283,7 @@ namespace
             MLIRContext* context = &getContext();
             SmallVector<Operation*> ops;
             module.walk([&](Operation* op) {
-                if (isGraphOp(op)) ops.push_back(op);
+                if (isGraphOp(op) && !compiled(op)) ops.push_back(op);
             });
             if (ops.empty()) return;
 
@@ -331,7 +338,7 @@ namespace
             mergeEqualOps(module);
             ops.clear();
             module.walk([&](Operation* op) {
-                if (isGraphOp(op)) ops.push_back(op);
+                if (isGraphOp(op) && !compiled(op)) ops.push_back(op);
             });
             for (Operation* op : llvm::reverse(ops))  // what no one uses any more, users before what they use
             {
@@ -352,7 +359,7 @@ namespace
                 return nova::TensorType::get(type.getContext(), type.getElementType());
             });
             ConversionTarget target(*context);
-            target.addIllegalDialect<graph::GraphDialect>();
+            target.addDynamicallyLegalDialect<graph::GraphDialect>([](Operation* op) { return compiled(op); });
             target.markUnknownOpDynamicallyLegal([](Operation*) { return true; });
             RewritePatternSet patterns(context);
             patterns.add<Import, Export>(types, context, copied);

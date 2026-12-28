@@ -40,6 +40,17 @@ LogicalResult nova::FusedOp::verify()
     return success();
 }
 
+// A matrix of doubles, row after row: the runtime's layout
+LogicalResult nova::ElementsOp::verify()
+{
+    auto memref = llvm::cast<MemRefType>(getResult().getType());
+    if (memref.getRank() != 2 || !memref.getElementType().isF64() || !memref.getLayout().isIdentity())
+        return emitOpError("gives a matrix of f64 with no layout, not ") << memref;
+    if (!llvm::cast<nova::TensorType>(getTensor().getType()).getElementType().isF64())
+        return emitOpError("needs a tensor of f64");
+    return success();
+}
+
 // A NovaDB call reads and writes the indexes, may stop the program, reads its tensors and makes its tensor results
 void nova::VdbOp::getEffects(
     SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>& effects)

@@ -262,6 +262,73 @@ void nova_dev_launch(int64_t n, NovaSlot* slots, int32_t count, NovaHostKernel h
     worker().busy = true;
 }
 
+// ─── Graphs' kernels ────────────────────────────────────────────────────────
+
+// What a program compiled with --graph --gpu calls (docs/GRAPH_IR.md, R4): MLIR's gpu-to-llvm writes each launch, buffer
+// and copy of a graph's kernels as these, and the translation to LLVM IR loads the kernels' PTX at each launch. They run
+// on this thread's stream, after the runtime's own work and before what comes next, so nothing waits that need not: the
+// stream "made" for a graph is the thread's, and waiting for it is left to the next read from the host (nova_dev_host).
+// A module is loaded once and kept, as find_kernel's are, and a buffer comes from the GPU's pool and goes back to it.
+#ifdef __CUDACC__
+void* mgpuModuleLoadJIT(void* ptx, int optLevel)
+{
+    (void)optLevel;  // the driver's own, as for the kernels fusion writes
+    static thread_local std::map<void*, void*> loaded;
+    worker();
+    void*& module = loaded[ptx];
+    if (!module) driver().check(driver().load(&module, ptx, 0, nullptr, nullptr), "compiling a graph's kernels", "");
+    return module;
+}
+
+void* mgpuModuleLoad(void* data, size_t bytes)
+{
+    (void)bytes;
+    return mgpuModuleLoadJIT(data, 0);
+}
+
+void mgpuModuleUnload(void* module) { (void)module; }  // kept for the next launch
+
+void* mgpuModuleGetFunction(void* module, const char* name)
+{
+    void* kernel = nullptr;
+    driver().check(driver().find(&kernel, module, name), "finding the kernel", name);
+    return kernel;
+}
+
+void mgpuLaunchKernel(void* kernel, intptr_t gx, intptr_t gy, intptr_t gz, intptr_t bx, intptr_t by, intptr_t bz,
+                      int32_t shared, void* stream, void** arguments, void** extra, size_t count)
+{
+    (void)count;
+    driver().check(driver().launch(kernel, (unsigned)gx, (unsigned)gy, (unsigned)gz, (unsigned)bx, (unsigned)by,
+                                   (unsigned)bz, (unsigned)shared, (cudaStream_t)stream, arguments, extra),
+                   "starting a graph's kernel", "");
+    worker().busy = true;
+}
+
+void* mgpuStreamCreate(void) { return worker().stream; }
+void mgpuStreamDestroy(void* stream) { (void)stream; }
+void mgpuStreamSynchronize(void* stream) { (void)stream; }  // the next read from the host waits
+
+void* mgpuMemAlloc(uint64_t bytes, void* stream, bool hostShared)
+{
+    (void)stream, (void)hostShared;
+    return take((size_t)bytes, 1);
+}
+
+void mgpuMemFree(void* p, void* stream)
+{
+    (void)stream;
+    give(p, 1);  // to this thread's pool: its next use comes after the work on it, on the same stream
+}
+
+void mgpuMemcpy(void* to, void* from, size_t bytes, void* stream)
+{
+    (void)stream;
+    need(cudaMemcpyAsync(to, from, bytes, cudaMemcpyDefault, worker().stream), "a copy between a graph's buffers");
+    worker().busy = true;
+}
+#endif
+
 // ─── Ranks ──────────────────────────────────────────────────────────────────
 
 void nova_dev_rank(int r, int helper)

@@ -9,6 +9,9 @@ add_mlir_library(NovaConversion
     GraphToNova.cpp
     GraphDecompose.cpp
     GraphToLinalg.cpp
+    GraphTile.cpp
+    GraphLoops.cpp
+    GraphGpu.cpp
 
     ADDITIONAL_HEADER_DIRS
     ${PROJECT_SOURCE_DIR}/include/Nova
@@ -30,6 +33,23 @@ add_mlir_library(NovaConversion
     MLIRGPUDialect
     MLIRMathDialect
     MLIRLinalgDialect
+    MLIRLinalgTransforms
+    MLIRAffineDialect
+    MLIRTilingInterface
+    # graphs compiled to loops (GraphLoops.cpp): buffers, and memrefs to LLVM
+    MLIRBufferizationDialect
+    MLIRBufferizationTransforms
+    MLIRBufferizationPipelines
+    MLIRMemRefDialect
+    MLIRMemRefTransforms
+    MLIRMemRefToLLVM
+    MLIRMathToLLVM
+    MLIRAffineToStandard
+    MLIRArithTransforms
+    MLIRTensorTransforms
+    # ... and for a GPU (GraphGpu.cpp): parallel loops as launches, and the launches as calls to the GPU's runtime
+    MLIRSCFToGPU
+    MLIRGPUToGPURuntimeTransforms
     MLIRTensorDialect
     MLIRControlFlowDialect
     MLIRArithUtils

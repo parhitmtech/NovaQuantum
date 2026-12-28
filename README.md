@@ -687,12 +687,16 @@ memory budgets that choose ZeRO-style sharding, tensor parallelism as a compiler
 - **R2: graphs from Nova programs, done** ([GRAPH_IR.md](docs/GRAPH_IR.md#capturing-graphs-from-nova-programs-r2)).
   With `nova-compile --graph`, tensor code whose shapes are proved to fit becomes a graph, the backward pass included,
   so work it repeats is done once. Every test program prints the same with it.
-- **R3: a Llama decoder layer in the graph IR, in testing** ([GRAPH_IR.md](docs/GRAPH_IR.md#language-models-r3)).
+- **R3: a Llama decoder layer in the graph IR, done** ([GRAPH_IR.md](docs/GRAPH_IR.md#language-models-r3)).
   Softmax, RMSNorm, SiLU, RoPE, embedding lookup and batched products, in f32, lowered through MLIR's `linalg` to LLVM.
   One decoder layer with grouped-query attention matches numpy to within 1.2e-6.
+- **R4: fused, tiled code for graphs, in testing** ([GRAPH_IR.md](docs/GRAPH_IR.md#code-generation-r4)). With
+  `nova-compile --graph`, a program's captured graphs run as fused loops in cache-sized tiles that read and write its
+  tensors in place, with the runtime's numbers to the last bit, checked on random programs: a 512 x 512 layer runs in
+  0.08 s, from 0.61 s. With `--gpu` they become PTX kernels, not yet run on a GPU.
 
-**Next.** The rest of the tensor compiler (R4 to R7: tiled and fused `linalg` code
-generation, `torch.export`, equality saturation, autotuning), then a Triton backend for a simulated AI accelerator (E).
+**Next.** The rest of the tensor compiler (R5 to R7: `torch.export`, equality saturation, autotuning), then a Triton
+backend for a simulated AI accelerator (E).
 
 The full plan is in [docs/ROADMAP.md](docs/ROADMAP.md).
 

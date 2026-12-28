@@ -30,6 +30,13 @@ llvm_config.add_tool_substitutions(["mlir-translate", "clang"], [config.llvm_too
 # of --convert-graph-to-linalg to the llvm dialect, and %graph_run runs its @main, with MLIR's printing functions
 llvm_config.add_tool_substitutions(["mlir-opt", "mlir-runner"], [config.llvm_tools_dir])
 mlir_lib_dir = os.path.join(config.llvm_tools_dir, "..", "lib")
+# %graph_tile=N: nova-opt's passes from a graph to fused linalg loops in tiles of N (R4), as one substitution so every
+# test tiles the same way
+config.substitutions.append((
+    "%graph_tile",
+    "--graph-decompose --convert-graph-to-linalg --canonicalize --cse --graph-fuse --canonicalize --cse"
+    " --linalg-fold-unit-extent-dims --canonicalize --graph-tile=tile",
+))
 config.substitutions.append((
     "%graph_to_llvm",
     "mlir-opt --one-shot-bufferize=\"bufferize-function-boundaries function-boundary-type-conversion=identity-layout-map\""

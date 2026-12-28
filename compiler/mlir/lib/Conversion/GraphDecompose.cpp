@@ -1,7 +1,7 @@
-// --graph-decompose (docs/GRAPH_IR.md, R3): the ops models are written in (softmax, rms_norm, silu, rope), as the
-// primitives --convert-graph-to-linalg lowers. Each is written the way PyTorch's reference computes it (Hugging Face's
-// Llama), so its numbers are the ones to compare against. They broadcast reduced values back over the shape, and a
-// broadcast repeats to a known size only, so their shapes must be known (R3).
+// --graph-decompose (docs/GRAPH_IR.md, R3): the ops models are written in (softmax, rms_norm, silu), as the primitives
+// --convert-graph-to-linalg lowers; rope that pass lowers itself, as one loop (R4). Each is written the way PyTorch's
+// reference computes it (Hugging Face's Llama), so its numbers are the ones to compare against. They broadcast reduced
+// values back over the shape, and a broadcast repeats to a known size only, so their shapes must be known (R3).
 #include "Graph/GraphOps.h"
 #include "Nova/Passes.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -91,44 +91,21 @@ namespace
         }
     };
 
-    // rope(x) = x * cos + rotate_half(x) * sin, rotate_half(x) = (-x2, x1) for x = (x1, x2) along the last axis
-    struct Rope : OpRewritePattern<graph::RopeOp>
-    {
-        using OpRewritePattern::OpRewritePattern;
-        LogicalResult matchAndRewrite(graph::RopeOp op, PatternRewriter& rewriter) const override
-        {
-            Location loc = op.getLoc();
-            Value x = op.getTensor();
-            RankedTensorType type = typeOf(x);
-            if (!type.hasStaticShape() || !typeOf(op.getCos()).hasStaticShape())
-                return rewriter.notifyMatchFailure(op, "a size not known");
-            int64_t last = type.getRank() - 1, d = type.getDimSize(last);
-            Value first = rewriter.create<graph::SliceOp>(loc, x, last, 0, d / 2);
-            Value second = rewriter.create<graph::SliceOp>(loc, x, last, d / 2, d);
-            Value negated = rewriter.create<graph::NegOp>(loc, second.getType(), second);
-            Value rotated = rewriter.create<graph::ConcatOp>(loc, ValueRange{negated, first}, last);
-            Value cos = rewriter.create<graph::MulOp>(loc, x, spread(rewriter, loc, op.getCos(), type));
-            Value sin = rewriter.create<graph::MulOp>(loc, rotated, spread(rewriter, loc, op.getSin(), type));
-            rewriter.replaceOpWithNewOp<graph::AddOp>(op, cos, sin);
-            return success();
-        }
-    };
-
     struct GraphDecompose : PassWrapper<GraphDecompose, OperationPass<ModuleOp>>
     {
         MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(GraphDecompose)
 
         StringRef getArgument() const override { return "graph-decompose"; }
-        StringRef getDescription() const override { return "softmax, rms_norm, silu and rope, as the graph's primitives"; }
+        StringRef getDescription() const override { return "softmax, rms_norm and silu, as the graph's primitives"; }
         void getDependentDialects(DialectRegistry& registry) const override { registry.insert<arith::ArithDialect>(); }
 
         void runOnOperation() override
         {
             RewritePatternSet patterns(&getContext());
-            patterns.add<Silu, Softmax, RmsNorm, Rope>(&getContext());
+            patterns.add<Silu, Softmax, RmsNorm>(&getContext());
             (void)applyPatternsGreedily(getOperation(), std::move(patterns));
             getOperation().walk([&](Operation* op) {
-                if (llvm::isa<graph::SiluOp, graph::SoftmaxOp, graph::RmsNormOp, graph::RopeOp>(op))
+                if (llvm::isa<graph::SiluOp, graph::SoftmaxOp, graph::RmsNormOp>(op))
                 {
                     op->emitError() << op->getName() << " needs its shapes known to be written in the graph's primitives "
                                     << "(R3)";

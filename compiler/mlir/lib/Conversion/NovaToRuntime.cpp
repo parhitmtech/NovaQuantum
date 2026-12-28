@@ -25,11 +25,14 @@
 #include "Atom/AtomOps.h"
 #include "mlir/Conversion/Passes.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Bufferization/Transforms/Passes.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Func/Transforms/FuncConversions.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/Dialect/GPU/Transforms/Passes.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/Linalg/Passes.h"
+#include "mlir/Dialect/MemRef/Transforms/Passes.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/SCF/Transforms/Patterns.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
@@ -84,6 +87,16 @@ bool index_args(mlir::PatternRewriter& rewriter, mlir::Location loc, mlir::Value
     mlir::Value zero = rewriter.create<mlir::arith::ConstantOp>(loc, rewriter.getI64IntegerAttr(0));
     for (size_t k = indices.size(); k < MaxRank; k++) args.push_back(zero);
     return true;
+}
+
+// A memref as finalize-memref-to-llvm gives it: where it was allocated, where it starts (the same here), the offset, the
+// sizes and the strides
+mlir::Type descriptor(mlir::MemRefType t)
+{
+    mlir::MLIRContext* context = t.getContext();
+    mlir::Type ptr = mlir::LLVM::LLVMPointerType::get(context), i64 = mlir::IntegerType::get(context, 64);
+    auto each = mlir::LLVM::LLVMArrayType::get(i64, t.getRank());
+    return mlir::LLVM::LLVMStructType::getLiteral(context, {ptr, ptr, i64, each, each});
 }
 
 // The runtime works in doubles; a tensor of another element type is not lowered yet
@@ -342,6 +355,41 @@ struct RequiresGradLowering : mlir::OpConversionPattern<nova::RequiresGradOp>
                                         mlir::ConversionPatternRewriter& rewriter) const override
     {
         rewriter.eraseOp(op);
+        return mlir::success();
+    }
+};
+
+// nova.elements %t : memref<4x3xf64> is func.call @nova_elements(line, t, 4, 3), the tensor's numbers, in the memref's
+// descriptor: the pointer twice, offset 0, the sizes, then the strides 3 and 1. It runs after finalize-memref-to-llvm,
+// whose loads and stores take that descriptor, through a cast reconcile-unrealized-casts removes.
+struct ElementsLowering : mlir::OpConversionPattern<nova::ElementsOp>
+{
+    using OpConversionPattern::OpConversionPattern;
+
+    mlir::LogicalResult matchAndRewrite(nova::ElementsOp op, OpAdaptor adaptor,
+                                        mlir::ConversionPatternRewriter& rewriter) const override
+    {
+        mlir::Location loc = op.getLoc();
+        auto memref = llvm::cast<mlir::MemRefType>(op.getType());
+        auto number = [&](int64_t v) -> mlir::Value {
+            return rewriter.create<mlir::arith::ConstantOp>(loc, rewriter.getI64IntegerAttr(v));
+        };
+        int64_t rows = memref.getDimSize(0), cols = memref.getDimSize(1);
+        mlir::Type ptr = mlir::LLVM::LLVMPointerType::get(getContext());
+        mlir::Value args[] = {i32(rewriter, loc, line_of(loc)), adaptor.getTensor(), number(rows), number(cols)};
+        mlir::Value data = call_runtime(rewriter, op, "nova_elements", ptr, args).getResult(0);
+        mlir::Value d = rewriter.create<mlir::LLVM::PoisonOp>(loc, descriptor(memref));
+        auto put = [&](mlir::Value v, llvm::ArrayRef<int64_t> at) {
+            d = rewriter.create<mlir::LLVM::InsertValueOp>(loc, d, v, at);
+        };
+        put(data, {0});
+        put(data, {1});
+        put(number(0), {2});
+        put(number(rows), {3, 0});
+        put(number(cols), {3, 1});
+        put(number(cols), {4, 0});
+        put(number(1), {4, 1});
+        rewriter.replaceOp(op, d);
         return mlir::success();
     }
 };
@@ -699,6 +747,15 @@ struct ConvertNovaToRuntime : mlir::PassWrapper<ConvertNovaToRuntime, mlir::Oper
         converter.addConversion([](qnova::QubitType t) -> mlir::Type {  // a qubit is its index in the simulator
             return mlir::IntegerType::get(t.getContext(), 32);
         });
+        // A memref, which only nova.elements still makes by now, is the descriptor finalize-memref-to-llvm gave its users
+        converter.addConversion([](mlir::MemRefType t) -> mlir::Type { return descriptor(t); });
+        // ... and for the casts to memref it is read through until reconcile-unrealized-casts, a cast back; no other
+        // type may be cast
+        converter.addSourceMaterialization([](mlir::OpBuilder& b, mlir::Type t, mlir::ValueRange in,
+                                              mlir::Location loc) -> mlir::Value {
+            if (!llvm::isa<mlir::MemRefType>(t)) return mlir::Value();
+            return b.create<mlir::UnrealizedConversionCastOp>(loc, t, in).getResult(0);
+        });
 
         mlir::ConversionTarget target(*context);
         target.addIllegalDialect<nova::NovaDialect, qnova::QNovaDialect, atom::AtomDialect>();  // all must go
@@ -713,7 +770,7 @@ struct ConvertNovaToRuntime : mlir::PassWrapper<ConvertNovaToRuntime, mlir::Oper
 
         mlir::RewritePatternSet patterns(context);
         patterns.add<PrintLowering, NewlineLowering, GetLowering, SetLowering, PoisonLowering, CheckDivisorLowering,
-                     SelectLowering, PrintTextLowering>(converter, context);
+                     SelectLowering, PrintTextLowering, ElementsLowering>(converter, context);
         patterns.add<RequiresGradLowering>(converter, context);
         patterns.add<VdbLowering>(converter, context);
         patterns.add<CallLowering<nova::AccumulateGradOp>>(converter, context, "nova_accumulate_grad", true);
@@ -802,18 +859,28 @@ void nova::buildNovaToLLVMPipeline(mlir::OpPassManager& pm, const FuseOptions& f
 {
     pm.addPass(nova::createConvertGraphToNovaPass());  // graphs, as nova ops for everything after
     pm.addPass(nova::createAutodiffPass());  // the backward pass, as nova ops for everything after
-    if (fuse.graph)  // tensor code as graphs (R2), tidied, and nova ops again
+    if (fuse.graph)  // tensor code as graphs (R2), tidied, and nova ops again, or loops (R4)
     {
         pm.addPass(nova::createCaptureGraphsPass());
-        pm.addPass(nova::createConvertGraphToNovaPass());
+        if (fuse.graphLoops) pm.addPass(nova::createGraphLoopsPass(!fuse.graphGpu || fuse.deviceMath));
+        pm.addPass(nova::createConvertGraphToNovaPass());  // what is not loops
+        if (fuse.graphLoops) nova::buildGraphLoopsPipeline(pm, fuse.graphTile, fuse.graphGpu);
     }
     pm.addPass(mlir::createCanonicalizerPass());  // folds constants, and drops nova.check_divisor of one other than 0
     pm.addPass(mlir::createCSEPass());
     if (fuse.fuse) pm.addNestedPass<mlir::func::FuncOp>(nova::createFusePass(fuse.deviceMath));
     pm.addNestedPass<mlir::func::FuncOp>(nova::createFreeTensorsPass());
     if (fuse.fuse) pm.addPass(nova::createOutlineKernelsPass(fuse.arch));
-    if (fuse.fuse && !fuse.arch.empty())  // the GPU's kernels, down to PTX, by MLIR's own passes
+    if ((fuse.fuse || fuse.graphGpu) && !fuse.arch.empty())  // the GPU's kernels, down to PTX, by MLIR's own passes
     {
+        if (fuse.graphGpu)  // the graphs' kernels, which --gpu-kernel-outlining put in modules of their own, for the GPU
+        {
+            mlir::GpuNVVMAttachTargetOptions target;
+            target.moduleMatcher = "nova_graph.*";
+            target.chip = fuse.arch;
+            target.optLevel = 3;
+            pm.addPass(mlir::createGpuNVVMAttachTarget(target));
+        }
         mlir::OpPassManager& kernels = pm.nest<mlir::gpu::GPUModuleOp>();
         kernels.addPass(mlir::createConvertSCFToCFPass());
         kernels.addPass(mlir::createConvertGpuOpsToNVVMOps());  // arith and math too: math.exp is __nv_exp
@@ -824,14 +891,64 @@ void nova::buildNovaToLLVMPipeline(mlir::OpPassManager& pm, const FuseOptions& f
         pm.addPass(mlir::createGpuModuleToBinaryPass(binary));
         pm.addPass(nova::createEmbedKernelsPass());
     }
+    // The graphs' memrefs as LLVM's descriptors first: nova.elements, lowered next, gives its loads and stores one
+    if (fuse.graphLoops) pm.addPass(mlir::createFinalizeMemRefToLLVMConversionPass());
+    // The graphs' launches, buffers and copies on the GPU, as calls to mgpuLaunchKernel and the like, which the GPU's
+    // runtime defines (runtime/gpu/nova_tensor_gpu.cu); the kernels' PTX goes in the program as it is translated
+    if (fuse.graphGpu) pm.addPass(mlir::createGpuToLLVMConversionPass());
     pm.addPass(nova::createConvertNovaToRuntimePass());
     pm.addPass(mlir::createConvertSCFToCFPass());  // scf.if, scf.while: blocks and branches
     pm.addPass(mlir::createConvertMathToLibmPass());  // exp and tanh in kernels: the C library's, as the runtime's are
+    if (fuse.graphLoops) pm.addPass(mlir::createConvertMathToLLVMPass());  // the graphs' loops: sqrt and the like
     pm.addPass(mlir::createArithToLLVMConversionPass());
     pm.addPass(mlir::createConvertControlFlowToLLVMPass());
     pm.addPass(mlir::createConvertFuncToLLVMPass());
     pm.addPass(mlir::createUBToLLVMConversionPass());
     pm.addPass(mlir::createReconcileUnrealizedCastsPass());  // the casts the conversions leave between them
+}
+
+// The functions --nova-graph-loops wrote, from graph ops to loops over memrefs, as %graph_tile and %graph_to_llvm do in
+// the tests (test/lit.cfg.py). Only those functions have graph ops by then, so passes over the whole module change
+// nothing else. --eliminate-empty-tensors makes each export's tensor the buffer its last loop writes; a value in between
+// gets a buffer of its own, freed after its last read. For a GPU the loops are not cut into the cache's tiles: they become
+// parallel loops, mapped to the GPU's blocks and threads (--nova-graph-gpu), then kernels of their own.
+void nova::buildGraphLoopsPipeline(mlir::OpPassManager& pm, int64_t tile, bool gpu)
+{
+    pm.addPass(mlir::createCanonicalizerPass());  // the graph's own rewrites, as --convert-graph-to-nova tidies
+    pm.addPass(mlir::createCSEPass());
+    pm.addPass(nova::createGraphDecomposePass());
+    pm.addPass(nova::createConvertGraphToLinalgPass());
+    pm.addPass(mlir::createCanonicalizerPass());
+    pm.addPass(mlir::createCSEPass());
+    pm.addPass(nova::createGraphFusePass());
+    pm.addPass(mlir::createCanonicalizerPass());
+    pm.addPass(mlir::createCSEPass());
+    pm.addPass(mlir::createLinalgFoldUnitExtentDimsPass());  // a sum's kept dimension of 1, which tiling cannot cut
+    pm.addPass(mlir::createCanonicalizerPass());
+    if (tile > 0 && !gpu) pm.addPass(nova::createGraphTilePass(tile));
+    pm.addPass(mlir::createCanonicalizerPass());  // what tiling leaves unread: the whole loops whose tiles it made
+    pm.addPass(mlir::createCSEPass());
+    pm.addPass(mlir::bufferization::createEmptyTensorEliminationPass());
+    pm.addPass(mlir::bufferization::createOneShotBufferizePass());
+    pm.addNestedPass<mlir::func::FuncOp>(nova::createGraphBuffersPass());
+    if (gpu)
+    {
+        pm.addPass(mlir::createConvertLinalgToParallelLoopsPass());
+        pm.addNestedPass<mlir::func::FuncOp>(nova::createGraphGpuPass());
+        pm.addPass(mlir::createParallelLoopToGpuPass());
+    }
+    else
+    {
+        pm.addPass(mlir::createConvertLinalgToLoopsPass());
+    }
+    pm.addPass(mlir::memref::createExpandStridedMetadataPass());
+    pm.addPass(mlir::createLowerAffinePass());
+    if (gpu)
+    {
+        pm.addPass(mlir::createGpuKernelOutliningPass());  // each gpu.launch a kernel, in a module of its own
+        // Launches, buffers and copies on one stream, each after the one before: the form gpu-to-llvm lowers
+        pm.addNestedPass<mlir::func::FuncOp>(mlir::createGpuAsyncRegionPass());
+    }
 }
 
 void nova::registerPasses()
@@ -842,6 +959,11 @@ void nova::registerPasses()
     mlir::registerPass([] { return nova::createConvertGraphToNovaPass(); });
     mlir::registerPass([] { return nova::createGraphDecomposePass(); });
     mlir::registerPass([] { return nova::createConvertGraphToLinalgPass(); });
+    mlir::registerPass([] { return nova::createGraphFusePass(); });
+    mlir::registerPass([] { return nova::createGraphTilePass(); });
+    mlir::registerPass([] { return nova::createGraphLoopsPass(); });
+    mlir::registerPass([] { return nova::createGraphBuffersPass(); });
+    mlir::registerPass([] { return nova::createGraphGpuPass(); });
     nova::registerFusionPasses();
     mlir::PassPipelineRegistration<>("nova-to-llvm", "Lower a Nova program to the llvm dialect",
                                      [](mlir::OpPassManager& pm) { nova::buildNovaToLLVMPipeline(pm); });

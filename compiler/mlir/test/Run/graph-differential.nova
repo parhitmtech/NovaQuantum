@@ -1,0 +1,8 @@
+# R4's differential test (docs/GRAPH_IR.md): random Nova programs, each compiled as written, with its graphs on Nova's
+# runtime, and with its graphs compiled to loops in tiles of 32, of 7 and none, print the same bits (NOVA_EXACT prints
+# every float exactly) and free every tensor. Inputs/differential.py writes the programs from the seed and names the
+# first element that differs, with both values; --seed and --programs give more.
+# RUN: rm -rf %t
+# RUN: %python %S/Inputs/differential.py --nova-compile nova-compile --work %t --seed 1 --programs 12 \
+# RUN:   | FileCheck %s
+# CHECK: 12 programs, 5 ways each, {{[1-9][0-9]*}} graphs compiled to loops: every bit the same

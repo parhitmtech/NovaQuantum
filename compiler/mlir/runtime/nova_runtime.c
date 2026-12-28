@@ -20,19 +20,28 @@
 
 // ─── Scalars ────────────────────────────────────────────────────────────────
 
+// With NOVA_EXACT set, every float is printed exactly, in hexadecimal (%a: 0x1.8p+1 is 3), so two runs whose text is
+// the same have the same bits (docs/GRAPH_IR.md, R4's differential test). Otherwise as the interpreter prints.
+static int exact_floats(void)
+{
+    static int exact = -1;
+    if (exact < 0) exact = getenv("NOVA_EXACT") != NULL;
+    return exact;
+}
+
 void nova_print_i32(int32_t x) { printf("%d\n", x); }
 
-void nova_print_f32(float x) { printf("%f\n", x); }  // the float is passed to printf as a double, as in C
+void nova_print_f32(float x) { printf(exact_floats() ? "%a\n" : "%f\n", x); }  // passed to printf as a double, as in C
 
-void nova_print_f64(double x) { printf("%lf\n", x); }
+void nova_print_f64(double x) { printf(exact_floats() ? "%a\n" : "%lf\n", x); }
 
 // The values of print(a, b, ...) before the last: each followed by a space, not a newline, as the interpreter's OUT
 // without its newline. print() prints an empty line.
 void nova_print_i32_sp(int32_t x) { printf("%d ", x); }
 
-void nova_print_f32_sp(float x) { printf("%f ", x); }
+void nova_print_f32_sp(float x) { printf(exact_floats() ? "%a " : "%f ", x); }
 
-void nova_print_f64_sp(double x) { printf("%lf ", x); }
+void nova_print_f64_sp(double x) { printf(exact_floats() ? "%a " : "%lf ", x); }
 
 void nova_print_newline(void) { printf("\n"); }
 
@@ -481,6 +490,20 @@ double* nova_grad_of(NovaTensor* t)
     return t->grad;
 }
 
+// nova.elements: t's numbers, for the loops of a compiled graph (docs/GRAPH_IR.md, R4), which read and write them in
+// place. The graph was proved to have these sizes; a tensor that does not is the compiler's error, stopped here.
+double* nova_elements(int32_t line, NovaTensor* t, int64_t rows, int64_t cols)
+{
+    if (t->rows != rows || t->cols != cols || t->compact)
+    {
+        char message[160];
+        snprintf(message, sizeof message, "graph: a %lldx%lld tensor was proved, and this one is %lldx%lld%s",
+                 (long long)rows, (long long)cols, (long long)t->rows, (long long)t->cols, t->compact ? ", a shard" : "");
+        nova_error(line, "R0003", message);
+    }
+    return t->data;
+}
+
 // tensor_grad(t): a copy of its gradient, zeros if backward has not reached it
 NovaTensor* nova_grad(int32_t line, const NovaTensor* t)
 {
@@ -915,8 +938,8 @@ NovaTensor* nova_mse_loss_grad(int32_t line, const NovaTensor* g, const NovaTens
 
 // ─── Printing ───────────────────────────────────────────────────────────────
 
-// As the interpreter's TEN_PRINT: rank 1 and 2 as [[a, b],\n [c, d]], each element %.4f; a higher-rank tensor as a
-// list of its 2-D blocks (the last two dimensions), separated by a blank line
+// As the interpreter's TEN_PRINT: rank 1 and 2 as [[a, b],\n [c, d]], each element %.4f (exactly, with NOVA_EXACT);
+// a higher-rank tensor as a list of its 2-D blocks (the last two dimensions), separated by a blank line
 void nova_print_tensor(NovaTensor* t)
 {
     nova_dev_host();
@@ -934,7 +957,7 @@ void nova_print_tensor(NovaTensor* t)
             if (bRows > 1) printf("%s", i == 0 ? "[" : (t->rank > 2 ? "  [" : " ["));
             for (int64_t j = 0; j < bCols; j++)
             {
-                printf("%.4f", t->data[base + i * bCols + j]);
+                printf(exact_floats() ? "%a" : "%.4f", t->data[base + i * bCols + j]);
                 if (j < bCols - 1) printf(", ");
             }
             if (bRows > 1) printf("%s", i < bRows - 1 ? "],\n" : "]");
