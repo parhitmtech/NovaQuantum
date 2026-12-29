@@ -222,7 +222,8 @@ the LICM safety rules, broadcasting through `MatmulPlan`, and the kernel steps. 
   pass removes or moves it. `utils/difftest.py` runs every program both ways in CI: all 28 test and benchmark
   programs that compile natively match the interpreter's stdout, stderr and exit status, and it found two bugs
   (the interpreter's `print(t)` printed a tensor's handle; integer division by zero was undefined natively). Native
-  code is 2–215× faster than the interpreter and on par with the same program in C (`utils/benchmark.py`).
+  code runs on par with the same program in C, and 2–215× faster than Nova's own (slow) interpreter
+  (`utils/benchmark.py`).
   Next: classes, strings and containers through the runtime, and the tensor checks as their own ops.
 - Frames, variable lifetimes and memory (phase 6) come from the dialect's lowering instead of slot ranges.
 
@@ -270,16 +271,18 @@ NovaLM's side is written too (`src/gpu.rs`): the kernels as cubins, launched thr
 at run time so NovaLM has no dependency on it. `novalm gpu-check` compares the GPU's forward pass with the CPU's.
 
 On an A100 (SOL) both ran:
-- **L7:** NovaLM's GPU path generates exactly the CPU's tokens (73 of 73, logits within 7.7e-6), at 72.8 tokens/s
+- **L7:** NovaLM's GPU path generates the CPU's greedy tokens (73 of 73, logits within 7.7e-6), at 72.8 tokens/s
   against the CPU's 57.6, launch-bound at 483 launches a token.
 - **D1–D4:** every kernel matches PyTorch. Their speeds are in KERNELS.md §8.
 
 Fused since, with the next token chosen on the device, projections in the block shapes a sweep found fastest
-(KERNELS.md §7) and one CUDA graph a step, it runs at 742.3 tokens/s, 13x the CPU, with the CPU's tokens (750.2 with bf16 weights): 1.64x a PyTorch decoding
-step compiled by torch.compile and captured as a CUDA graph (452.0) on the same A100.
+(KERNELS.md §7) and one CUDA graph a step, it runs at 742.3 tokens/s, 13x the CPU, with the CPU's greedy tokens (750.2
+with bf16 weights): 1.64x a gpt-fast-style PyTorch decoding step compiled by torch.compile in its default mode and
+captured as a CUDA graph (452.0) on the same A100. These are hand-written kernels for one 135M model at batch 1, where
+decoding is bound by launch overhead; max-autotune, serving engines and megakernels were not measured.
 
 **L7 is closed** (agreed finish line: bf16 weights, a reference measured on the same GPU, and 1,000 tokens/s in f32).
-The first two are met, and the reference is beaten by 1.64x. The third is not: at SmolLM2's size each of the 246
+The first two are met (1.64x the reference above, with the limits stated there). The third is not: at SmolLM2's size each of the 246
 kernels a token costs a few microseconds whatever it reads (bf16's half the bytes gained 2%), so 1,000 tokens/s needs
 fewer, larger kernels, which Triton makes hard without a grid-wide barrier. Left for later: a bf16 block-shape sweep
 (the output layer reads at half the bandwidth it should), larger fused kernels, and the kernel gaps (TF32 tile sizes,
@@ -290,7 +293,7 @@ sequence each) in one shared paged pool; NovaLM's `gpu_batch.rs` admits requests
 leave between steps, feeds prompts whole (prefill) and replays decode steps as CUDA graphs. The projections are
 matrix products on tensor cores in tf32x3 (close to f32), split along their columns when they have few rows, with
 inputs turned by a new `tile.trans`. On an A100: 7,294 tokens/s at a batch of 32 (9.8x L7's single sequence), the
-first token 11x sooner with prefill, every request the CPU's tokens exactly. Left for later: folding split-K's sum
+first token 11x sooner with prefill, every request the CPU's greedy tokens (no serving engine measured alongside). Left for later: folding split-K's sum
 (15% of the time) into the kernel that reads it, and FlashAttention for long prompts (prefill rows attend one by
 one).
 
