@@ -50,16 +50,19 @@ for Machine Learning, GPU Kernels and Neutral-Atom Quantum Hardware}}
 \begin{abstract}
 We present \emph{NovaQuantum}, a compiler built from scratch in C++ on MLIR and LLVM. It compiles three kinds of
 code. First, \emph{Nova}, a statically typed language with Python's syntax and built-in tensors, is lowered through a
-custom MLIR dialect in static single-assignment (SSA) form and LLVM to native code, which runs up to $215\times$
-faster than Nova's reference interpreter and matches its output on every program both accept. Second, quantum
+custom MLIR dialect in static single-assignment (SSA) form and LLVM to native code, which runs about as fast as the
+same programs in C (up to $215\times$ faster than Nova's reference interpreter) and matches the interpreter's output
+on every program both accept. Second, quantum
 circuits, written in Nova or imported from OpenQASM~3, are compiled for a neutral-atom quantum computer. In the
 \texttt{qnova} dialect each qubit is an SSA value, so the no-cloning theorem becomes a verifiable rule of the IR.
 Circuits are decomposed into the machine's native gates, optimized on SSA def-use chains, routed by physically moving
 atoms, placed in entangling and storage zones by a register allocator, and lowered to timed hardware instructions
 for a machine described in a file. Third, GPU kernels written in Nova are lowered through a tile dialect of the
 compiler's own to Triton IR. With these kernels alone, a complete language model (SmolLM2-135M) runs on an NVIDIA
-A100 at 742 tokens per second, $1.64\times$ the fastest PyTorch path (\texttt{torch.compile} with CUDA graphs) and
-$13\times$ the CPU, producing exactly the CPU's tokens. Around these paths, the compiler checks memory budgets at
+A100 at 742 tokens per second at batch 1, $13\times$ the CPU, with the CPU's greedy tokens (logits within
+$4\times10^{-6}$); these hand-written kernels are $1.64\times$ a gpt-fast-style PyTorch step under default
+\texttt{torch.compile} with CUDA graphs, a launch-bound setting in which tuned compilers and serving engines were not
+measured. Around these paths, the compiler checks memory budgets at
 compile time, computes gradients as a compiler pass, and ships with two libraries written for the project: a
 language-model runtime with a paged KV cache, and a vector database. Every result is checked against an independent reference: the interpreter, the circuit as written,
 Qiskit (88 of 88 comparisons agree), NumPy, PyTorch, and Hugging Face \texttt{transformers}.
@@ -704,12 +707,12 @@ decode, 32 sequences, GQA 32/8 & 8192 context & 548 GB/s & gather + SDPA 79 GB/s
 \subsection{A language model on the GPU}
 
 The Llama kernels give NovaLM's CPU logits to within $4 \times 10^{-6}$ (relative) at every step on SmolLM2-135M,
-and generation on the GPU alone produces exactly the CPU's tokens. Table~\ref{tab:llm} shows how the speed was raised
+and generation on the GPU alone produces the CPU's greedy tokens (the same tokens, not the same bits). Table~\ref{tab:llm} shows how the speed was raised
 step by step, each step chosen from a profile.
 
 \begin{table}[h]
 \centering
-\caption{SmolLM2-135M decoding on one A100 with kernels written in Nova. Every version produces exactly the CPU's
+\caption{SmolLM2-135M decoding on one A100 with kernels written in Nova. Every version produces the CPU's greedy
 tokens. ``Graph'' replays each token's launches as one CUDA graph.}
 \label{tab:llm}
 \small
@@ -756,7 +759,7 @@ large gain needs fewer and larger kernels, not fewer bytes. And a change of elem
 block shapes.
 
 \paragraph{Serving a batch.} With the batched kernels, NovaLM served 32 requests of different lengths on the A100,
-each giving exactly its CPU tokens at every batch size. The first version reached 1,323 tokens per second at a batch
+each giving its CPU greedy tokens at every batch size. The first version reached 1,323 tokens per second at a batch
 of up to 32, twelve times its throughput at a batch of one. A step was slow, though (9\,ms at a batch of one,
 against 1.35\,ms for the single-sequence kernels), because each projection program took one row of weights and
 re-read every sequence's input for it. As $16 \times 16$ matrix-product tiles the projections reached 3,228 tokens
@@ -768,13 +771,13 @@ kernel), and inputs are loaded along their contiguous axis and transposed in reg
 bound by FP32 arithmetic on the ordinary units, so the batched projections now run on tensor cores in Triton's
 ``tf32x3'' precision: each input is split into a TF32 high part and a remainder, and three tensor-core products give
 close to FP32 accuracy, where plain TF32 would change the tokens. With them NovaLM served the 32 requests at 6,411
-tokens per second, $8.6\times$ the single-sequence kernels, every request still giving exactly its CPU tokens
+tokens per second, $8.6\times$ the single-sequence kernels, every request still giving its CPU greedy tokens
 (logits within $1.2 \times 10^{-5}$). Prompts are then processed in one pass: a step is a list of rows, each one token of
 one sequence, so a new request's whole prompt joins a step as rows of the same tensor-core products, the keys and
 values of all its rows are written before any row attends (each row attending up to its own position, which makes
 the prompt causal within itself), and only each sequence's last row goes through the output layer. With prompts
 in one pass the first token comes 11 times sooner at a batch of one (3.35\,ms against 36.9\,ms), and the 32 requests
-are served at 7,294 tokens per second, $9.8\times$ the single-sequence kernels, each giving exactly its CPU tokens. The first run
+are served at 7,294 tokens per second, $9.8\times$ the single-sequence kernels, each giving its CPU greedy tokens. The first run
 also caught a bookkeeping bug in the scheduler: when a request finished and the last slot moved into its place, the
 moved sequence received the finished one's token. It is fixed, and a CPU test now checks that a batch gives every
 request the same tokens as alone.
@@ -785,8 +788,12 @@ from Python each step and decodes about 40 tokens per second. Its own compiled p
 cache update counts as a mutated input, so CUDA graphs are skipped), so, as gpt-fast does, we wrote the decoding step
 out in PyTorch on the same weights, with a static KV cache and the next token chosen on the device, and ran it
 eagerly, as one CUDA graph, and compiled by \texttt{torch.compile} (TorchInductor's own Triton kernels) and then
-captured as one CUDA graph, the strongest single-sequence PyTorch path. Every FP32 configuration produces the same
-tokens as ours. Nova's kernels are $1.64\times$ as fast as the best PyTorch path in FP32 and $1.39\times$ in bf16. In
+captured as one CUDA graph, the fastest single-sequence PyTorch path we measured (\texttt{torch.compile} ran in its
+default mode; \texttt{max-autotune}, serving engines such as vLLM and llama.cpp, and single-kernel decoders were not
+measured). Every FP32 configuration produces the same
+tokens as ours. Nova's kernels are $1.64\times$ as fast as that path in FP32 and $1.39\times$ in bf16. They were written by hand for
+this one model, so this compares hand-tuned kernels with a general compiler, at a size (135M parameters, batch 1) where
+each token's time is mostly kernel launches: 1.35\,ms against the 0.36\,ms that reading the weights would take. In
 bf16 PyTorch also computes in bf16 and its text drifts, whereas our bf16 path reads bf16 weights into FP32 arithmetic
 and keeps the CPU's tokens.
 
@@ -958,8 +965,8 @@ for machine learning, quantum circuits for neutral-atom hardware, and GPU kernel
 makes no-cloning a verifiable rule and turns circuit optimization into local rewrites. Describing the machine in a
 file lets classic compiler techniques, register allocation and budgets, apply to atoms and fidelity. Expressing sizes
 as SSA values lets the compiler prove that a program fits in memory. Kernels written in the same language run a
-complete language model on a GPU, token for token identical to the CPU, at 742 tokens per second, $1.64\times$ the
-fastest PyTorch path on the same GPU. Throughout, checking against independent references caught real bugs that
+complete language model on a GPU with the CPU's greedy tokens, at 742 tokens per second at batch 1, $1.64\times$ a
+PyTorch step under default \texttt{torch.compile} on the same GPU. Throughout, checking against independent references caught real bugs that
 testing at one level could not. Future work includes batched serving on the GPU, fewer and larger fused kernels for
 single-sequence decoding, larger tiles for tensor cores, calibrated machine models, scheduling of circuits with
 classical feedback, and wider native coverage of the language.

@@ -53,6 +53,6 @@ opcode at a time over boxed objects, and every `a + b` looks up the operand type
 - **An instruction budget** stops a runaway loop with an error instead of hanging.
 
 **Nova's native path** compiles the same checked program ahead of time through MLIR and LLVM to machine code:
-2–215× faster than the interpreter, and on par with C ([BENCHMARKS.md](BENCHMARKS.md#native-code-through-mlir-and-llvm)).
+on par with C, and 2–215× faster than the (slow) interpreter ([BENCHMARKS.md](BENCHMARKS.md#native-code-through-mlir-and-llvm)).
 The interpreter stays the reference: in CI, every natively compiled program must produce the same stdout, stderr and
 exit status as the interpreter.

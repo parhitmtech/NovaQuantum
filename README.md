@@ -21,8 +21,8 @@ NovaQuantum is a compiler written from scratch in C++ on top of MLIR and LLVM. I
 
 - **Nova programs to native code.** Nova is a statically typed language with Python's syntax, made for machine
   learning. The compiler checks every program's types before it runs, turns it into SSA form in MLIR (using a tensor
-  dialect of its own), and then uses LLVM to build a native executable. In CI, every compiled program must behave
-  exactly like Nova's interpreter.
+  dialect of its own), and then uses LLVM to build a native executable. In CI, every compiled program must print
+  exactly what Nova's interpreter prints for it.
 - **Quantum circuits to neutral-atom machines.** You write circuits in Nova with a `qubit` type and `qpu` gates. They
   compile to `qnova`, a dialect where each qubit is an SSA value. The compiler breaks gates down into the machine's
   native gates, optimizes them, moves atoms to bring qubits together, and groups the work into the parallel layers
@@ -229,8 +229,9 @@ def matmul_tf32(Tensor a, Tensor b, Tensor c, int M, int N, int K):
 
 ### NovaLM on the GPU
 
-NovaLM runs SmolLM2-135M on an A100 using only these Nova kernels. It produces exactly the CPU's tokens, and it got
-faster step by step:
+NovaLM runs SmolLM2-135M on an A100 using only these Nova kernels, written by hand for this model. It chooses the
+same greedy tokens as the CPU (the logits differ by up to 4.0e-6, so the numbers are close, not the same bits), and
+it got faster step by step:
 
 | Version | Tokens per second |
 |---|---:|
@@ -248,17 +249,23 @@ Each step was guided by a profile: first launch overhead, then memory latency in
 each kernel's work. bf16 weights halve the bytes read but gain only 2%: at this model's size each kernel's time is
 mostly a fixed cost of a few microseconds, not memory traffic. Getting much faster needs fewer, larger kernels.
 
-Against PyTorch on the same A100 (torch 2.6, transformers 4.57), decoding the same prompt:
+Against PyTorch on the same A100 (torch 2.6, transformers 4.57), decoding the same prompt at batch 1:
 
 | | f32 | bf16 |
 |---|---:|---:|
 | Hugging Face `transformers`, the usual way (eager) | 38 | 41 |
-| A PyTorch decoding step, compiled by `torch.compile`, as one CUDA graph | 452 | 540 |
+| A gpt-fast-style PyTorch decoding step, `torch.compile` in its default mode, as one CUDA graph | 452 | 540 |
 | **Nova's kernels, as one CUDA graph** | **742** | **750** |
 
-Nova's kernels are 1.6 times as fast as the best PyTorch path in f32, with the same tokens. In bf16 they are 1.4
-times as fast, and they keep the CPU's tokens, because they read bf16 weights into f32 arithmetic, where PyTorch's bf16
-computes in bf16 and drifts to other text.
+What this compares, and what it does not:
+- It is kernels written by hand for one small model against a general compiler, PyTorch's `torch.compile` in its
+  default mode. `mode="max-autotune"` was not measured.
+- At 135M parameters and batch 1, decoding is bound by the cost of launching kernels, not by reading weights: 742
+  tokens/s is about a quarter of what reading the weights once a token would allow.
+- Serving engines built for this (vLLM, SGLang, TensorRT-LLM, llama.cpp) and single-kernel decoders (megakernels)
+  were not measured, and are the comparisons that matter for speed.
+- In bf16 the two sides do different arithmetic: PyTorch computes in bf16 and drifts to other text, while NovaLM reads
+  bf16 weights into f32 arithmetic and keeps the CPU's greedy tokens.
 
 ## Memory budgets, language models and vector search
 
@@ -536,7 +543,8 @@ what it should borrow from these projects.
 
 ## Performance
 
-Compiled through MLIR and LLVM, Nova programs run 2–215 times faster than the interpreter and on par with C (see
+Compiled through MLIR and LLVM, Nova programs run about as fast as the same programs written in C, and 2–215 times
+faster than Nova's own interpreter, which is slow (see
 [the table above](#nova-to-native-code) and [BENCHMARKS.md](docs/BENCHMARKS.md#native-code-through-mlir-and-llvm)).
 The charts below measure the interpreter.
 
@@ -633,7 +641,9 @@ flowchart TB
   KV cache ([KERNELS.md](docs/KERNELS.md)).
 
 - **L7.** NovaLM on the GPU with Nova's kernels alone: SmolLM2-135M on an A100 at 742 tokens per second (750 with
-  bf16 weights), the CPU's tokens exactly, 1.64 times the fastest PyTorch path on the same GPU. The goal of 1,000
+  bf16 weights), with the CPU's greedy tokens (logits within 4.0e-6). Hand-written kernels for this one model at batch
+  1, they ran 1.64 times a gpt-fast-style PyTorch step under default `torch.compile` on the same GPU; tuned compilers
+  and serving engines were not measured (see [NovaLM on the GPU](#novalm-on-the-gpu)). The goal of 1,000
   tokens per second was not reached; the profiles show that at this model's size it needs fewer, larger kernels
   ([KERNELS.md](docs/KERNELS.md)).
 
@@ -641,7 +651,8 @@ flowchart TB
   sequence) over one shared paged cache, requests join and leave between steps, and a prompt goes in whole in one
   step. On an A100, 32 requests of different lengths are served at 7,294 tokens per second, 9.8 times the
   single-sequence kernels, with the first token 11 times sooner than feeding prompts a token a step, and every
-  request gets exactly the tokens it gets alone on the CPU. The projections are matrix products on tensor cores in a
+  request gets the greedy tokens it gets alone on the CPU (logits within about 1e-5). No serving engine (vLLM, SGLang)
+  was measured on the same requests. The projections are matrix products on tensor cores in a
   precision close to f32 (three TF32 products), split along their columns when they have few rows
   ([KERNELS.md](docs/KERNELS.md)).
 
@@ -677,7 +688,7 @@ memory budgets that choose ZeRO-style sharding, tensor parallelism as a compiler
   all-reduce on 4 A100s at 1 GB, against NCCL's 216 in the same run. Between nodes, each GPU runs a ring with its
   counterparts over MPI: on 2 nodes of 2 A100s, 10.9 GB/s against NCCL's 12.8. Every result is exact.
 - **G1: training on GPUs, in testing.** With `nova-compile --gpu`, each rank of a data-parallel or tensor-parallel training
-  program computes on a GPU of its own. It is checked without a GPU in CI; its first run on A100s is next.
+  program computes on a GPU of its own. It is checked without a GPU in CI and has not run on a GPU yet.
 - **G2: kernels the compiler writes, in testing** ([FUSION.md](docs/FUSION.md)). With `nova-compile --fuse`, a chain of
   element-wise operations runs as one kernel, a CPU loop or PTX. On one CPU core an element-wise program is 2.8 times
   faster in 40% less memory, with the same numbers to the last bit. The PTX has not run on a GPU yet.

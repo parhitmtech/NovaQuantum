@@ -290,7 +290,7 @@ GPU run of these kernels needs only the launches. That remains:
   PyTorch on the same GPU, f32 and bf16, four ways: Hugging Face `transformers` as most people run it (eager), and
   one decoding step written out in PyTorch as gpt-fast writes it, on the same weights (a static KV cache written in
   place, the next token chosen on the GPU), run eagerly, captured as one CUDA graph, and compiled by `torch.compile`
-  (TorchInductor's Triton kernels) then captured: the strongest single-sequence PyTorch path. transformers' own
+  (TorchInductor's Triton kernels) then captured: the fastest single-sequence PyTorch path measured here (default mode; not max-autotune). transformers' own
   compiled path fails on torch 2.6 with transformers 4.57 (its cache update counts as a mutated input, so CUDA graphs
   are skipped, and `generate` keeps an output a later replay overwrites). Rates are per decoding step, and each
   configuration's tokens are compared with transformers' (f32 is gpu-check's text).
@@ -537,7 +537,8 @@ Still to do, by expected payoff:
 | **Nova's kernels (NovaLM), one CUDA graph** | **742.3** | **750.2** |
 
   Every f32 configuration gives the same tokens: transformers', the PyTorch step's and gpu-check's. Nova's kernels are
-  1.64x the best PyTorch path in f32 and 1.39x in bf16, where PyTorch computes in bf16 and its text drifts (the
+  1.64x the best PyTorch path measured here in f32 and 1.39x in bf16 (hand-written kernels for this model at batch 1,
+  against `torch.compile` in its default mode; `max-autotune`, serving engines and megakernels were not measured), where PyTorch computes in bf16 and its text drifts (the
   three bf16 step configurations differ from transformers' bf16 text and from each other), while NovaLM reads bf16
   weights into f32 arithmetic and keeps the CPU's tokens. The CUDA graph alone takes the PyTorch step from 41 to 300
   tokens/s: eager decoding is bound by Python launching hundreds of operations a step. TorchInductor's fusion then
@@ -768,4 +769,4 @@ Next, by the size of the gap:
 
 ## 10. What comes next
 
-- **L7, the rest:** NovaLM on the GPU with these kernels, token for token against its CPU path.
+- **L7, the rest:** NovaLM on the GPU with these kernels, its greedy tokens checked against its CPU path.

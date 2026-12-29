@@ -573,6 +573,7 @@ training step makes the same ones every time.
 **Checked without a GPU.** `gpu/train/check_on_host.sh`, in CI, builds the same file for the CPU and runs the test programs
 (data parallelism, ZeRO's stages 0 to 3, tensor parallelism) under ASan, UBSan and ThreadSanitizer. Each must print the
 CPU runtime's output and need the same memory. It does not test the ordering of streams, which needs a GPU:
-`gpu/train/run_train_sol.sh` is that run, and times a larger network on 1, 2 and 4 A100s.
+`gpu/train/run_train_sol.sh` is that run, and times a larger network on 1, 2 and 4 A100s. It has not been run yet:
+the GPU training path has not run on a GPU.
 
 Left for later: single precision (numbers are doubles, as in the interpreter), and faster matrix products.
