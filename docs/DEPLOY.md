@@ -1,6 +1,10 @@
 # Continuous deployment to EC2
 
-`.github/workflows/deploy.yml` runs after **Build and test** succeeds for a push to `main` (or when
+The IDE deploys from the original repository, [parhitmtech/Nova](https://github.com/parhitmtech/Nova), whose
+`.github/workflows/deploy.yml` is described here. NovaQuantum, a copy of it for the compiler work, has no deploy
+workflow: it would push images to Nova's registry and roll them out to Nova's server.
+
+In parhitmtech/Nova, `.github/workflows/deploy.yml` runs after **Build and test** succeeds for a push to `main` (or when
 started by hand from *Actions → Deploy → Run workflow*):
 
 1. **Build and push images** — builds the `worker` and `server` targets of the root `Dockerfile` from the

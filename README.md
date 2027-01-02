@@ -85,7 +85,7 @@ prog.nova ─▶ front end ─▶ nova + scf + arith + func (SSA) ─▶ runtime
   pattern per operation. `nova-compile` runs the whole pipeline in one process, so run-time errors point at the
   right line of Nova source.
 - **Differential testing in CI.** Every program runs both compiled and interpreted, and the output and exit status
-  must match. All 60 programs that compile natively match. This found two real bugs: the interpreter printed a
+  must match. All 72 programs that compile natively match. This found two real bugs: the interpreter printed a
   tensor's handle instead of its values, and integer division by zero was undefined behavior in LLVM. Division now
   goes through an explicit check, which the optimizer removes when the divisor is a nonzero constant.
 
@@ -698,8 +698,10 @@ memory budgets that choose ZeRO-style sharding, tensor parallelism as a compiler
   tensors in place, with the runtime's numbers to the last bit, checked on random programs: a 512 x 512 layer runs in
   0.08 s, from 0.61 s. With `--gpu` they become PTX kernels, not yet run on a GPU.
 
-**Next.** The rest of the tensor compiler (R5 to R7: `torch.export`, equality saturation, autotuning), then a Triton
-backend for a simulated AI accelerator (E).
+**Next.** R5 (`torch.export`), then native coverage (N: classes, containers, strings, imports and `lm_*` in
+`nova-compile`), autotuning (R7), and a verifier for the compiler's passes, in OCaml (V). Then the compiler is
+frozen and the work moves to the runtime: GPU execution and performance engineering, starting with deadlines and
+functions proved never to allocate.
 
 The full plan is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
@@ -711,7 +713,8 @@ The full plan is in [docs/ROADMAP.md](docs/ROADMAP.md).
 - Parts of [docs/SYNTAX.md](docs/SYNTAX.md) describe planned features that are not built yet: `10_000` literals,
   `t.grad`, and `\n` / `\t` escapes.
 - `nova-compile` does not resolve `orbit` imports yet, and classes and containers do not compile to native code yet.
-  60 test programs compile natively and match the interpreter; the rest run in the interpreter.
+  72 of the 161 test and benchmark programs the interpreter runs compile natively and match the interpreter; the rest run in
+  the interpreter.
 - `lm_*` works only in the interpreter so far.
 
 </details>

@@ -495,7 +495,7 @@ native path does not cover yet is counted with its reason, not failed.
 **Why.** The interpreter is a complete specification of Nova that already exists. Comparing against it tests every
 program, not just the ones with hand-written expectations. It found two real bugs (the interpreter's `print(t)`
 printed a tensor's handle; native integer division by zero was undefined) and caught C9's problem in the new
-compiler. All 28 programs that compile natively match ([BENCHMARKS.md](BENCHMARKS.md)).
+compiler. All 72 programs that compile natively match ([BENCHMARKS.md](BENCHMARKS.md)).
 
 ### Q. The quantum dialect, `qnova`
 
@@ -525,5 +525,6 @@ Full record: [QUANTUM.md](QUANTUM.md).
 
 - Reference counting leaves cycles; `weak` fields are planned.
 - `int` is 32 bits and overflows silently. The native path wraps exactly as the interpreter does.
-- The interpreter's IR is a slot-numbered instruction list. The MLIR path replaces it program by program: today 28 of
-  the test and benchmark programs compile natively; classes, autograd, strings and containers are next.
+- The interpreter's IR is a slot-numbered instruction list. The MLIR path replaces it program by program: today 72 of
+  the 161 test and benchmark programs the interpreter runs compile natively; classes, strings, containers, imports and `lm_*`
+  are next (phase N of the [roadmap](ROADMAP.md)).
