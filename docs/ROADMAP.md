@@ -185,8 +185,8 @@ driven by that hardware's memory hierarchy. Each step comes with its design deci
    the worst case, not only a median. Candidates after that: tracing a program's slow moments (magic-trace, or trace
    points the compiler inserts), and memory-bounded inference on an 8 GB phone.
 
-The GPU runs still owed (G1, G2, R4's `--graph --gpu`) happen in one session on a rented GPU. Step E below is not in
-this order.
+The GPU runs still owed (G1, G2, R4's `--graph --gpu`) happen in one session on a rented GPU. Step E below is not
+scheduled.
 
 The steps, as they were planned:
 
@@ -390,7 +390,8 @@ first run on an A100. Left for later: fusing matrix products and sums, and singl
 - R6: rewriting by equality saturation, and proofs that a tensor-parallel split computes the same function.
 - R7: autotuning of tile sizes and schedules.
 
-**E. A Triton backend for a simulated accelerator.**
+**E. A Triton backend for a simulated accelerator** (not scheduled: it is not in the order at the top of this
+section, and is kept here as a possible later step).
 - A small accelerator defined for the project: a scratchpad memory, a DMA engine between it and main memory, a
   matrix unit and a vector unit, with an instruction set and a cycle-approximate simulator that reports time and
   how busy each unit was.
