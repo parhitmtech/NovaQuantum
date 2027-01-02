@@ -22,7 +22,6 @@
 #include "autograd.h"
 #include "optimizer.h"
 #include "regalloc.h"
-#include "codegen.h"
 #include "integrations.h"
 #include "runtime.h"
 

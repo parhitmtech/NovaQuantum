@@ -114,9 +114,6 @@
 .text-button.active {
   color: #bbb7ff;
 }
-.text-button.gpu {
-  color: #bbb0ec;
-}
 .stdin-panel {
   padding: 10px 16px;
   background: #111725;

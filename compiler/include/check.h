@@ -70,7 +70,7 @@ enum class EntityKind : uint8_t
     TypeParam,      // a generic class's type parameter; decl: TypeParam
     Builtin,        // a built-in function: zeros, matmul, print, input, array, ...
     BuiltinType,    // vector, map
-    Module,         // hf, sol
+    Module,         // hf, tile, qpu
     None,           // none: no object
 };
 

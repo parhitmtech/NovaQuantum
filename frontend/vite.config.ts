@@ -13,7 +13,6 @@ export default defineConfig({
         '/run',
         '/run-stream',
         '/compare',
-        '/gpu',
         '/agent',
         '/api',
         '/terminal',

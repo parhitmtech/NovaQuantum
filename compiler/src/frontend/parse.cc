@@ -803,7 +803,7 @@ namespace {
         }
     }
 
-    // One of a call's arguments: a value, or name=value (the check pass allows that in hf.* and sol.* calls only)
+    // One of a call's arguments: a value, or name=value (the check pass allows that in hf.* calls only)
     void Parser::parse_argument()
     {
         if (!at(ID) || peek() != EQUAL)

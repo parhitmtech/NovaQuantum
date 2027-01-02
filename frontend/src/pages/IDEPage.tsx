@@ -6,7 +6,6 @@ import { useAuth } from '../contexts/AuthContext'
 import { EXAMPLES, errorMessage, downloadBlob } from '../lib/workspace'
 import { useWorkspace } from '../hooks/useWorkspace'
 import { useRunner } from '../hooks/useRunner'
-import { useGpuJob } from '../hooks/useGpuJob'
 import { useEditorSettings } from '../hooks/useEditorSettings'
 import { useWorkspaceShortcuts } from '../hooks/useWorkspaceShortcuts'
 import BottomPanel from '../components/BottomPanel'
@@ -21,7 +20,7 @@ import Notification, { type Notice } from '../components/workspace/Notification'
 import SettingsDialog from '../components/workspace/SettingsDialog'
 import { FileNameDialog, DeleteFileDialog } from '../components/workspace/FileDialogs'
 
-// The IDE: wires the workspace (files + open document), runner, GPU jobs and settings to the layout.
+// The IDE: wires the workspace (files + open document), runner and settings to the layout.
 export default function IDEPage() {
   const { token, user, logout } = useAuth()
   const navigate = useNavigate()
@@ -39,7 +38,6 @@ export default function IDEPage() {
     onFinished: () => void fetchFiles(),
     notify,
   })
-  const gpu = useGpuJob(token, () => void fetchFiles())
   const [settings, setSettings] = useEditorSettings()
   const [filesOpen, setFilesOpen] = useState(() => window.innerWidth > 760)
   const [assistantOpen, setAssistantOpen] = useState(() => window.innerWidth > 1200)
@@ -164,18 +162,10 @@ export default function IDEPage() {
           settings={settings}
           inputs={inputs}
           onInputsChange={setInputs}
-          onRunGpu={() => void gpu.submit(document.code)}
-          gpuBusy={gpu.busy}
-          gpuEnabled={gpu.enabled}
         >
           <BottomPanel
             output={runner.output}
             loading={runner.loading}
-            gpuStatus={gpu.status}
-            gpuOutput={gpu.output}
-            gpuError={gpu.error}
-            gpuScenario={gpu.scenario}
-            gpuBenefit={gpu.benefit}
             onClear={runner.clearOutput}
             onNotify={notify}
             onWsReady={(ws) => {

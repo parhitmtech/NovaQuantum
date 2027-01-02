@@ -46,10 +46,6 @@ static void count_writes(struct InstructionNode* n)
         case HF_INFER:
             if (n->hf_inst.result_slot >= 0) defs.insert(n->hf_inst.result_slot);
             break;
-        case SOL_CALL:
-            if (n->sol_inst.job_slot >= 0) defs.insert(n->sol_inst.job_slot);
-            if (n->sol_inst.result_slot >= 0) defs.insert(n->sol_inst.result_slot);
-            break;
         default:
             break;
     }

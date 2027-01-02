@@ -27,7 +27,6 @@
 #include "autograd.h"
 #include "optimizer.h"
 #include "regalloc.h"
-#include "codegen.h"
 #include "integrations.h"
 #include "runtime.h"
 #include "tensor_ops.h"
@@ -312,7 +311,7 @@ InstructionNode* exec_strcat(InstructionNode* pc)
     do {
             int leftIdx = mem[pc->strcat_inst.left_slot];
             int rightIdx = mem[pc->strcat_inst.right_slot];
-            // the new string's index: hf and sol calls add strings to strMem too, so count from strMem itself
+            // the new string's index: hf calls add strings to strMem too, so count from strMem itself
             int dest = (int)strMem.size();
             strMem.push_back(strMem[leftIdx] + strMem[rightIdx]);
             next_str_available = dest + 1;

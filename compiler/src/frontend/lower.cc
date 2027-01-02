@@ -158,7 +158,7 @@ namespace
                 }
                 return true;
             }
-            case NodeKind::Member:          // a field; t.T, t.rows, t.cols, t.rank; hf.infer, sol.wait; obj.m(...),
+            case NodeKind::Member:          // a field; t.T, t.rows, t.cols, t.rank; hf.infer; obj.m(...),
             {                               // v.push(...)
                 if (whole(kids[0]))  // l.a.x: a field of a struct variable
                 {
@@ -475,9 +475,8 @@ namespace
             void element(uint32_t index, vector<int>& args, vector<VarType>& types);
             int member(uint32_t n);
 
-            // hf and sol
+            // hf
             int hf_call(uint32_t n, const string& method, const vector<uint32_t>& args);
-            int sol_call(uint32_t n, const string& method, const vector<uint32_t>& args);
 
             // Structs
             VarType written_type(uint32_t type, uint32_t typeCopy) const;
@@ -1515,7 +1514,7 @@ namespace
     }
 
     // f(args), obj.m(args), Counter(args), vector<int>(), v.push(x), print(x), input(), int(x) / float(x) / double(x),
-    // zeros(2, 3) and the other tensor built-ins, and hf.infer(...), sol.wait(...). array(n) is lowered by the
+    // zeros(2, 3) and the other tensor built-ins, and hf.infer(...). array(n) is lowered by the
     // assignment it sets, and a struct's Point(3, 4) by the declaration or assignment it is the value of.
     int Lowerer::call(uint32_t n)
     {
@@ -1536,12 +1535,12 @@ namespace
             if (kind_of(n) == TypeKind::Class) return construct(n, args);
             return new_container(callee, instance, line(n));
         }
-        if (tree.kind(callee) == NodeKind::Member)  // obj.m(...), v.push(...), hf.infer(...), sol.wait(...)
+        if (tree.kind(callee) == NodeKind::Member)  // obj.m(...), v.push(...), hf.infer(...)
         {
             if (kind_of(tree.children(callee)[0]) == TypeKind::Class) return call_method(n, callee, args);
             if (container(tree.children(callee)[0])) return container_call(n, callee, args);
             string module = text(tree.children(callee)[0]), method = text(callee);
-            return module == "hf" ? hf_call(n, method, args) : sol_call(n, method, args);
+            return hf_call(n, method, args);
         }
         const Entity& e = in.entities[in.refs[callee]];
         if (e.kind == EntityKind::Function) return call_function(n, e.decl, args, -1, call_copy(n));
@@ -1776,7 +1775,7 @@ namespace
     }
 
     // ─────────────────────────────────────────────────────────────────────────────
-    // hf and sol
+    // hf
     // ─────────────────────────────────────────────────────────────────────────────
 
     // hf.method(...): one HF_INFER, given its first two arguments (the model, a dataset's name or the token, then the
@@ -1803,47 +1802,6 @@ namespace
         node->hf_inst.result_slot = result;
         node->hf_inst.max_tokens = maxTokens;
         return isVoid ? alloc_slot() : result;
-    }
-
-    // sol.method(...): one SOL_CALL. finetune takes name=value arguments (epochs 3, lr 2e-5 and batch_size 16 unless
-    // given) and writes the job's handle, which wait, predict and save take first; predict's value is its answer.
-    int Lowerer::sol_call(uint32_t n, const string& method, const vector<uint32_t>& args)
-    {
-        SolOp op = method == "finetune" ? SOL_OP_FINETUNE : method == "wait" ? SOL_OP_WAIT : method == "predict" ? SOL_OP_PREDICT
-                 : method == "save" ? SOL_OP_SAVE : SOL_OP_SET_KEY;
-        int model = -1, task = -1, dataset = -1, epochs = 3, batchSize = 16;
-        float lr = 2e-5f;
-        vector<int> slots;
-        for (uint32_t a : args)
-        {
-            if (tree.kind(a) != NodeKind::KeywordArg)
-            {
-                slots.push_back(expr(a));
-                continue;
-            }
-            string k = text(a);
-            uint32_t v = tree.children(a)[0];
-            if (k == "epochs") epochs = stoi(text(v));
-            else if (k == "batch_size") batchSize = stoi(text(v));
-            else if (k == "lr") lr = stof(text(v));
-            else (k == "model" ? model : k == "task" ? task : dataset) = expr(v);
-        }
-        int job = op == SOL_OP_FINETUNE ? alloc_slot() : op == SOL_OP_SET_KEY ? -1 : slots[0];
-        int result = op == SOL_OP_PREDICT ? alloc_slot() : -1;
-        InstructionNode* node = add(SOL_CALL, line(n));
-        node->sol_inst.op = op;
-        node->sol_inst.job_slot = job;
-        node->sol_inst.model_slot = model;
-        node->sol_inst.task_slot = task;
-        node->sol_inst.dataset_slot = dataset;
-        node->sol_inst.epochs = epochs;
-        node->sol_inst.batch_size = batchSize;
-        node->sol_inst.lr = lr;
-        node->sol_inst.input_slot = op == SOL_OP_PREDICT ? slots[1] : -1;
-        node->sol_inst.result_slot = result;
-        node->sol_inst.path_slot = op == SOL_OP_SET_KEY ? slots[0] : op == SOL_OP_SAVE ? slots[1] : -1;
-        if (op == SOL_OP_FINETUNE) return job;
-        return op == SOL_OP_PREDICT ? result : alloc_slot();
     }
 
     // ─────────────────────────────────────────────────────────────────────────────

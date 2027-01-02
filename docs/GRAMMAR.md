@@ -265,8 +265,8 @@ orbit_line   = "orbit" NAME { "." NAME } ;                 (* on a line of its o
 ```
 
 `orbit a.b` is `a/b.nova` next to the file, or else `a.b.nova` in the standard library (`$NOVA_HOME/stdlib`). Each
-module is inlined once, without its `ignite` block. `orbit hf` and `orbit sol` only say that the program uses those
-built-in modules.
+module is inlined once, without its `ignite` block. `orbit hf` only says that the program uses that
+built-in module.
 
 ## Rules beyond the grammar
 

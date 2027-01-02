@@ -39,11 +39,6 @@ static void collect_reads(struct InstructionNode* n, vector<bool>& is_read)
             uses.insert(n->hf_inst.model_slot);
             uses.insert(n->hf_inst.input_slot);
             break;
-        case SOL_CALL:
-            for (int s : {n->sol_inst.job_slot, n->sol_inst.model_slot, n->sol_inst.task_slot,
-                          n->sol_inst.dataset_slot, n->sol_inst.input_slot, n->sol_inst.path_slot})
-                uses.insert(s);
-            break;
         default:
             break;
     }

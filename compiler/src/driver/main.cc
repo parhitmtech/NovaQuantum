@@ -30,7 +30,6 @@
 #include "autograd.h"
 #include "optimizer.h"
 #include "regalloc.h"
-#include "codegen.h"
 #include "integrations.h"
 #include "runtime.h"
 #include "debugger.h"
@@ -55,12 +54,10 @@ int main(int argc, char* argv[])
     bool flag_benchmark    = false;
     bool flag_repl         = false;
     int  bench_iters       = 10000;
-    bool flag_emit_cuda    = false;
     bool flag_warnings     = false;  // --warnings: report warnings when running too (--check always does)
     bool flag_json         = false;  // --diagnostics=json: errors and warnings as one JSON document on stderr
     string colorMode       = "auto"; // --color=auto|always|never
     int errorLimit         = 20;     // --error-limit=N; 0: no limit
-    string cudaOutputFile  = "";
 
     for (int i = 1; i < argc; i++)
     {
@@ -72,7 +69,6 @@ int main(int argc, char* argv[])
         if (arg == "--benchmark")      { flag_benchmark      = true; continue; }
         if (arg == "--repl")           { flag_repl           = true; continue; }
         if (arg == "--debug")          { debug_mode = true; continue; }
-        if (arg == "--emit-cuda")      { flag_emit_cuda      = true; continue; }
         if (arg == "--warnings")       { flag_warnings       = true; continue; }
         if (arg == "--diagnostics=json" || arg == "--diagnostics=text")
         {
@@ -104,7 +100,7 @@ int main(int argc, char* argv[])
         fprintf(stderr, "nova: error: unknown option '%s'\n", arg.c_str());
         fprintf(stderr, "usage: nova [file.nova] [--check] [--warnings] [--diagnostics=text|json] [--color=auto|always|never]\n"
                         "            [--error-limit=N] [--dump-tree] [--dump-ir] [--optimize] [--benchmark] [--iters N]\n"
-                        "            [--emit-cuda] [--repl] [--debug]\n");
+                        "            [--repl] [--debug]\n");
         return 1;
     }
 
@@ -234,22 +230,6 @@ int main(int argc, char* argv[])
     // function back out of pure_functions, and after the --optimize block so it sees the IR that will
     // actually run.
     insert_tensor_releases(program);
-
-    // CUDA codegen — output .cu file and exit (does not execute the program)
-    if (flag_emit_cuda)
-    {
-        if (inputFile.empty())
-        {
-            fprintf(stderr, "Error: --emit-cuda requires an input file\n");
-            return 1;
-        }
-        cudaOutputFile = inputFile;
-        size_t dot = cudaOutputFile.rfind('.');
-        if (dot != string::npos) cudaOutputFile = cudaOutputFile.substr(0, dot);
-        cudaOutputFile += ".cu";
-        generate_cuda(program, cudaOutputFile);
-        return 0;
-    }
 
     // IR dump 
     if (flag_dump_ir)

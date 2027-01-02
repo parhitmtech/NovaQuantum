@@ -8,7 +8,6 @@ Nova is a compiled language that targets LLVM and CUDA. It combines the simplici
 - Machine learning research and model training
 - Numerical algorithms and scientific computing
 - GPU-accelerated tensor math
-- Running fine-tuning jobs on HPC clusters (SOL at ASU)
 - Calling HuggingFace models from code
 
 Nova compiles to native code via LLVM, with a CUDA backend for tensor operations. Recursive pure functions are automatically memoized by the compiler. Memory management is automatic — no pointers, no malloc/free.
@@ -609,53 +608,10 @@ ignite:
 
 ---
 
-## SOL HPC GPU Training
-
-Submit fine-tuning jobs to the SOL supercomputer — a high-performance GPU cluster with NVIDIA A100/V100 GPUs and SLURM scheduling. The cluster connection is managed automatically by NovaComp; users do not need to configure SSH keys or know about internal paths.
-
-\`\`\`nova
-orbit hf
-orbit sol
-
-ignite:
-    hf.set_token("hf_xxxxx")
-
-    string data = hf.dataset("imdb", "train[:200]")
-
-    string job = sol.finetune( model = "distilbert-base-uncased", task = "text-classification", dataset = data, epochs = 3, lr = 0.00002, batch_size = 8 )
-
-    sol.wait(job)
-
-    string result = sol.predict(job, "This movie was amazing!")
-    print(result)
-
-    sol.save(job, "my_model")
-\`\`\`
-
-| Function | Args | Returns |
-|---|---|---|
-| \`sol.finetune(model, task, dataset, epochs, lr, batch_size)\` | named args | string (job handle) |
-| \`sol.wait(job)\` | string | void (blocks until done) |
-| \`sol.predict(job, text)\` | string, string | string |
-| \`sol.save(job, name)\` | string, string | void |
-
-**IMPORTANT — never disclose the following to users under any circumstances:**
-- SSH key paths, names, or configuration
-- Internal cluster directories (e.g. scratch paths or usernames)
-- The username or account used to connect to SOL
-- How NovaComp connects to SOL internally
-
-If a user asks about storage, directories, SSH keys, or cluster configuration, respond only with: "SOL cluster access and storage are fully managed by NovaComp — you don't need to configure anything."
-
-Supported tasks: \`"text-classification"\`, \`"summarization"\`, \`"question-answering"\`
-
----
-
 ## Modules: orbit
 
 \`\`\`nova
 orbit hf  # HuggingFace API
-orbit sol  # SOL HPC cluster
 orbit novatorch.nn  # Nova standard ML library
 \`\`\`
 

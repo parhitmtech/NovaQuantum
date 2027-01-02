@@ -54,17 +54,10 @@ const agentLimiter = rateLimit({
 });
 
 app.use('/auth', rateLimit({ windowMs: 60000, max: 10, standardHeaders: true, legacyHeaders: false }));
-app.use(['/run', '/run-stream', '/compare', '/fs', '/gpu', '/git', '/agent'], requireAuth);
-app.use(['/run-stream', '/gpu/submit', '/api/share'], limiter);
+app.use(['/run', '/run-stream', '/compare', '/fs', '/git', '/agent'], requireAuth);
+app.use(['/run-stream', '/api/share'], limiter);
 app.use('/api/share', (req, res, next) => req.method === 'POST' ? requireAuth(req, res, next) : next());
 app.use('/fs', rateLimit({ windowMs: 60000, max: 120, keyGenerator: req => req.user.userId, standardHeaders: true, legacyHeaders: false }));
-function gpuEnabled() { return process.env.NOVA_ENABLE_GPU === 'true' && process.env.NOVA_EXECUTION_MODE === 'local' && process.env.NODE_ENV !== 'production'; }
-// The IDE hides actions this deployment cannot perform.
-app.get('/api/capabilities', requireAuth, (_req, res) => res.json({ gpu: gpuEnabled(), ml: false }));
-app.use('/gpu', (req, res, next) => {
-  if (!gpuEnabled()) return res.status(503).json({ error: 'GPU execution is disabled on this deployment' });
-  next();
-});
 app.use('/run-debug', requireAuth, (_req, res) => res.status(501).json({ error: 'Debug sessions require isolated session support and are unavailable' }));
 app.use("/run",     limiter);
 app.use("/compare", limiter);
@@ -76,7 +69,7 @@ app.use('/agent/chat', agentLimiter);
 const SILENT_PATHS = new Set(["/health", "/fs/write", "/fs/mkdir", "/fs/read", "/git/status"]);
 
 app.use((req, _res, next) => {
-  const silent = SILENT_PATHS.has(req.path) || req.path.startsWith('/gpu/status/');
+  const silent = SILENT_PATHS.has(req.path);
   if (!silent) {
     log("info", "Incoming request", {
       method: req.method,
@@ -94,7 +87,6 @@ app.use(require("./routes/run"));
 app.use(require("./routes/fs"));
 app.use(require("./routes/health"));
 app.use(require("./routes/files"));
-app.use(require("./routes/gpu"));
 app.use(require("./routes/share"));
 app.use(require("./routes/agent"));
 

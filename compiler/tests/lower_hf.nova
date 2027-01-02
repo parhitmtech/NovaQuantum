@@ -1,0 +1,16 @@
+# hf.* calls, lowered to HF_INFER. hf.dataset and hf.set_token run without the network; ask() is never called, so its
+# calls (and the name=value argument) are only compiled. A string an hf call made, joined with +, is that string
+# (STRCAT once took a stale index after one).
+def ask(string prompt) -> string:
+    return hf.generate("gpt2", prompt, max_tokens=20) + hf.generate("gpt2", "Hi", 5)
+
+def data(string name) -> string:
+    return hf.dataset(name, "test")
+
+ignite:
+    hf.set_token("not-a-real-token")
+    string d = hf.dataset("imdb", "train")
+    print(d)
+    print(hf.dataset("sst2"))
+    print(d + "!")
+    print(data("ag_news") + "!")

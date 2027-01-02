@@ -26,7 +26,6 @@
 #include "autograd.h"
 #include "optimizer.h"
 #include "regalloc.h"
-#include "codegen.h"
 #include "integrations.h"
 #include "runtime.h"
 #include "tensor_ops.h"
@@ -88,7 +87,6 @@ void execute_program(struct InstructionNode* program)
             case TENSOR_CALL:   pc = exec_tensor_call(pc); break;
             case TENSOR_RELEASE: pc = exec_tensor_release(pc); break;
             case HF_INFER:      pc = exec_hf_infer(pc); break;
-            case SOL_CALL:      pc = exec_sol_call(pc); break;
             default:
                 debug("Error: invalid value for pc->type (%d).\n", pc->type);
                 exit(1);

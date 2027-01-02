@@ -81,11 +81,6 @@ namespace
         {"classify", "hf.classify(model, text) -> string"}, {"dataset", "hf.dataset(name[, split]) -> string"},
         {"set_token", "hf.set_token(token)"},
     };
-    const Builtin solMethods[] = {
-        {"finetune", "sol.finetune(model=..., task=..., dataset=..., epochs=..., lr=..., batch_size=...) -> string"},
-        {"wait", "sol.wait(job)"}, {"predict", "sol.predict(job, input) -> string"}, {"save", "sol.save(job, path)"},
-        {"set_key", "sol.set_key(path)"},
-    };
     // NovaQuantum's quantum gates, as the check pass knows them (check_types.cc)
     const Builtin qpuMethods[] = {
         {"alloc", "qpu.alloc() -> qubit: a fresh qubit, |0>"}, {"h", "qpu.h(q): Hadamard"}, {"x", "qpu.x(q): Pauli X"},
@@ -521,7 +516,7 @@ HoverInfo Analysis::hover(Position at, bool& found) const
                 h.code = "module " + name;
                 h.detail = name == "hf" ? "built-in: Hugging Face models"
                          : name == "qpu" ? "built-in: quantum gates, compiled for neutral-atom hardware (nova-compile)"
-                                         : "built-in: training on the SOL cluster's GPUs";
+                                         : "built-in: GPU kernels (tile.program_id, tile.load, ...)";
                 return h;
             case EntityKind::None: h.code = "none"; h.detail = "the object that is no object"; return h;
         }
@@ -658,7 +653,7 @@ Analysis::Receiver Analysis::resolve_chain(const vector<string>& chain, Position
             r.entity = result.refs[cls];
         }
     }
-    else if (chain[0] == "hf" || chain[0] == "sol" || chain[0] == "qpu")
+    else if (chain[0] == "hf" || chain[0] == "qpu")
     {
         r.kind = Receiver::Module;
         r.module = chain[0];
@@ -717,7 +712,6 @@ void Analysis::add_members(const Receiver& r, vector<CompletionItem>& out) const
         case Receiver::Module:
             if (r.module == "hf") add_list(hfMethods, sizeof hfMethods / sizeof *hfMethods, CompletionKind::Method);
             else if (r.module == "qpu") add_list(qpuMethods, sizeof qpuMethods / sizeof *qpuMethods, CompletionKind::Method);
-            else add_list(solMethods, sizeof solMethods / sizeof *solMethods, CompletionKind::Method);
             return;
         case Receiver::None: return;
     }
@@ -779,7 +773,6 @@ vector<CompletionItem> Analysis::complete(const string& text, Position at) const
     add("vector", CompletionKind::Type, "vector<T>");
     add("map", CompletionKind::Type, "map<K, V>");
     add("hf", CompletionKind::Module, "Hugging Face models");
-    add("sol", CompletionKind::Module, "training on the SOL cluster");
     add("qpu", CompletionKind::Module, "quantum gates");
     for (const auto& op : TENSOR_OP_MAP) add(op.first, CompletionKind::Function, "built-in tensor function");
     return out;
