@@ -28,13 +28,7 @@ const statusLabel = (w: Workspace) =>
             ? 'Starter example · Save to keep'
             : 'All changes saved'
 
-export default function EditorPanel({
-  workspace: w,
-  settings,
-  inputs,
-  onInputsChange,
-  children,
-}: Props) {
+export default function EditorPanel({ workspace: w, settings, inputs, onInputsChange, children }: Props) {
   const [inputOpen, setInputOpen] = useState(false)
   const { document } = w
   return (

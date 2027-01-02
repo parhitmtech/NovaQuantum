@@ -32,13 +32,7 @@ interface BottomPanelProps {
 
 const toMs = (us: number | undefined) => (us != null ? `${(us / 1000).toFixed(2)} ms` : '—')
 
-export default function BottomPanel({
-  output,
-  loading,
-  onWsReady,
-  onClear,
-  onNotify,
-}: BottomPanelProps) {
+export default function BottomPanel({ output, loading, onWsReady, onClear, onNotify }: BottomPanelProps) {
   const [activeTab, setActiveTab] = useState<Tab>('output')
   const [height, setHeight] = useState(220)
   const [isMaximized, setIsMaximized] = useState(false)

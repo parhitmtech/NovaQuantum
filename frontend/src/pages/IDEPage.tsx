@@ -157,12 +157,7 @@ export default function IDEPage() {
       />
       <main className="workspace-body">
         {filesOpen && <FileSidebar workspace={workspace} onOpenPalette={() => setPalette(true)} />}
-        <EditorPanel
-          workspace={workspace}
-          settings={settings}
-          inputs={inputs}
-          onInputsChange={setInputs}
-        >
+        <EditorPanel workspace={workspace} settings={settings} inputs={inputs} onInputsChange={setInputs}>
           <BottomPanel
             output={runner.output}
             loading={runner.loading}

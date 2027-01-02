@@ -7,17 +7,9 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
     proxy: Object.fromEntries(
-      [
-        '/auth',
-        '/files',
-        '/run',
-        '/run-stream',
-        '/compare',
-        '/agent',
-        '/api',
-        '/terminal',
-        '/repl',
-      ].map((route) => [route, { target: 'http://localhost:3001', changeOrigin: true, ws: true }]),
+      ['/auth', '/files', '/run', '/run-stream', '/compare', '/agent', '/api', '/terminal', '/repl'].map(
+        (route) => [route, { target: 'http://localhost:3001', changeOrigin: true, ws: true }],
+      ),
     ),
   },
   // Unit tests (Vitest) live next to the code; Playwright specs in tests/ run separately.
