@@ -246,7 +246,7 @@ next one: `print("W =", W)`.
 Tensor built-ins lose the `tensor_` prefix: `zeros`, `ones`, `randn`, `xavier`, `reshape`, `relu`,
 `sigmoid`, `tanh`, `softmax`, `matmul`, `mse_loss`, `cross_entropy_loss`, `requires_grad`,
 `backward`, ... Method forms are also available: `t.sum(0)`, `t.reshape(6, -1)`, `t.grad`.
-`hf.*` and `sol.*` stay as they are.
+`hf.*` stays as it is.
 
 The vector database, NovaDB (`compiler/third_party/NovaDB`), for retrieval: an index is an `int` handle, and a vector
 or a query is a tensor of `dim` elements.

@@ -318,7 +318,7 @@ those types.
 
 ### E0521: invalid keyword argument
 
-`name=value` arguments are allowed in `hf.*` and `sol.*` calls only, with the names those functions take, each once.
+`name=value` arguments are allowed in `hf.*` calls only, with the names those functions take, each once.
 
 ### E0522: variable needs an initial value
 

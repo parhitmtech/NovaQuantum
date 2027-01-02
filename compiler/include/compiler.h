@@ -191,7 +191,6 @@ enum InstructionType
     SPILL_LOAD,   // load spilled slot from stack into temp slot
     SPILL_STORE,  // store temp slot back to stack
     HF_INFER,     // HuggingFace Inference API call
-    SOL_CALL,     // SOL HPC cluster operation
     TENSOR_RELEASE,  // drop one refcount on the tensor handle in mem[slot]
 };
 
@@ -201,14 +200,6 @@ enum HFOp {
     HF_OP_CLASSIFY,    // hf.classify(model, text)
     HF_OP_SET_TOKEN,   // hf.set_token(token_str)
     HF_OP_DATASET,     // hf.dataset(name, split) → string handle "name:split"
-};
-
-enum SolOp {
-    SOL_OP_FINETUNE = 0,  // sol.finetune(model, task, dataset, epochs, lr, batch_size)
-    SOL_OP_WAIT,          // sol.wait(job)
-    SOL_OP_PREDICT,       // sol.predict(job, input)
-    SOL_OP_SAVE,          // sol.save(job, path)
-    SOL_OP_SET_KEY,       // sol.set_key(path)
 };
 
 struct InstructionNode
@@ -359,20 +350,6 @@ struct InstructionNode
             int result_slot;  // mem slot to receive strMem index result (-1 if void)
             int max_tokens;   // for generate: max new tokens (default 100)
         } hf_inst;
-
-        struct {
-            SolOp op;
-            int job_slot;      // mem slot for job handle (output for finetune, input for others)
-            int model_slot;    // mem slot → strMem for model name (-1 if n/a)
-            int task_slot;     // mem slot → strMem for task type (-1 if n/a)
-            int dataset_slot;  // mem slot → strMem for "name:split" (-1 if n/a)
-            int epochs;        // training epochs
-            int batch_size;    // batch size
-            float lr;          // learning rate
-            int input_slot;    // mem slot → strMem for predict input (-1 if n/a)
-            int result_slot;   // mem slot for predict/dataset result (-1 if void)
-            int path_slot;     // mem slot → strMem for save path (-1 if n/a)
-        } sol_inst;
 
         struct {
             int slot;  // mem slot holding the tensor handle to release

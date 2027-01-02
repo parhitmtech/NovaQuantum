@@ -94,8 +94,8 @@ Issues 1 and 3 in BENCHMARKS.md are the kind of bug this catches.
 
 ## Where not to compete
 
-- **Ecosystem.** PyPI and the PyTorch ecosystem are out of reach. Interoperate instead: the `hf.*` and
-  `sol.*` integrations already do this well.
+- **Ecosystem.** PyPI and the PyTorch ecosystem are out of reach. Interoperate instead: the `hf.*` built-ins and the
+  torch.export importer already do this.
 - **Python compatibility.** That is Mojo's bet. Nova has its own syntax and should stay free to design it.
 - **Raw speed against C.** LLVM will close much of the gap for scalar code. The compelling claim is
   *typed, compiled ML code with a cluster one function call away*, not "faster than C".

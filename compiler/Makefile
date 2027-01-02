@@ -3,14 +3,11 @@
 ##   make test            build, then run the golden tests in tests/ (FILTER=name to narrow)
 ##   make lsp             build build/nova-lsp, the language server (make lsp-test: its protocol tests)
 ##   make CXX=clang++ CXXFLAGS="-O1 -g -fsanitize=address,undefined"   any compiler/flags
-## libssh2 is optional: SOL/SSH support is enabled only when pkg-config finds it
-## (apt-get install libssh2-1-dev).
 ## NovaDB and NovaLM (the vdb_* and lm_* built-ins) are built in from the third_party submodules when cargo is
 ## installed (git submodule update --init; NATIVE=0 leaves them out).
 
 CXXFLAGS ?= -O2
-CPPFLAGS += -std=c++17 -Iinclude -pthread $(shell pkg-config --cflags libssh2 2>/dev/null)  # -pthread: the debugger's reader thread
-LDLIBS   += $(shell pkg-config --libs libssh2 2>/dev/null)
+CPPFLAGS += -std=c++17 -Iinclude -pthread  # -pthread: the debugger's reader thread
 
 ifeq ($(OS),Windows_NT)
 EXE := .exe
@@ -24,12 +21,11 @@ SRCS := src/driver/main.cc src/driver/repl.cc src/driver/debugger.cc \
         src/runtime/interp_core.cc src/runtime/interp_calls.cc src/runtime/interp_tensor.cc \
         src/runtime/interp_integrations.cc src/runtime/interp_containers.cc src/runtime/interp_objects.cc \
         src/runtime/memoize.cc src/runtime/errors.cc \
-        src/codegen/cuda.cc \
         src/opt/constant_fold.cc src/opt/copy_propagation.cc src/opt/dead_code.cc \
         src/opt/licm.cc src/opt/inline.cc src/opt/tensor_release.cc \
         src/regalloc/liveness.cc \
         src/ir/dump.cc \
-        src/integrations/sol.cc src/integrations/hf.cc \
+        src/integrations/hf.cc \
         src/runtime/autograd.cc src/runtime/vdb.cc src/runtime/lm.cc
 HDRS := $(wildcard include/*.h src/*/*.h)
 

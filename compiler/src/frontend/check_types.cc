@@ -1047,7 +1047,7 @@ namespace {
             case NodeKind::Member:      return typed(n, member(n));
             case NodeKind::KeywordArg:
             {
-                error(n, DiagCode::KeywordArgument, "a keyword argument (" + text(n) + "=...) is allowed only in an hf.* or sol.* call");
+                error(n, DiagCode::KeywordArgument, "a keyword argument (" + text(n) + "=...) is allowed only in an hf.* call");
                 return expr(tree.children(n)[0]);
             }
             default:                    return Unknown;
@@ -1402,7 +1402,7 @@ namespace {
         return Tensor;
     }
 
-    // obj.m(...), v.push(x), m.has(k), hf.infer(...), sol.finetune(...)
+    // obj.m(...), v.push(x), m.has(k), hf.infer(...)
     TypeId Typer::call_member(uint32_t n, uint32_t callee, const vector<uint32_t>& args, bool statement)
     {
         uint32_t base = tree.children(callee)[0];
@@ -1688,9 +1688,8 @@ namespace {
     }
 
     // hf.infer(model, input), hf.generate(model, prompt, max_tokens), hf.classify(model, text), hf.dataset(name, split),
-    // hf.set_token(token); sol.finetune(model=, task=, dataset=, epochs=, lr=, batch_size=), sol.wait(job),
-    // sol.predict(job, input), sol.save(job, path), sol.set_key(path). The values are strings, except max_tokens,
-    // epochs, batch_size and lr: the instruction holds those, so they are numbers written out.
+    // hf.set_token(token). The values are strings, except max_tokens: the instruction holds it, so it is a number
+    // written out.
     TypeId Typer::call_module(uint32_t n, const string& module, const string& method, const vector<uint32_t>& args)
     {
         if (module == "qpu") return call_qpu(n, method, args);
@@ -1706,13 +1705,8 @@ namespace {
             {"infer", 2, 2, {}, true},      {"generate", 2, 3, {"max_tokens"}, true}, {"classify", 2, 2, {}, true},
             {"dataset", 1, 2, {}, true},    {"set_token", 1, 1, {}, false},
         };
-        static const vector<Method> sol = {
-            {"finetune", 0, 0, {"model", "task", "dataset", "epochs", "lr", "batch_size"}, true},
-            {"wait", 1, 1, {}, false},      {"predict", 2, 2, {}, true},  {"save", 2, 2, {}, false},
-            {"set_key", 1, 1, {}, false},
-        };
         const Method* m = nullptr;
-        for (const Method& x : module == "hf" ? hf : sol)
+        for (const Method& x : hf)
         {
             if (method == x.name) m = &x;
         }
@@ -1742,14 +1736,11 @@ namespace {
                 error(a, DiagCode::KeywordArgument, "'" + what + "' is given twice");
                 continue;
             }
-            if (what == "max_tokens" || what == "epochs" || what == "batch_size" || what == "lr")
+            if (what == "max_tokens")
             {
-                bool real = what == "lr";
-                NodeKind k = tree.kind(v);
-                if (k != NodeKind::IntLiteral && !(real && k == NodeKind::FloatLiteral))
+                if (tree.kind(v) != NodeKind::IntLiteral)
                 {
-                    error(v, DiagCode::ArgumentType, "'" + what + "' must be " + (real ? "a number" : "a whole number") + " written out, e.g. " +
-                             what + "=" + (real ? "0.00002" : "3"));
+                    error(v, DiagCode::ArgumentType, "'max_tokens' must be a whole number written out, e.g. max_tokens=3");
                 }
             }
             else if (!fits(t, String))
@@ -1758,12 +1749,7 @@ namespace {
                          " expects string but got " + name(t));
             }
         }
-        if (method == "finetune")
-        {
-            if (count) error(n, DiagCode::KeywordArgument, label + " takes name=value arguments only: sol.finetune(model=\"...\", task=\"...\", ...)");
-            else if (!given.count("model") || !given.count("task")) error(n, DiagCode::KeywordArgument, label + " needs model=\"...\" and task=\"...\"");
-        }
-        else if (count < m->least || count > m->most)
+        if (count < m->least || count > m->most)
         {
             string takes = to_string(m->least) + (m->least == m->most ? "" : " or " + to_string(m->most));
             error(n, DiagCode::ArgumentCount, label + " takes " + takes + " argument(s) but got " + to_string(count));

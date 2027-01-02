@@ -43,7 +43,7 @@ The worker command runs under GNU `timeout --signal=KILL` (the image's entrypoin
 
 Every web-triggered compiler path uses `server/src/services/execution.js`. Backend AWS/JWT/SSH credentials are not copied into worker environments. Program-emitted file markers may upload only regular, non-symlink files inside that job's directory, with bounded file size and count.
 
-GPU and provider execution remain disabled in the secure production configuration. The existing GPU adapter is available only with **both** `NOVA_ENABLE_GPU=true` and explicit trusted local mode in a nonproduction environment; SOL support also requires its optional SSH dependencies and credentials. The authenticated `/api/capabilities` endpoint reports `{ gpu, ml }`; the IDE hides GPU actions unless `gpu` is true. ML provider registration and annotation-based extended deadlines are unavailable (`ml: false`), and untrusted `NOVA_S3_FILE` markers are ignored. A separate authenticated provider worker is needed before exposing GPU jobs publicly. Shared debug and Git endpoints report unavailable until they have isolated user sessions.
+The IDE does not run GPU jobs. ML provider registration and annotation-based extended deadlines are unavailable, and untrusted `NOVA_S3_FILE` markers are ignored. Shared debug and Git endpoints report unavailable until they have isolated user sessions.
 
 ## Production builds
 

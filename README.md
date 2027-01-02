@@ -337,7 +337,7 @@ in sandboxed containers, streams the output back, and includes an AI coding assi
 | **Functions** | Can return several values (`int q, int r = divmod(17, 5)`). A function without parameter types is generic: it is compiled once for each combination of argument types, like a C++ template. |
 | **Objects** | Structs, and classes with methods, constructors, inheritance and virtual calls. Generic classes such as `Box<T>`. Objects are freed by reference counting. |
 | **Tensors and ML** | Tensors of 1 to 6 dimensions with `+ - * / @`, indexing, slicing and broadcasting; automatic gradients; and `novatorch.nn`, `optim` and `data` in the standard library. |
-| **Ways to run** | Compiled to a native executable (`nova-compile`), compiled in memory and run at once (`nova-compile --run`), interpreted with a REPL and a step debugger, in the browser IDE, or as GPU training jobs on a SLURM cluster (`sol.finetune`). |
+| **Ways to run** | Compiled to a native executable (`nova-compile`), compiled in memory and run at once (`nova-compile --run`), interpreted with a REPL and a step debugger, or in the browser IDE. |
 
 Where Nova's behavior differs from Python's (integer division, 32-bit `int`, block scoping, references, type errors
 at compile time), each difference is listed in [docs/PYTHON.md](docs/PYTHON.md).
@@ -378,13 +378,12 @@ tensor operations together, and running the same program on a laptop or a GPU cl
 |---|---|
 | **Language** | Indentation-based syntax, static types, several return values, generic functions and classes, structs, classes and inheritance, `vector<T>` and `map<K, V>`, and modules through `orbit`. |
 | **Tensors and ML** | Tensors of 1 to 6 dimensions, activations, losses, automatic gradients, and `novatorch.nn`, `optim` and `data`. |
-| **Compiler** | C++17: a lexer, a flat parse tree, a type checker, lowering to an IR, optional optimizations, a pass that frees each tensor after its last use, an interpreter, and CUDA source output. |
+| **Compiler** | C++17: a lexer, a flat parse tree, a type checker, lowering to an IR, optional optimizations, a pass that frees each tensor after its last use, and an interpreter. |
 | **MLIR back end** | The `nova` dialect, SSA construction from the checked tree, conversion to LLVM, a C runtime, and differential testing against the interpreter ([docs/DESIGN.md](docs/DESIGN.md)). |
 | **Quantum** | Circuits in Nova, the `qnova` dialect, decomposition into neutral-atom gates, optimization, routing by moving atoms, scheduling, the `atom` dialect of timed instructions, and a simulator ([docs/QUANTUM.md](docs/QUANTUM.md)). |
 | **GPU kernels** | Kernels written in Nova and compiled through Triton ([docs/KERNELS.md](docs/KERNELS.md)), and hand-written CUDA and Triton matmuls: 82% of cuBLAS in CUDA, 95% in Triton FP32 ([compiler/kernels](compiler/kernels/)). |
 | **IDE** | A React and Monaco editor with files, a terminal, a REPL, a step debugger, sharing, and NovaBot, an assistant (Claude through AWS Bedrock) that can read, write and run code. |
 | **Execution** | Each run gets its own container with no network, a read-only filesystem, and limits on CPU, memory, time and processes. |
-| **GPU training** | `sol.finetune(...)` sends Hugging Face training jobs to ASU's SOL cluster through SLURM. |
 
 ## Quick start
 
@@ -415,7 +414,6 @@ compiler/build/nova examples/xor.nova # trains a 2-layer network on XOR
 | `--dump-ir` | Print the IR |
 | `--debug` | Step debugger |
 | `--repl` | Interactive session |
-| `--emit-cuda` | Write CUDA source |
 
 </details>
 
@@ -441,26 +439,21 @@ flowchart LR
         s3[("<b>S3</b><br/>files")]
     end
 
-    sol["<b>ASU SOL</b><br/>SLURM → A100 GPU nodes"]
-
     browser -- "REST · SSE · WebSocket" --> server
     server --> cloud
-    server -- "SSH tunnel" --> sol
 
     classDef ui fill:#1b2033,stroke:#a5a2ff,color:#e6eaf2
     classDef core fill:#111725,stroke:#76dac4,color:#e6eaf2
     classDef ext fill:#111725,stroke:#7cb8f2,color:#e6eaf2
-    classDef gpu fill:#111725,stroke:#f5a6b1,color:#e6eaf2
     class browser ui
     class server,workers core
     class s3,ddb,bedrock ext
-    class sol gpu
     style ec2 fill:#0c101b,stroke:#242e43,color:#99a6be
     style cloud fill:#0c101b,stroke:#242e43,color:#99a6be
 ```
 
 CI builds the server and worker images from the same commit and pushes them to GHCR. The EC2 host runs them with
-Docker Compose. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) has the full picture.
+Docker Compose. [docs/IDE.md](docs/IDE.md) has the full picture of the IDE, and [docs/MAP.md](docs/MAP.md) of the compiler.
 
 <details>
 <summary><b>The interpreter's pipeline</b></summary>
@@ -474,12 +467,11 @@ flowchart LR
     check --> lower["Lowering<br/>to the IR"]
     lower --> opt["Passes<br/>--optimize · tensor-free"]
     opt --> interp["Interpreter"]
-    opt --> cuda["CUDA source<br/>--emit-cuda"]
 
     classDef fe fill:#1b2033,stroke:#a5a2ff,color:#e6eaf2
     classDef be fill:#111725,stroke:#76dac4,color:#e6eaf2
     class src,mods,lex,tree,check fe
-    class lower,opt,interp,cuda be
+    class lower,opt,interp be
 ```
 
 Generic functions and classes are checked once for each copy. The tensor-free pass frees each tensor after its last
@@ -735,7 +727,8 @@ The full plan is in [docs/ROADMAP.md](docs/ROADMAP.md).
 | [docs/MEMORY_BUDGETS.md](docs/MEMORY_BUDGETS.md) | Peak memory at compile time, `@memory` budgets, gradients, recomputation and micro-batching |
 | [docs/SYNTAX.md](docs/SYNTAX.md) | The Nova language |
 | [docs/PYTHON.md](docs/PYTHON.md) | How Nova differs from Python |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How the IDE, server, sandbox, NovaBot, SOL and compiler fit together |
+| [docs/MAP.md](docs/MAP.md) | A map of the whole compiler: both ways to run a program, the IRs, tools, runtimes, GPU paths and tests |
+| [docs/IDE.md](docs/IDE.md) | How the web IDE, server, sandbox and NovaBot fit together |
 | [docs/SETUP.md](docs/SETUP.md) | Running and testing everything locally |
 | [docs/DEPLOY.md](docs/DEPLOY.md) | Deploying to EC2 |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | What comes next |
@@ -764,7 +757,7 @@ examples/       example Nova programs
 docs/           the documents above, and the README's graphics
 editors/        the VS Code extensions
 deploy/         Docker Compose and the deploy script for the EC2 host
-tools/          SOL tunnel scripts, migration scripts, the README graphics generator
+tools/          migration scripts, the README graphics generator
 ```
 
 ## Contributing

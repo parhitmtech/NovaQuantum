@@ -1,7 +1,7 @@
 import { http as axios, API, authHeaders, sessionExpired } from './client'
 
 // Buffered run — waits for the entire execution to finish before returning.
-// Prefer runCodeStream for any long-running code (ML training, SOL jobs).
+// Prefer runCodeStream for any long-running code (ML training).
 export const runCode = (source: string, inputs: string = '') => axios.post(`${API}/run`, { source, inputs })
 
 // Streaming run over Server-Sent Events (SSE).
@@ -63,34 +63,3 @@ export const runCodeStream = (
 // return timing and node-count comparisons. Used by the Compare button.
 export const compareCode = (source: string, inputs: string = '', token?: string) =>
   axios.post(`${API}/compare`, { source, inputs }, { headers: authHeaders(token) })
-
-// Submit a GPU job to the SOL HPC cluster via the server's SSH tunnel.
-// The server detects the job type (CUDA / HuggingFace / SOL finetune) from the source.
-export const submitGpuJob = (token: string, source: string) =>
-  axios.post(
-    `${API}/gpu/submit`,
-    { source },
-    {
-      headers: { Authorization: `Bearer ${token}` },
-    },
-  )
-
-// Poll the current state of a submitted GPU job (pending / running / completed / failed).
-export const getGpuStatus = (token: string, jobId: string) =>
-  axios.get(`${API}/gpu/status/${jobId}`, {
-    headers: { Authorization: `Bearer ${token}` },
-  })
-
-// Fetch stdout output of a completed GPU job.
-export const getGpuResults = (token: string, jobId: string) =>
-  axios.get(`${API}/gpu/results/${jobId}`, {
-    headers: { Authorization: `Bearer ${token}` },
-  })
-
-// Features this deployment supports; the IDE hides actions it cannot perform.
-export interface Capabilities {
-  gpu: boolean
-  ml: boolean
-}
-export const getCapabilities = (token: string) =>
-  axios.get<Capabilities>(`${API}/api/capabilities`, { headers: authHeaders(token) })

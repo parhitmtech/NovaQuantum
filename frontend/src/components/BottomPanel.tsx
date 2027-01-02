@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, lazy, Suspense } from 'react'
-import { FileText, Terminal, Maximize2, Minimize2, Loader2, Check, Zap, Copy, Trash2 } from 'lucide-react'
+import { FileText, Terminal, Maximize2, Minimize2, Loader2, Copy, Trash2 } from 'lucide-react'
 
 const TerminalPanel = lazy(() => import('./TerminalPanel'))
 
@@ -25,11 +25,6 @@ export interface OutputState {
 interface BottomPanelProps {
   output: OutputState
   loading: boolean
-  gpuStatus: 'idle' | 'submitting' | 'pending' | 'running' | 'completed' | 'failed' | 'unavailable'
-  gpuOutput: string
-  gpuError: string
-  gpuScenario: string
-  gpuBenefit: string
   onWsReady: (ws: WebSocket) => void
   onClear?: () => void
   onNotify?: (text: string, error?: boolean) => void
@@ -37,18 +32,7 @@ interface BottomPanelProps {
 
 const toMs = (us: number | undefined) => (us != null ? `${(us / 1000).toFixed(2)} ms` : '—')
 
-export default function BottomPanel({
-  output,
-  loading,
-  gpuStatus,
-  gpuOutput,
-  gpuError,
-  gpuScenario,
-  gpuBenefit,
-  onWsReady,
-  onClear,
-  onNotify,
-}: BottomPanelProps) {
+export default function BottomPanel({ output, loading, onWsReady, onClear, onNotify }: BottomPanelProps) {
   const [activeTab, setActiveTab] = useState<Tab>('output')
   const [height, setHeight] = useState(220)
   const [isMaximized, setIsMaximized] = useState(false)
@@ -59,13 +43,13 @@ export default function BottomPanel({
   // Auto-scroll output as new lines arrive
   useEffect(() => {
     outputBottomRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [output.content, gpuOutput])
+  }, [output.content])
 
-  const activity = `${output.mode}:${loading}:${gpuStatus}`
+  const activity = `${output.mode}:${loading}`
   const [previousActivity, setPreviousActivity] = useState(activity)
   if (previousActivity !== activity) {
     setPreviousActivity(activity)
-    if (output.mode !== 'idle' || loading || gpuStatus !== 'idle') setActiveTab('output')
+    if (output.mode !== 'idle' || loading) setActiveTab('output')
   }
 
   const handleTerminalTab = () => {
@@ -346,106 +330,6 @@ export default function BottomPanel({
           }}
         >
           {renderOutput()}
-
-          {/* GPU status — appended below run output when a job is active */}
-          {gpuStatus !== 'idle' && (
-            <div
-              className="shrink-0 mx-3 mb-3 rounded p-2"
-              style={{ background: '#0d1117', border: '1px solid #30363d' }}
-            >
-              <div className="flex items-center gap-1.5 mb-2">
-                <Zap size={11} style={{ color: '#a855f7' }} />
-                <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: '#a855f7' }}>
-                  GPU
-                </span>
-                {gpuScenario && (
-                  <span
-                    className="ml-auto text-xs px-1.5 py-0.5 rounded"
-                    style={{ background: '#2d1b4e', color: '#c084fc', fontSize: 10 }}
-                  >
-                    {gpuScenario === 'cuda'
-                      ? 'CUDA'
-                      : gpuScenario === 'hf'
-                        ? 'HuggingFace'
-                        : gpuScenario === 'sol'
-                          ? 'SOL HPC'
-                          : 'HF+SOL'}
-                  </span>
-                )}
-              </div>
-
-              {gpuStatus === 'submitting' && (
-                <div className="flex items-center gap-2">
-                  <Loader2 size={12} className="animate-spin" style={{ color: '#a855f7' }} />
-                  <span className="text-xs" style={{ color: '#8b949e' }}>
-                    Submitting to SOL cluster…
-                  </span>
-                </div>
-              )}
-              {gpuStatus === 'pending' && (
-                <div className="flex items-center gap-2">
-                  <Loader2 size={12} className="animate-spin" style={{ color: '#a855f7' }} />
-                  <span className="text-xs" style={{ color: '#8b949e' }}>
-                    Queued — waiting for GPU node…
-                  </span>
-                </div>
-              )}
-              {gpuStatus === 'running' && (
-                <div>
-                  <div className="flex items-center gap-2 mb-1">
-                    <Loader2 size={12} className="animate-spin" style={{ color: '#a855f7' }} />
-                    <span className="text-xs" style={{ color: '#a855f7' }}>
-                      {gpuScenario === 'hf'
-                        ? 'Calling HuggingFace GPU inference…'
-                        : gpuScenario === 'sol'
-                          ? 'Running on SOL HPC cluster…'
-                          : gpuScenario === 'hf_sol'
-                            ? 'Fine-tuning via SOL + HuggingFace…'
-                            : 'Running on GPU…'}
-                    </span>
-                  </div>
-                  {gpuBenefit && (
-                    <p className="text-xs" style={{ color: '#8b949e' }}>
-                      {gpuBenefit}
-                    </p>
-                  )}
-                </div>
-              )}
-              {gpuStatus === 'completed' && (
-                <div>
-                  <div className="flex items-center gap-1.5 mb-1">
-                    <Check size={11} style={{ color: '#39ff8f' }} />
-                    <span className="text-xs font-medium" style={{ color: '#39ff8f' }}>
-                      Completed
-                    </span>
-                  </div>
-                  <pre className="text-xs font-mono whitespace-pre-wrap" style={{ color: '#c9d1d9' }}>
-                    {gpuOutput || '(no output)'}
-                  </pre>
-                </div>
-              )}
-              {gpuStatus === 'failed' && (
-                <div>
-                  <div className="text-xs font-medium mb-1" style={{ color: '#f85149' }}>
-                    Job failed
-                  </div>
-                  <pre className="text-xs font-mono whitespace-pre-wrap" style={{ color: '#f85149' }}>
-                    {gpuError}
-                  </pre>
-                </div>
-              )}
-              {gpuStatus === 'unavailable' && (
-                <div>
-                  <div className="text-xs font-medium mb-1" style={{ color: '#e3b341' }}>
-                    GPU unavailable
-                  </div>
-                  <p className="text-xs" style={{ color: '#8b949e' }}>
-                    {gpuError || 'GPU execution is unavailable in this deployment.'}
-                  </p>
-                </div>
-              )}
-            </div>
-          )}
 
           <div ref={outputBottomRef} />
         </div>

@@ -77,9 +77,9 @@
     "builtins": {
       "patterns": [
         {
-          "comment": "The built-in modules, before a '.': hf.generate(...), sol.finetune(...)",
+          "comment": "The built-in modules, before a '.': hf.generate(...)",
           "name": "entity.name.namespace.nova",
-          "match": "\\b(hf|sol)\\b(?=\\s*\\.)"
+          "match": "\\b(hf)\\b(?=\\s*\\.)"
         },
         {
           "comment": "The built-in functions (the check pass's built-ins, builtins.cc)",

@@ -52,7 +52,7 @@ test('existing passwords remain usable while signup enforces the new policy', as
   } finally { DynamoDBDocumentClient.prototype.send = originalSend; }
 });
 test('authenticate protected routes before running or touching providers', async () => {
-  for (const [route, method] of [['/fs/tree', 'GET'], ['/run', 'POST'], ['/run-stream', 'POST'], ['/compare', 'POST'], ['/gpu/submit', 'POST'], ['/gpu/status/123_abc', 'GET'], ['/api/share', 'POST'], ['/run-debug/start', 'POST']]) {
+  for (const [route, method] of [['/fs/tree', 'GET'], ['/run', 'POST'], ['/run-stream', 'POST'], ['/compare', 'POST'], ['/api/share', 'POST'], ['/run-debug/start', 'POST']]) {
     assert.equal((await request(route, { auth: null, method, body: method === 'POST' ? {} : undefined })).status, 401, route);
   }
 });
@@ -103,9 +103,8 @@ test('backend source and temporary files are never served as static assets', asy
     assert.ok(!body.includes('tenant one secret') && !body.includes('validateSecret(process.env.JWT_SECRET)') && !body.includes('"jsonwebtoken"'), route);
   }
 });
-test('debug and production GPU capabilities fail explicitly', async () => {
+test('debug sessions fail explicitly', async () => {
   assert.equal((await request('/run-debug/start', { method: 'POST', body: {} })).status, 501);
-  assert.equal((await request('/gpu/submit', { method: 'POST', body: {} })).status, 503);
 });
 test('invalid websocket tokens and origins reject the upgrade', async () => {
   for (const [route, auth, origin, expected] of [['/terminal', 'bad', base, 401], ['/repl', 'bad', base, 401], ['/terminal', token(), 'https://attacker.example', 403]]) {
@@ -126,24 +125,6 @@ test('finished execution jobs are removed without deleting neighboring files', (
   assert.ok(fs.existsSync(workspace));
 });
 
-test('GPU metadata rejects jobs belonging to another user or missing ownership', async () => {
-  const meta = path.resolve(__dirname, '..', '_tmp', 'gpu_job_123_abc.json');
-  const previous = { enabled: process.env.NOVA_ENABLE_GPU, mode: process.env.NOVA_EXECUTION_MODE, nodeEnv: process.env.NODE_ENV };
-  process.env.NOVA_ENABLE_GPU = 'true'; process.env.NOVA_EXECUTION_MODE = 'local'; process.env.NODE_ENV = 'test';
-  try {
-    assert.deepEqual(await (await request('/api/capabilities')).json(), { gpu: true, ml: false });
-    fs.writeFileSync(meta, JSON.stringify({ ownerId: users[0], status: 'completed', type: 'local', output: 'secret GPU output' }));
-    for (const route of ['/gpu/status/123_abc', '/gpu/results/123_abc']) {
-      assert.equal((await request(route, { auth: token(users[1]) })).status, 404);
-      assert.equal((await request(route)).status, 200);
-    }
-    fs.writeFileSync(meta, JSON.stringify({ status: 'completed', type: 'local' }));
-    assert.equal((await request('/gpu/results/123_abc')).status, 404);
-  } finally {
-    fs.rmSync(meta, { force: true });
-    for (const [name, value] of [['NOVA_ENABLE_GPU', previous.enabled], ['NOVA_EXECUTION_MODE', previous.mode], ['NODE_ENV', previous.nodeEnv]]) value === undefined ? delete process.env[name] : process.env[name] = value;
-  }
-});
 test('terminal home and output options stay inside the authenticated workspace', async () => {
   await request('/fs/write', { method: 'POST', body: { path: 'program.nova', content: 'print(1);' } });
   const sibling = path.join(workspace, users[1], 'program.nova');
@@ -218,11 +199,8 @@ test('real local compiler streaming timeout and client cancellation clean up job
   }
 });
 
-test('public health reveals only status and capabilities explicitly disable GPU/ML', async () => {
+test('public health reveals only status', async () => {
   assert.deepEqual(await (await request('/health', { auth: null })).json(), { status: 'ok' });
-  const res = await request('/api/capabilities');
-  assert.equal(res.status, 200);
-  assert.deepEqual(await res.json(), { gpu: false, ml: false });
 });
 
 test('trusted workspace roots may have symlinked ancestors but descendants cannot be symlinks', () => {

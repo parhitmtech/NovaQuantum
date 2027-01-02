@@ -1,5 +1,5 @@
 import { lazy, Suspense, useState, type ReactNode } from 'react'
-import { AlertCircle, CheckCircle2, ChevronRight, Download, FileCode, Loader2, Zap } from 'lucide-react'
+import { AlertCircle, CheckCircle2, ChevronRight, Download, FileCode, Loader2 } from 'lucide-react'
 import { registerNovaLanguage } from '../../lib/novaLanguage'
 import { isBinaryFile, downloadBlob } from '../../lib/workspace'
 import type { Workspace } from '../../hooks/useWorkspace'
@@ -12,9 +12,6 @@ interface Props {
   settings: EditorSettings
   inputs: string
   onInputsChange: (value: string) => void
-  onRunGpu: () => void
-  gpuBusy: boolean
-  gpuEnabled: boolean // the deployment supports GPU runs (from /api/capabilities)
   children: ReactNode // the output panel below the editor
 }
 
@@ -31,16 +28,7 @@ const statusLabel = (w: Workspace) =>
             ? 'Starter example · Save to keep'
             : 'All changes saved'
 
-export default function EditorPanel({
-  workspace: w,
-  settings,
-  inputs,
-  onInputsChange,
-  onRunGpu,
-  gpuBusy,
-  gpuEnabled,
-  children,
-}: Props) {
+export default function EditorPanel({ workspace: w, settings, inputs, onInputsChange, children }: Props) {
   const [inputOpen, setInputOpen] = useState(false)
   const { document } = w
   return (
@@ -138,12 +126,6 @@ export default function EditorPanel({
             <Download size={13} />
             Source
           </button>
-          {gpuEnabled && (
-            <button className="text-button gpu" onClick={onRunGpu} disabled={document.binary || gpuBusy}>
-              <Zap size={13} />
-              GPU
-            </button>
-          )}
         </div>
       </div>
       {inputOpen && (

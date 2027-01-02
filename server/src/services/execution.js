@@ -53,7 +53,7 @@ function createExecutor(config = {}) {
     const cwd = path.resolve(options.cwd || '');
     if (!options.cwd || !fs.statSync(cwd).isDirectory()) throw new Error('An isolated job directory is required.');
     const root = fs.realpathSync(cwd);
-    const flags = new Set(['--repl', '--optimize', '--benchmark', '--dump-ir', '--emit-cuda', '--debug']);
+    const flags = new Set(['--repl', '--optimize', '--benchmark', '--dump-ir', '--debug']);
     for (let i = 0; i < args.length; i++) {
       const arg = args[i];
       if (typeof arg !== 'string' || arg.includes('\0')) throw new Error('Invalid compiler argument.');

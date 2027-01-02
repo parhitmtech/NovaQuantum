@@ -319,7 +319,7 @@ gives differential testing for free: every golden test checks the new compiler a
 | arrays | `memref<?xi32>` | `memref` (upstream) |
 | `Tensor` and its built-ins | `!nova.tensor<f64>` (rank known at run time); `nova.matmul`, `nova.add`, `nova.relu`, ... | `nova` |
 | objects, `vector<T>`, `map<K, V>`, strings | `!nova.object<"Point">`, `!nova.vector<i32>`, `!nova.string`; `nova.new`, `nova.get_field`, `nova.call_method`, ... | `nova` |
-| `print`, `input`, `hf.*`, `sol.*` | `nova.print`, ... (calls into the runtime library) | `nova` |
+| `print`, `input`, `hf.*` | `nova.print`, ... (calls into the runtime library) | `nova` |
 
 **Alternatives.** A `nova` op for everything (`nova.add`, `nova.if`), lowered to upstream dialects later.
 

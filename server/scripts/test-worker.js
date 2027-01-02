@@ -23,17 +23,6 @@ const { createExecutor } = require('../src/services/execution');
     assert.equal(stdout.trim(), '42');
     console.log('Production worker compiled and ran a real Nova program.');
 
-    // --emit-cuda writes program.cu next to the source: the worker must be able to write into its job directory
-    fs.writeFileSync(source, 'ignite:\n    Tensor t = ones(2, 2)\n    print(tensor_sum(t))\n');
-    const output = path.join(dir, 'program.cu');
-    const compilation = executor.spawnCompiler([source, '--emit-cuda'], { cwd: dir, userId: 'worker-test' });
-    let errors = '';
-    compilation.stdout.resume(); compilation.stderr.on('data', data => { errors += data; });
-    const [compiled] = await once(compilation, 'close');
-    assert.equal(compiled, 0, errors);
-    assert.ok(fs.statSync(output).size > 0, 'worker must write its output file into the job directory');
-    console.log('Production worker wrote an output file into its job directory.');
-
     // A quantum program runs through the native compiler, in the same sandbox: compiled through MLIR and LLVM in
     // memory (--run) and run on the simulator. Teleportation: c always ends in a's state, |1> with probability 0.75.
     const quantum = [

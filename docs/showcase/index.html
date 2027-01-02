@@ -410,7 +410,7 @@ footer { border-top: 1px solid var(--line); padding-block: 28px 40px; color: var
         </div>
         <div class="doclist">
           <a class="doc" href="https://github.com/parhitmtech/Nova/blob/main/docs/SYNTAX.md"><code>SYNTAX.md</code><span>The Nova language</span></a>
-          <a class="doc" href="https://github.com/parhitmtech/Nova/blob/main/docs/ARCHITECTURE.md"><code>ARCHITECTURE.md</code><span>How every part fits together</span></a>
+          <a class="doc" href="https://github.com/parhitmtech/Nova/blob/main/docs/MAP.md"><code>MAP.md</code><span>How every part fits together</span></a>
           <a class="doc" href="https://github.com/parhitmtech/Nova/blob/main/docs/BENCHMARKS.md"><code>BENCHMARKS.md</code><span>Numbers, method, issues found</span></a>
           <a class="doc" href="https://github.com/parhitmtech/Nova/blob/main/compiler/kernels/README.md"><code>kernels/README.md</code><span>CUDA and Triton matmul on A100s</span></a>
           <a class="doc" href="https://github.com/parhitmtech/Nova/blob/main/docs/ROADMAP.md"><code>ROADMAP.md</code><span>What comes next</span></a>
@@ -524,9 +524,6 @@ ignite:
       title: 'Interpreter', what: 'The default back end runs the IR, with reverse-mode autograd for <code>backward</code>.',
       body: (n = OUTPUT.length) => `<div class="console" aria-label="Program output"><div class="p">$ nova example.nova</div>${OUTPUT.slice(0, n).map(o => `<div class="o">${o}</div>`).join('')}<span class="cursor"></span></div>
         <p class="note">h.rows = 4 · tensor_grad(W).rows = 3 · scale(1.5, 2.0) = 3.000000</p>` },
-    { id: 'cuda', name: 'CUDA', lines: [7, 12],
-      title: 'CUDA source', what: '<code>--emit-cuda</code> writes CUDA source for the tensor ops. Next on the roadmap: Nova IR as an MLIR dialect, lowered to LLVM for native code and through <code>linalg</code> for GPUs.',
-      body: () => `<dl class="kv"><dt>kernels for</dt><dd>matmul · relu · the backward pass</dd><dt>in this program</dt><dd>ones(4,3) @ W, relu(...), backward(loss)</dd></dl><p class="note">The hand-written and Triton matmul kernels are in compiler/kernels/.</p>` },
   ];
 
   const stagesEl = $('#stages'), viewEl = $('#view');
@@ -582,14 +579,12 @@ ignite:
       tag: '4 tables', d: 'Accounts, file metadata and NovaBot\'s history and memory.', li: ['<code>novacomp-users</code>, <code>novacomp-files-meta</code>', '<code>novacomp-agent-history</code> (30-day TTL)', '<code>novacomp-agent-memory</code>: experience level, topics, common mistakes'] },
     bedrock: { x: 552, y: 150, w: 150, h: 62, t: 'Bedrock', s: 'Claude',
       tag: 'NovaBot', d: 'A coding assistant that can read, write and run Nova for the user.', li: ['<b>Tool-use loop</b>, up to 5 rounds: run code, read / write / list files, explain an error', 'Its system prompt teaches the current syntax; every example in it is type-checked', 'Streams to the IDE over SSE', 'IAM role on EC2: no API keys'] },
-    sol: { x: 552, y: 282, w: 150, h: 62, t: 'ASU SOL', s: 'SLURM → A100',
-      tag: 'sol.finetune(...)', d: 'GPU training on ASU\'s HPC cluster, reached from EC2 through an SSH tunnel.', li: ['<code>sol.finetune(model=..., task=..., dataset=...)</code> submits a HuggingFace job', '<code>sol.wait</code>, <code>sol.predict</code>, <code>sol.save</code>', 'The matmul kernels were benchmarked on its A100s'] },
   };
   const arch = $('#arch');
   arch.appendChild(sv('rect', { class: 'zone', x: 236, y: 120, width: 248, height: 244, rx: 14 }));
   arch.appendChild(sv('text', { class: 'zlabel', x: 250, y: 140 }, 'AWS EC2'));
   arch.appendChild(sv('text', { class: 'zlabel', x: 18, y: 140 }, 'AWS services'));
-  arch.appendChild(sv('text', { class: 'zlabel', x: 552, y: 140 }, 'Cloud · HPC'));
+  arch.appendChild(sv('text', { class: 'zlabel', x: 552, y: 140 }, 'Cloud'));
   const C = k => { const n = NODES[k]; return { cx: n.x + n.w / 2, cy: n.y + n.h / 2, n }; };
   const wires = [
     ['browser', 'server', 'flow', 'REST · SSE · WS', 'v'],
@@ -597,7 +592,6 @@ ignite:
     ['server', 's3', 'flow', '', 'h'],
     ['server', 'ddb', 'flow', '', 'hd'],
     ['server', 'bedrock', 'flow ai', 'tool use', 'h'],
-    ['server', 'sol', 'flow gpu', 'SSH tunnel', 'hd'],
   ];
   wires.forEach(([a, b, cls, label, dir]) => {
     const A = C(a), B = C(b); let d;
@@ -623,7 +617,7 @@ ignite:
     arch.appendChild(g);
   });
   // legend line under the diagram
-  [['var(--teal)', 'requests and jobs'], ['var(--accent)', 'NovaBot'], ['var(--pink)', 'GPU training']].forEach(([c, t], i) => {
+  [['var(--teal)', 'requests and jobs'], ['var(--accent)', 'NovaBot']].forEach(([c, t], i) => {
     arch.appendChild(sv('line', { x1: 18 + i * 190, y1: 420, x2: 44 + i * 190, y2: 420, stroke: c, 'stroke-width': 3 }));
     arch.appendChild(sv('text', { class: 'sub', x: 52 + i * 190, y: 424 }, t));
   });

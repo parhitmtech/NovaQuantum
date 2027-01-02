@@ -27,7 +27,6 @@
 #include "autograd.h"
 #include "optimizer.h"
 #include "regalloc.h"
-#include "codegen.h"
 #include "integrations.h"
 #include "runtime.h"
 #include "tensor_ops.h"
@@ -135,7 +134,7 @@ string preprocess_import(const string& src, const string& base_dir, set<string>&
 
         // orbit NAME brings in a module. A dotted name is a path: orbit utils.metrics is utils/metrics.nova
         // next to this file; if there is none, NAME.nova in the standard library (orbit novatorch.nn).
-        // hf and sol are built in, so "orbit hf" / "orbit sol" only say that the program uses them.
+        // hf is built in, so "orbit hf" only says that the program uses it.
         if (trimmed.compare(0, 6, "orbit ") == 0)
         {
             string name = trimmed.substr(6);
@@ -147,7 +146,7 @@ string preprocess_import(const string& src, const string& base_dir, set<string>&
                 result += "\n";
                 continue;
             }
-            if (name == "hf" || name == "sol") { result += "\n"; continue; }
+            if (name == "hf") { result += "\n"; continue; }
 
             string localName = name;
             replace(localName.begin(), localName.end(), '.', '/');

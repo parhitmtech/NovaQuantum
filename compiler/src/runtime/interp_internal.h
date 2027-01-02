@@ -37,6 +37,5 @@ void containers_retain(int h);
 void containers_release(int h);                     // frees it, and releases its elements, at 0
 InstructionNode* exec_tensor_release(InstructionNode* pc);
 InstructionNode* exec_hf_infer(InstructionNode* pc);
-InstructionNode* exec_sol_call(InstructionNode* pc);
 
 #endif

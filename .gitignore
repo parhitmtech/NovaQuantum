@@ -30,8 +30,6 @@ server/dist/
 # ── SSH / credentials ──
 *.pem
 *.key
-sol_tunnel.pid
-sol_tunnel_job.txt
 
 # ── Python ──
 __pycache__/
