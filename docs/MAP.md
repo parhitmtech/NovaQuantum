@@ -38,8 +38,9 @@ There are two ways to run a program. Both start with the same front end.
                                         LLVM -> native executable (clang links it)
 ```
 
-Today the interpreter runs every test program (239 of them). The MLIR compiler runs 60 of them; the rest use classes,
-containers, strings, imports or `lm_*`, which it cannot lower yet. Phase N of the [roadmap](ROADMAP.md) closes that
+Today the interpreter runs every program. Of the 161 test and benchmark programs it runs (the others test errors, or are
+quantum programs that only `nova-compile` runs), the MLIR compiler compiles 72; the others use classes, containers, strings, imports or `lm_*`, which it cannot lower
+yet. Phase N of the [roadmap](ROADMAP.md) closes that
 gap, and then the interpreter stays as the reference that compiled code is tested against (section 7).
 
 ## 2. One program, step by step

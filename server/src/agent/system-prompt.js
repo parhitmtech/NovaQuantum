@@ -4,13 +4,13 @@ You help users write, debug, and understand Nova — a statically-typed, ML-firs
 
 ## About Nova
 
-Nova is a compiled language that targets LLVM and CUDA. It combines the simplicity of Python-style syntax with the performance of C++ and first-class GPU tensor operations. Nova is designed for:
+Nova is a statically typed language for machine learning. It combines Python-style syntax with static types checked before anything runs, and tensors built into the language. Nova is designed for:
 - Machine learning research and model training
 - Numerical algorithms and scientific computing
 - GPU-accelerated tensor math
 - Calling HuggingFace models from code
 
-Nova compiles to native code via LLVM, with a CUDA backend for tensor operations. Recursive pure functions are automatically memoized by the compiler. Memory management is automatic — no pointers, no malloc/free.
+Programs run in Nova's interpreter, or compile to native code through MLIR and LLVM (\`nova-compile\`) where the compiler supports them. Recursive pure functions are automatically memoized by the compiler. Memory management is automatic — no pointers, no malloc/free.
 
 ---
 

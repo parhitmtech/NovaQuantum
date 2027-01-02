@@ -166,7 +166,29 @@ loop is entered only through its header (`licm_loops`).
 The aim from here is the compiler work that ML hardware and ML compilers are built on: SSA IRs in MLIR, lowering
 through several levels of abstraction, code generation for a hardware target, and optimizations and scheduling
 driven by that hardware's memory hierarchy. Each step comes with its design decisions written down
-([DESIGN.md](DESIGN.md)): what was chosen, what was not, and why. In order:
+([DESIGN.md](DESIGN.md)): what was chosen, what was not, and why.
+
+**The order from here.** Steps A to D, M, P, G1, G2 and R1 to R4 below are done or in testing. What comes next:
+
+1. **R5**, models from PyTorch through `torch.export` (in progress).
+2. **N, native coverage.** `nova-compile` lowers what only the interpreter runs today: classes and containers, then
+   strings, `lm_*`, `orbit` imports and autograd's remaining cases. Each is done when every program that uses it
+   compiles and matches the interpreter in the differential test. Then the interpreter stays as the reference, the
+   REPL and the debugger.
+3. **R7**, autotuning (R6, equality saturation, only if R7 or V needs it).
+4. **V, verification.** `nova-verify`, in OCaml: it reads a graph before and after a pass (fusion, tiling, R6's
+   rewrites) and proves the two compute the same, with the same order of roundings for floats, or gives an input
+   where they differ.
+5. **The compiler is frozen**, and the work moves to the runtime: execution on GPUs and performance engineering. Its
+   first step is G-Latency: `@deadline` and `@no_alloc` next to `@memory`, with the compiler proving that a function
+   never allocates on the heap or naming the line that does. Every benchmark from then on reports p50, p99, p99.9 and
+   the worst case, not only a median. Candidates after that: tracing a program's slow moments (magic-trace, or trace
+   points the compiler inserts), and memory-bounded inference on an 8 GB phone.
+
+The GPU runs still owed (G1, G2, R4's `--graph --gpu`) happen in one session on a rented GPU. Step E below is not in
+this order.
+
+The steps, as they were planned:
 
 **A. GPU kernels by hand, then in Triton.** `compiler/kernels/` holds matmul and batched-matmul kernels in CUDA,
 in the classic steps (done): one thread per element, shared-memory tiles, register blocking, and a pipelined
@@ -219,8 +241,8 @@ the LICM safety rules, broadcasting through `MatmulPlan`, and the kernel steps. 
   `nova-compile prog.nova -o prog` does it all in one process. Integer `/` and `%` check their divisor
   (`nova.check_divisor`, dropped for a constant divisor) and wrap `INT_MIN / -1` as the interpreter does, where
   LLVM's `sdiv` is undefined; an op that can raise a runtime error writes a `nova.runtime_error` resource, so no
-  pass removes or moves it. `utils/difftest.py` runs every program both ways in CI: all 28 test and benchmark
-  programs that compile natively match the interpreter's stdout, stderr and exit status, and it found two bugs
+  pass removes or moves it. `utils/difftest.py` runs every program both ways in CI: all the test and benchmark
+  programs that compile natively (28 then, 72 now) match the interpreter's stdout, stderr and exit status, and it found two bugs
   (the interpreter's `print(t)` printed a tensor's handle; integer division by zero was undefined natively). Native
   code runs on par with the same program in C, and 2–215× faster than Nova's own (slow) interpreter
   (`utils/benchmark.py`).
@@ -364,7 +386,7 @@ first run on an A100. Left for later: fusing matrix products and sums, and singl
   graphs to these loops, reading and writing Nova's tensors in place (a 512 x 512 layer: 0.61 s as written, 0.08 s), and
   a differential test of random programs checks that every element has the runtime's bits. With `--gpu` the graphs
   become PTX kernels, which have not run on a GPU yet.
-- R5: models brought in from PyTorch through `torch.export`.
+- R5: models brought in from PyTorch through `torch.export` (in progress).
 - R6: rewriting by equality saturation, and proofs that a tensor-parallel split computes the same function.
 - R7: autotuning of tile sizes and schedules.
 
@@ -404,5 +426,5 @@ WSL2, SOL) is the main target.
 ## Platform follow-ups
 
 - A refresh flow for the 1-hour session token (users sign in again every hour today).
-- The deploy workflow's EC2 host and user secrets, and HTTPS-only `NOVA_ALLOWED_ORIGINS` on the host, before
-  the first automatic deploy.
+- HTTPS-only `NOVA_ALLOWED_ORIGINS` on the EC2 host (deploys run from parhitmtech/Nova: see
+  [DEPLOY.md](DEPLOY.md)).
